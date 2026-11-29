@@ -111,7 +111,7 @@ func (m *InteractiveMode) sessionHasMessages() bool {
 }
 
 // getChangelogForDisplay is interactive-mode.ts getChangelogForDisplay: the What's New entries of a Session without messages, recording the version
-// and sending the install-telemetry ping on a first start and on an update with new entries (startupChangelog).
+// locally on a first start and on an update with new entries (startupChangelog; µPi: no install-telemetry ping).
 func (m *InteractiveMode) getChangelogForDisplay() []ChangelogEntry {
 	if m.opts.SettingsManager == nil || m.opts.AppVersion == "" || m.sessionHasMessages() {
 		return nil

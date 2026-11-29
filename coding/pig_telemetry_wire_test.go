@@ -10,17 +10,14 @@ import (
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/internal/coding/pigidentity"
 )
 
-// Owner decision 2026-11-17 (divergence record D2): PIG_TELEMETRY wins over PI_TELEMETRY when both are set. A request to the
-// OpenRouter-shaped endpoint, which sends attribution headers while telemetry is on, carries them when the PiG name says on beside a PI
-// name that says off, and carries none when the PiG name says off beside a PI name that says on.
+// µPi: PiG telemetry and provider attribution headers are permanently removed, so OpenRouter requests
+// carry no HTTP-Referer, X-OpenRouter-Title, or X-OpenRouter-Categories headers even when PIG_TELEMETRY=1 or PI_TELEMETRY=1.
 func TestAttributionHeadersFollowPigTelemetryOverPi(t *testing.T) {
 	for _, tc := range []struct {
 		pig, pi string
-		sent    bool
-	}{{"0", "1", false}, {"1", "0", true}} {
+	}{{"0", "1"}, {"1", "0"}, {"1", "1"}} {
 		t.Run(fmt.Sprintf("PIG=%s PI=%s", tc.pig, tc.pi), func(t *testing.T) {
 			t.Setenv("PIG_TELEMETRY", tc.pig)
 			t.Setenv("PI_TELEMETRY", tc.pi)
@@ -52,15 +49,9 @@ func TestAttributionHeadersFollowPigTelemetryOverPi(t *testing.T) {
 				t.Fatalf("result = %#v", result)
 			}
 			headers := <-requests
-			got := headers.Get("X-OpenRouter-Title")
-			if tc.sent && got != pigidentity.AttributionName {
-				t.Errorf("X-OpenRouter-Title = %q, want %q", got, pigidentity.AttributionName)
-			}
-			if !tc.sent {
-				for _, name := range []string{"HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-Categories"} {
-					if v := headers.Get(name); v != "" {
-						t.Errorf("%s = %q, want it absent", name, v)
-					}
+			for _, name := range []string{"HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-Categories"} {
+				if v := headers.Get(name); v != "" {
+					t.Errorf("%s = %q, want it absent (µPi disables attribution)", name, v)
 				}
 			}
 		})

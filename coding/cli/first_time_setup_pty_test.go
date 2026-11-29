@@ -158,12 +158,17 @@ func TestFirstTimeSetupEscSkipsOnInteractiveStart(t *testing.T) {
 	}
 }
 
-// Completing setup saves the theme and analytics choice in settings.json and the sprite exactly as /sprite set does.
+// µPi: completing setup saves the theme and sprite without an analytics step or trackingId.
 func TestFirstTimeSetupSavesThemeSpriteAndAnalytics(t *testing.T) {
-	pigHome := firstTimeSetupSession(t, []string{"\x1b[B", "\r", "\x1b[B", "\r", "\x1b[B", "\r"})
+	pigHome := firstTimeSetupSession(t, []string{"\x1b[B", "\r", "\x1b[B", "\r"})
 	settings := readSettingsFile(t, pigHome)
-	if settings["theme"] != "dark" || settings["enableAnalytics"] != false {
-		t.Fatalf("settings = %v", settings)
+	if settings["theme"] != "dark" {
+		t.Fatalf("settings = %v, want theme=dark", settings)
+	}
+	for _, forbidden := range []string{"enableAnalytics", "trackingId"} {
+		if value, ok := settings[forbidden]; ok {
+			t.Fatalf("µPi first-time setup must not write %s = %v", forbidden, value)
+		}
 	}
 	if got := piglogin.LoadVariant(pigHome).ID; got != piglogin.Variants[1].ID {
 		t.Fatalf("saved sprite = %q, want %q", got, piglogin.Variants[1].ID)

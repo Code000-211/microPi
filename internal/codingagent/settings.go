@@ -2956,79 +2956,46 @@ func (sm *SettingsManager) GetNpmCommand() []string {
 	return readMerged(sm, func(s *Settings) []string { return slices.Clone(s.NpmCommand) })
 }
 
-// GetEnableAnalytics reports the opt-in analytics setting (default false).
-// Mirrors upstream SettingsManager.getEnableAnalytics.
+// GetEnableAnalytics reports the opt-in analytics setting.
+// µPi: analytics and tracking IDs are permanently disabled.
 func (sm *SettingsManager) GetEnableAnalytics() bool {
-	return readMerged(sm, func(s *Settings) bool { return s.EnableAnalytics != nil && *s.EnableAnalytics })
+	return false
 }
 
-// GetTrackingID returns the analytics tracking identifier, or "". Mirrors
-// upstream getTrackingId.
+// GetTrackingID returns the analytics tracking identifier.
+// µPi: analytics and tracking IDs are permanently disabled.
 func (sm *SettingsManager) GetTrackingID() string {
-	return readMerged(sm, func(s *Settings) string { return s.TrackingID })
+	return ""
 }
 
-// SetEnableAnalytics saves the analytics opt-in. The first opt-in generates a
-// random UUID tracking identifier, which later toggles keep. Mirrors upstream
-// setEnableAnalytics.
-func (sm *SettingsManager) SetEnableAnalytics(enabled bool) error {
+// SetEnableAnalytics is a no-op that ensures analytics stays disabled without
+// generating or persisting a tracking UUID.
+// µPi: analytics and tracking IDs are permanently disabled.
+func (sm *SettingsManager) SetEnableAnalytics(_ bool) error {
+	disabled := false
 	return sm.UpdateGlobal(func(s *Settings) {
-		s.EnableAnalytics = &enabled
-		if enabled && s.TrackingID == "" {
-			s.TrackingID = uuid.NewString()
-		}
+		s.EnableAnalytics = &disabled
+		s.TrackingID = ""
 	})
 }
 
-// GetEnableInstallTelemetry returns whether package-install telemetry is enabled.
-// Default: true. This only answers the setting/env gate; it does not imply a
-// transport is configured or that telemetry will actually be delivered.
+// GetEnableInstallTelemetry returns whether install telemetry is enabled.
+// µPi: PiG install telemetry and provider attribution are permanently disabled.
 func (sm *SettingsManager) GetEnableInstallTelemetry() bool {
-	return readMerged(sm, func(s *Settings) bool { return s.EnableInstallTelemetry == nil || *s.EnableInstallTelemetry })
+	return false
 }
 
-// IsInstallTelemetryEnabled reports whether install/attribution telemetry is
-// enabled, honoring the PIG_TELEMETRY / PI_TELEMETRY env override first and otherwise the
-// enableInstallTelemetry setting (default true). Mirrors upstream
-// isInstallTelemetryEnabled (telemetry.ts:8): when PI_TELEMETRY is set its
-// truthiness wins; otherwise the setting decides. Gates provider attribution
-// headers (provider-attribution.ts) in addition to package-install telemetry.
-// pig divergence (D26): gates the OpenRouter/NVIDIA/Cloudflare attribution headers in coding/model.go.
+// IsInstallTelemetryEnabled reports whether install/attribution telemetry is enabled.
+// µPi: permanently disabled; PIG_TELEMETRY and PI_TELEMETRY cannot re-enable it.
 func (sm *SettingsManager) IsInstallTelemetryEnabled() bool {
-	if value, ok := InstallTelemetryEnvOverride(); ok {
-		return isTruthyTelemetryEnvFlag(value)
-	}
-	return sm.GetEnableInstallTelemetry()
+	return false
 }
 
-// InstallTelemetryEnvOverride is the one place that resolves the telemetry environment override: PIG_TELEMETRY, PiG's name, when it is
-// set, otherwise Pi's PI_TELEMETRY. ok is false when neither is set and the enableInstallTelemetry setting decides. The value is returned
-// as written; both names share one grammar (Pi's isTruthyEnvFlag). The reader of the setting and `pig`'s export to the Node extension
-// runtime both call it.
-// pig divergence (D2): PIG_TELEMETRY wins over PI_TELEMETRY when both are set (owner decision 2026-11-17).
+// InstallTelemetryEnvOverride returns the forced-off telemetry environment value
+// exported to subprocesses and the Node extension runtime.
+// µPi: always forces PI_TELEMETRY=0 so child runtimes never emit Pi/PiG telemetry.
 func InstallTelemetryEnvOverride() (value string, ok bool) {
-	//perf:ok one environment lookup per provider request or start-up; read on each call as Pi's default parameter reads process.env.PI_TELEMETRY (telemetry.ts:8, called from sdk.ts:352 per request), so a changed variable applies at once; a cached value would not
-	if value, ok = os.LookupEnv("PIG_TELEMETRY"); ok {
-		return value, true
-	}
-	//perf:ok the same per-call read (telemetry.ts:8), reached only when PIG_TELEMETRY is unset
-	return os.LookupEnv("PI_TELEMETRY")
-}
-
-// isTruthyTelemetryEnvFlag mirrors upstream isTruthyEnvFlag (telemetry.ts:3):
-// "1", "true", or "yes" (case-insensitive) are truthy; everything else, including
-// empty, is falsy.
-// pig divergence (D26): telemetry gate feeding the attribution-header decision.
-func isTruthyTelemetryEnvFlag(value string) bool {
-	if value == "" {
-		return false
-	}
-	switch strings.ToLower(value) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
+	return "0", true
 }
 
 // GetPackages returns the configured package sources, or an empty list.
@@ -3397,10 +3364,11 @@ func (sm *SettingsManager) SetCollapseChangelog(collapse bool) error {
 	})
 }
 
-// SetEnableInstallTelemetry sets whether package-install telemetry is enabled.
-// This toggles the gate only; delivery depends on the configured sender.
-func (sm *SettingsManager) SetEnableInstallTelemetry(enabled bool) error {
-	return sm.UpdateGlobal(func(s *Settings) { s.EnableInstallTelemetry = &enabled })
+// SetEnableInstallTelemetry keeps install telemetry disabled.
+// µPi: install telemetry is permanently removed.
+func (sm *SettingsManager) SetEnableInstallTelemetry(_ bool) error {
+	disabled := false
+	return sm.UpdateGlobal(func(s *Settings) { s.EnableInstallTelemetry = &disabled })
 }
 
 // SetEnableSkillCommands sets whether skill commands are enabled.

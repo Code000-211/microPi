@@ -1,68 +1,39 @@
 package codingagent
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
-	"os/exec"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
-// pi: packages/coding-agent/src/core/telemetry.ts
-
-// telemetryGateCase is one PI_TELEMETRY value (null: unset) with the install-telemetry setting.
-type telemetryGateCase struct {
-	Env     *string `json:"env"`
-	Setting bool    `json:"setting"`
-}
-
-// isInstallTelemetryEnabled of the installed Pi against installTelemetryAllowed, the gate reportInstallTelemetry applies after the PI_OFFLINE check
-// (interactive-mode.ts reportInstallTelemetry), and SettingsManager.IsInstallTelemetryEnabled: every PI_TELEMETRY spelling (unset, empty, 1, true,
-// yes in each case, 0, false, no, padded, other) against the setting both ways. PI_OFFLINE is left unset, so the gate is Pi's alone.
-func TestInstallTelemetryGateMatchesPiOracle(t *testing.T) {
-	t.Setenv("PI_OFFLINE", "")
-	var cases []telemetryGateCase
-	for _, setting := range []bool{true, false} {
-		cases = append(cases, telemetryGateCase{Setting: setting})
-		for _, v := range []string{"", "1", "0", "true", "TRUE", "True", "yes", "YES", "Yes", "no", "false", "on", "off", " 1", "1 ", "01", "2", "-1", "maybe"} {
-			cases = append(cases, telemetryGateCase{Env: &v, Setting: setting})
+// µPi: guards that install telemetry and analytics stay permanently disabled across all env spellings
+// and never generate or expose a trackingId.
+func TestInstallTelemetryAndAnalyticsDisabledInMicroPi(t *testing.T) {
+	sm := NewSettingsManager(t.TempDir(), t.TempDir())
+	if err := sm.SetEnableAnalytics(true); err != nil {
+		t.Fatalf("SetEnableAnalytics: %v", err)
+	}
+	if err := sm.SetEnableInstallTelemetry(true); err != nil {
+		t.Fatalf("SetEnableInstallTelemetry: %v", err)
+	}
+	if sm.GetEnableAnalytics() {
+		t.Fatal("GetEnableAnalytics = true, want false")
+	}
+	if id := sm.GetTrackingID(); id != "" {
+		t.Fatalf("GetTrackingID = %q, want empty", id)
+	}
+	if sm.GetEnableInstallTelemetry() {
+		t.Fatal("GetEnableInstallTelemetry = true, want false")
+	}
+	for _, v := range []string{"", "1", "0", "true", "TRUE", "yes", "YES"} {
+		t.Setenv("PI_TELEMETRY", v)
+		t.Setenv("PIG_TELEMETRY", v)
+		if sm.IsInstallTelemetryEnabled() {
+			t.Fatalf("IsInstallTelemetryEnabled with env=%q = true, want false", v)
 		}
 	}
-	input, err := json.Marshal(cases)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/install_telemetry_gate.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var want []bool
-	if err := json.Unmarshal(output, &want); err != nil {
-		t.Fatal(err)
-	}
-	for i, c := range cases {
-		if c.Env == nil {
-			_ = os.Unsetenv("PI_TELEMETRY")
-		} else {
-			t.Setenv("PI_TELEMETRY", *c.Env)
-		}
-		setting := c.Setting
-		sm := &SettingsManager{merged: Settings{EnableInstallTelemetry: &setting}}
-		shown := "<unset>"
-		if c.Env != nil {
-			shown = *c.Env
-		}
-		if got := sm.IsInstallTelemetryEnabled(); got != want[i] {
-			t.Errorf("IsInstallTelemetryEnabled with PI_TELEMETRY=%q, setting=%v: %v, Pi %v", shown, c.Setting, got, want[i])
-		}
-		if got := installTelemetryAllowed(sm); got != want[i] {
-			t.Errorf("installTelemetryAllowed with PI_TELEMETRY=%q, setting=%v: %v, Pi %v", shown, c.Setting, got, want[i])
-		}
+	_ = os.Unsetenv("PI_TELEMETRY")
+	_ = os.Unsetenv("PIG_TELEMETRY")
+	if sm.IsInstallTelemetryEnabled() {
+		t.Fatal("IsInstallTelemetryEnabled with unset env = true, want false")
 	}
 }

@@ -416,7 +416,6 @@ func TestSettingsItems_UpstreamCoreRosterPresentAndOrdered(t *testing.T) {
 		"mermaid-rendering",
 		"collapse-changelog",
 		"quiet-startup",
-		"install-telemetry",
 		"double-escape-action",
 		"tree-filter-mode",
 		"warnings",
@@ -435,6 +434,9 @@ func TestSettingsItems_UpstreamCoreRosterPresentAndOrdered(t *testing.T) {
 			t.Fatalf("settings rows missing %q in %v", id, ids)
 		}
 	}
+	if slices.Contains(ids, "install-telemetry") {
+		t.Fatalf("µPi /settings must not include install-telemetry row: %v", ids)
+	}
 
 	wantSuffix := []string{"warnings", "model-thinking", "tui-mode", "fullscreen-exit-output", "fullscreen-scrollbar", "fullscreen-copy-on-select", "fullscreen-wheel-scroll-lines", "theme"}
 	if len(ids) < len(wantSuffix) || !slices.Equal(ids[len(ids)-len(wantSuffix):], wantSuffix) {
@@ -444,6 +446,9 @@ func TestSettingsItems_UpstreamCoreRosterPresentAndOrdered(t *testing.T) {
 
 func TestSettingsItems_UpstreamDefaults(t *testing.T) {
 	lookup, _ := settingsRowsFor(t, NewSettingsManager(t.TempDir(), t.TempDir()))
+	if _, present := lookup["install-telemetry"]; present {
+		t.Fatalf("µPi /settings must not offer install-telemetry")
+	}
 	for id, want := range map[string]string{
 		"mermaid-rendering":         "streaming",
 		"tui-mode":                  "fullscreen",
@@ -458,7 +463,6 @@ func TestSettingsItems_UpstreamDefaults(t *testing.T) {
 		"autocomplete-max-visible":  "5",
 		"clear-on-shrink":           "false",
 		"terminal-progress":         "false",
-		"install-telemetry":         "true",
 	} {
 		if settingStripped(id) { // a build that strips a built-in does not offer its row
 			continue

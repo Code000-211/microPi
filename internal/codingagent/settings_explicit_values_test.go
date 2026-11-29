@@ -3,7 +3,6 @@ package codingagent
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -329,25 +328,22 @@ func TestAnalyticsSettings(t *testing.T) {
 
 func testAnalyticsSettings(t *testing.T, newManager func(*testing.T) *SettingsManager) {
 	t.Helper()
-	uuidPattern := regexp.MustCompile(`^[0-9a-f-]{36}$`)
-	// upstream: packages/coding-agent/test/first-time-setup.test.ts:60
+	// µPi: analytics and trackingId generation are permanently disabled.
 	t.Run("defaults to disabled with no tracking identifier", func(t *testing.T) {
 		manager := newManager(t)
 		if manager.GetEnableAnalytics() || manager.GetTrackingID() != "" {
 			t.Fatalf("analytics = %v, trackingId = %q", manager.GetEnableAnalytics(), manager.GetTrackingID())
 		}
 	})
-	// upstream: packages/coding-agent/test/first-time-setup.test.ts:67
-	t.Run("generates a tracking identifier on opt-in", func(t *testing.T) {
+	t.Run("never enables analytics or generates a tracking identifier", func(t *testing.T) {
 		manager := newManager(t)
 		if err := manager.SetEnableAnalytics(true); err != nil {
 			t.Fatal(err)
 		}
-		if !manager.GetEnableAnalytics() || !uuidPattern.MatchString(manager.GetTrackingID()) {
-			t.Fatalf("analytics = %v, trackingId = %q", manager.GetEnableAnalytics(), manager.GetTrackingID())
+		if manager.GetEnableAnalytics() || manager.GetTrackingID() != "" {
+			t.Fatalf("analytics = %v, trackingId = %q, want false and empty in µPi", manager.GetEnableAnalytics(), manager.GetTrackingID())
 		}
 	})
-	// upstream: packages/coding-agent/test/first-time-setup.test.ts:76
 	t.Run("does not generate a tracking identifier on opt-out", func(t *testing.T) {
 		manager := newManager(t)
 		if err := manager.SetEnableAnalytics(false); err != nil {
@@ -355,23 +351,6 @@ func testAnalyticsSettings(t *testing.T, newManager func(*testing.T) *SettingsMa
 		}
 		if manager.GetEnableAnalytics() || manager.GetTrackingID() != "" {
 			t.Fatalf("analytics = %v, trackingId = %q", manager.GetEnableAnalytics(), manager.GetTrackingID())
-		}
-	})
-	// upstream: packages/coding-agent/test/first-time-setup.test.ts:85
-	t.Run("keeps the tracking identifier when toggling analytics", func(t *testing.T) {
-		manager := newManager(t)
-		if err := manager.SetEnableAnalytics(true); err != nil {
-			t.Fatal(err)
-		}
-		trackingID := manager.GetTrackingID()
-		if err := manager.SetEnableAnalytics(false); err != nil {
-			t.Fatal(err)
-		}
-		if err := manager.SetEnableAnalytics(true); err != nil {
-			t.Fatal(err)
-		}
-		if trackingID == "" || manager.GetTrackingID() != trackingID {
-			t.Fatalf("trackingId = %q, want %q kept", manager.GetTrackingID(), trackingID)
 		}
 	})
 }

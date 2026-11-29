@@ -73,11 +73,9 @@ func TestFirstTimeSetupSpriteStepListsExtensionSpritesAndSubmits(t *testing.T) {
 	}
 	c.HandleInput("k")
 	c.HandleInput(setupEnter)
-	if !strings.Contains(firstTimeSetupText(c), "Opt-in to anonymous usage data sharing?") {
-		t.Fatalf("third step is not the analytics step:\n%s", firstTimeSetupText(c))
+	if strings.Contains(firstTimeSetupText(c), "Opt-in to anonymous usage data sharing?") {
+		t.Fatalf("µPi first-time setup must not show the analytics opt-in step:\n%s", firstTimeSetupText(c))
 	}
-	c.HandleInput(setupDown)
-	c.HandleInput(setupEnter)
 	want := FirstTimeSetupResult{Theme: "dark", Sprite: "blue-pig", ShareAnalytics: false}
 	if result == nil || *result != want {
 		t.Fatalf("result = %+v, want %+v", result, want)
@@ -85,8 +83,7 @@ func TestFirstTimeSetupSpriteStepListsExtensionSpritesAndSubmits(t *testing.T) {
 }
 
 // Setup runs on its own startup screen before the interactive TUI, as Pi's showFirstTimeSetup does (main.ts:672-676), and
-// saves the theme, the analytics opt-in and the highlighted sprite.
-// Pi: packages/coding-agent/src/core/settings-manager.ts:1151 (SettingsManager.getEnableAnalytics).
+// saves the theme and highlighted sprite without writing analytics opt-in or trackingId (µPi).
 func TestShowFirstTimeSetupSavesTheChoiceBeforeTheTUI(t *testing.T) {
 	restoreTUIKeybindings(t)
 	restoreStartupTheme(t)
@@ -102,19 +99,19 @@ func TestShowFirstTimeSetupSavesTheChoiceBeforeTheTUI(t *testing.T) {
 	for range kratos {
 		keys = append(keys, setupDown)
 	}
-	keys = append(keys, setupEnter, setupEnter)
+	keys = append(keys, setupEnter)
 	result, err := showFirstTimeSetupWith(settings, StartupUIOptions{AgentDir: agentDir}, tui.NewWithOutput(io.Discard, 100, 30), keysStartupTerminal{keys})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.Sprite != "kratos" || result.Theme != "dark" || !result.ShareAnalytics {
+	if result == nil || result.Sprite != "kratos" || result.Theme != "dark" || result.ShareAnalytics {
 		t.Fatalf("result = %+v", result)
 	}
 	if got := settings.GetThemeSetting(); got == nil || *got != "dark" {
 		t.Fatalf("saved theme = %v, want dark", got)
 	}
-	if !settings.GetEnableAnalytics() {
-		t.Fatal("analytics opt-in was not saved")
+	if settings.GetEnableAnalytics() || settings.GetTrackingID() != "" {
+		t.Fatalf("µPi setup must not enable analytics or generate trackingId: enabled=%v id=%q", settings.GetEnableAnalytics(), settings.GetTrackingID())
 	}
 	if got := piglogin.LoadVariant(pigHome).ID; got != "kratos" {
 		t.Fatalf("saved sprite = %q, want kratos", got)
@@ -145,8 +142,7 @@ func TestShowFirstTimeSetupSkipSavesNothing(t *testing.T) {
 	}
 }
 
-// The pig in the dialog is the highlighted sprite on the sprite step and the chosen one after it, and the submitted ID is
-// the highlighted sprite's: choosing Kratos never saves another sprite or shows the default on the analytics step.
+// The pig in the dialog is the highlighted sprite on the sprite step, and confirming submits that sprite directly.
 func TestFirstTimeSetupKeepsTheHighlightedSpriteThroughAnalyticsAndSubmit(t *testing.T) {
 	t.Setenv("PIG_HOME", t.TempDir())
 	piglogin.Refresh()
@@ -168,16 +164,12 @@ func TestFirstTimeSetupKeepsTheHighlightedSpriteThroughAnalyticsAndSubmit(t *tes
 		t.Fatal("sprite step does not draw Kratos's head")
 	}
 	c.HandleInput(setupEnter)
-	if !containsHead(strings.Join(c.Render(100), "\n"), kratosHead) {
-		t.Fatal("analytics step does not draw the chosen sprite (Kratos)")
-	}
-	c.HandleInput(setupEnter)
-	if got == nil || got.Sprite != "kratos" {
-		t.Fatalf("submitted %+v, want sprite kratos", got)
+	if got == nil || got.Sprite != "kratos" || got.ShareAnalytics {
+		t.Fatalf("submitted %+v, want sprite kratos and ShareAnalytics=false", got)
 	}
 }
 
-// "Create your own..." in the sprite step shows how to create a sprite, keeps the active sprite and continues setup: it
+// "Create your own..." in the sprite step shows how to create a sprite, keeps the active sprite and finishes setup: it
 // starts no model turn and saves no sprite.
 func TestFirstTimeSetupCreateYourOwnShowsTheHintAndKeepsTheSprite(t *testing.T) {
 	restoreStartupTheme(t)
@@ -201,13 +193,13 @@ func TestFirstTimeSetupCreateYourOwnShowsTheHintAndKeepsTheSprite(t *testing.T) 
 	for range len(piglogin.All()) {
 		keys = append(keys, setupDown)
 	}
-	keys = append(keys, setupEnter, setupEnter)
+	keys = append(keys, setupEnter)
 	result, err := showFirstTimeSetupWith(settings, StartupUIOptions{AgentDir: agentDir}, tui.NewWithOutput(io.Discard, 100, 30), keysStartupTerminal{keys})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.Sprite != "" || !result.ShareAnalytics {
-		t.Fatalf("result = %+v, want no sprite and a finished setup", result)
+	if result == nil || result.Sprite != "" || result.ShareAnalytics {
+		t.Fatalf("result = %+v, want no sprite, ShareAnalytics=false, and a finished setup", result)
 	}
 	if _, err := os.Stat(piglogin.StatePath(pigHome)); err == nil {
 		t.Fatal("Create your own... saved a sprite")
@@ -217,7 +209,7 @@ func TestFirstTimeSetupCreateYourOwnShowsTheHintAndKeepsTheSprite(t *testing.T) 
 	}
 }
 
-// first-time-setup.ts:56-130: the theme list, the analytics opt-in text and options, the key hints with "continue"/"finish", the → marker and the clamped j/k/newline navigation.
+// µPi: first-time setup renders the theme step and sprite step (no analytics step), with "continue"/"finish" hints and clamped j/k navigation.
 func TestFirstTimeSetupRendersPisStepsAndNavigates(t *testing.T) {
 	t.Setenv("PIG_HOME", t.TempDir())
 	piglogin.Refresh()
@@ -252,29 +244,16 @@ func TestFirstTimeSetupRendersPisStepsAndNavigates(t *testing.T) {
 		t.Fatalf("theme previews = %v, want %v (only moves that change the selection preview)", previews, want)
 	}
 	c.HandleInput("\n") // theme -> sprite
-	c.HandleInput("\n") // sprite -> analytics
-	analytics := func(share, dont string) []string {
-		return []string{
-			" Welcome to PiG, the minimal coding agent.", "",
-			" Opt-in to anonymous usage data sharing?",
-			" Opting in stores a tracking identifier in settings.json and enables anonymous",
-			" usage analytics. This helps us to better debug, reproduce, and resolve issues",
-			" and bugs within PiG. You can observe what is shared using /privacy and make",
-			" changes anytime in settings.json.", "",
-			share, dont, "", hint("finish"), "", rule,
-		}
+	if text := firstTimeSetupText(c); !strings.Contains(text, hint("finish")) || strings.Contains(text, "Opt-in to anonymous usage data sharing?") {
+		t.Fatalf("sprite step should finish setup without an analytics step:\n%s", text)
 	}
-	equal("analytics step", firstTimeSetupBody(t, c), analytics(" → Share anonymous usage data", "   Don't share"))
-	c.HandleInput("j")
-	c.HandleInput("j")
-	equal("analytics selection clamps", firstTimeSetupBody(t, c), analytics("   Share anonymous usage data", " → Don't share"))
-	c.HandleInput("\n")
+	c.HandleInput("\n") // sprite -> submit
 	if len(submitted) != 1 || submitted[0].Theme != "light" || submitted[0].ShareAnalytics {
 		t.Fatalf("submitted = %+v, want one result with theme light and no analytics", submitted)
 	}
 }
 
-// startup-ui.ts showFirstTimeSetup: setTheme and setEnableAnalytics queue their writes, and a failure is recorded on the startup settings
+// startup-ui.ts showFirstTimeSetup: setTheme queues its write, and a failure is recorded on the startup settings
 // manager after main.ts:670 collected its diagnostics, so a settings file that cannot be written fails nothing and prints nothing.
 func TestShowFirstTimeSetupReportsNoSettingsWriteFailure(t *testing.T) {
 	restoreStartupTheme(t)
@@ -290,7 +269,7 @@ func TestShowFirstTimeSetupReportsNoSettingsWriteFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := showFirstTimeSetupWith(NewSettingsManager(cwd, agentDir), StartupUIOptions{AgentDir: agentDir}, tui.NewWithOutput(io.Discard, 100, 30), keysStartupTerminal{[]string{setupEnter, setupEnter, setupEnter}})
+	result, err := showFirstTimeSetupWith(NewSettingsManager(cwd, agentDir), StartupUIOptions{AgentDir: agentDir}, tui.NewWithOutput(io.Discard, 100, 30), keysStartupTerminal{[]string{setupEnter, setupEnter}})
 	if err != nil {
 		t.Fatalf("setup err = %v, want none: Pi records the settings write failure and reports nothing", err)
 	}

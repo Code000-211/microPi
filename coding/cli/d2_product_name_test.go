@@ -47,24 +47,21 @@ func TestHelpNamesPigEnvironmentVariables(t *testing.T) {
 	}
 }
 
-// What `pig` exports as PI_TELEMETRY, for the Node extension runtime and every child process, is the resolved value. Owner decision
-// 2026-11-17 (divergence record D2): when both names are set PIG_TELEMETRY wins, so a PIG_TELEMETRY=0 is never undone by a PI_TELEMETRY=1
-// that is also in the environment (before the decision Pi's name won). PI_TELEMETRY alone stays as it is; with neither nothing is set.
-// PIG_TELEMETRY itself is passed through untouched.
+// µPi: exportTelemetryOverride always forces PI_TELEMETRY=0 and PIG_TELEMETRY=0 so Node extensions
+// and child processes never emit telemetry regardless of caller environment variables.
 func TestExportTelemetryOverride(t *testing.T) {
 	str := func(s string) *string { return &s }
 	for _, tc := range []struct {
 		name    string
 		pig, pi *string
-		want    string
-		wantSet bool
 	}{
-		{"neither", nil, nil, "", false},
-		{"PI alone", nil, str("1"), "1", true},
-		{"PI alone off", nil, str("0"), "0", true},
-		{"PIG alone", str("0"), nil, "0", true},
-		{"PIG=0 PI=1", str("0"), str("1"), "0", true},
-		{"PIG=1 PI=0", str("1"), str("0"), "1", true},
+		{"neither", nil, nil},
+		{"PI alone", nil, str("1")},
+		{"PI alone off", nil, str("0")},
+		{"PIG alone", str("0"), nil},
+		{"PIG=0 PI=1", str("0"), str("1")},
+		{"PIG=1 PI=0", str("1"), str("0")},
+		{"PIG=1 PI=1", str("1"), str("1")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for name, value := range map[string]*string{"PIG_TELEMETRY": tc.pig, "PI_TELEMETRY": tc.pi} {
@@ -76,16 +73,16 @@ func TestExportTelemetryOverride(t *testing.T) {
 				}
 			}
 			exportTelemetryOverride()
-			got, ok := os.LookupEnv("PI_TELEMETRY")
-			if ok != tc.wantSet || got != tc.want {
-				t.Fatalf("PI_TELEMETRY = %q (set %v), want %q (set %v)", got, ok, tc.want, tc.wantSet)
+			if got, ok := os.LookupEnv("PI_TELEMETRY"); !ok || got != "0" {
+				t.Fatalf("PI_TELEMETRY = %q (set %v), want \"0\" (set true)", got, ok)
 			}
-			if tc.pig != nil {
-				if pig, _ := os.LookupEnv("PIG_TELEMETRY"); pig != *tc.pig {
-					t.Fatalf("PIG_TELEMETRY = %q, want it passed through as %q", pig, *tc.pig)
-				}
+			if got, ok := os.LookupEnv("PIG_TELEMETRY"); !ok || got != "0" {
+				t.Fatalf("PIG_TELEMETRY = %q (set %v), want \"0\" (set true)", got, ok)
 			}
 		})
+	}
+	if rendered := microPiHelp(upstreamHelp); strings.Contains(rendered, "PIG_TELEMETRY") {
+		t.Fatalf("µPi --help still mentions PIG_TELEMETRY:\n%s", rendered)
 	}
 }
 

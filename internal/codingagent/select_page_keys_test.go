@@ -86,10 +86,11 @@ func TestFirstTimeSetupIgnoresSelectionPageKeys(t *testing.T) {
 	if setup.themeIndex != 1 {
 		t.Fatalf("theme step page up: index = %d, want it to stay at 1", setup.themeIndex)
 	}
-	setup.step = firstTimeSetupStepAnalytics
+	setup.step = firstTimeSetupStepSprite
+	before := setup.spriteIndex
 	setup.HandleInput(selectPageDownKey)
-	if setup.analyticsIndex != 0 {
-		t.Fatalf("analytics step page down: index = %d, want it to stay at 0", setup.analyticsIndex)
+	if setup.spriteIndex != before {
+		t.Fatalf("sprite step page down: index = %d, want it to stay at %d", setup.spriteIndex, before)
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/internal/coding/pigidentity"
 )
 
 // pig divergence (D26): "The OpenCode `x-opencode-session` header is not attribution and stays independent of the
@@ -78,8 +77,8 @@ func TestOpenCodeSessionHeaderIsNotAttributionAndIgnoresTheTelemetryGate(t *test
 					t.Fatal(err)
 				}
 				identity := getClientIdentity(services.SettingsManager())
-				if (identity.Attribution != nil) != gate.on {
-					t.Fatalf("the gate is %v, want %v for %s", identity.Attribution != nil, gate.on, gate.name)
+				if identity.Attribution != nil || !identity.AttributionNull {
+					t.Fatalf("µPi getClientIdentity must keep attribution off, got %+v", identity)
 				}
 				options := ai.StreamOptions{SessionID: "session-1", Identity: identity}
 				stream := services.ModelRuntime().Stream(t.Context(), model, ai.Context{Messages: []ai.Message{ai.UserMessage{Content: ai.UserText("hello")}}}, options)
@@ -90,12 +89,8 @@ func TestOpenCodeSessionHeaderIsNotAttributionAndIgnoresTheTelemetryGate(t *test
 				if got := headers.Get("x-opencode-session"); got != "session-1" {
 					t.Errorf("x-opencode-session = %q, want session-1 whether telemetry is on or off", got)
 				}
-				got := headers.Get("x-opencode-client")
-				switch {
-				case gate.on && got != pigidentity.AttributionName:
-					t.Errorf("x-opencode-client = %q, want %q with telemetry on", got, pigidentity.AttributionName)
-				case !gate.on && got != "":
-					t.Errorf("x-opencode-client = %q with telemetry off, want no attribution header", got)
+				if got := headers.Get("x-opencode-client"); got != "" {
+					t.Errorf("x-opencode-client = %q, want no attribution header in µPi", got)
 				}
 			})
 		}

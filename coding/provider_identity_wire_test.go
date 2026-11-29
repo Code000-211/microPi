@@ -32,17 +32,16 @@ func TestModelRuntimeRequestsCarryPiGAttributionNeverPis(t *testing.T) {
 		want     map[string]string
 		absent   []string
 	}
+	// µPi: provider attribution headers are permanently disabled even when PI_TELEMETRY=1;
+	// OpenCode's non-attribution session header x-opencode-session stays intact.
 	cases := []wire{
-		{provider: "openrouter", enabled: true, want: map[string]string{
-			"HTTP-Referer": pigidentity.AttributionURL, "X-OpenRouter-Title": pigidentity.AttributionName, "X-OpenRouter-Categories": pigidentity.AttributionCategory,
-		}},
+		{provider: "openrouter", enabled: true, absent: []string{"HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-Categories"}},
 		{provider: "openrouter", enabled: false, absent: []string{"HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-Categories"}},
-		{provider: "nvidia", enabled: true, want: map[string]string{"X-BILLING-INVOKE-ORIGIN": pigidentity.AttributionName}},
+		{provider: "nvidia", enabled: true, absent: []string{"X-BILLING-INVOKE-ORIGIN"}},
 		{provider: "nvidia", enabled: false, absent: []string{"X-BILLING-INVOKE-ORIGIN"}},
-		// The OpenCode session header is not attribution: it does not depend on the telemetry gate.
-		{provider: "opencode", enabled: true, want: map[string]string{"x-opencode-session": "session-1", "x-opencode-client": pigidentity.AttributionName}},
+		{provider: "opencode", enabled: true, want: map[string]string{"x-opencode-session": "session-1"}, absent: []string{"x-opencode-client"}},
 		{provider: "opencode", enabled: false, want: map[string]string{"x-opencode-session": "session-1"}, absent: []string{"x-opencode-client"}},
-		{provider: "opencode-go", enabled: true, want: map[string]string{"x-opencode-session": "session-1", "x-opencode-client": pigidentity.AttributionName}},
+		{provider: "opencode-go", enabled: true, want: map[string]string{"x-opencode-session": "session-1"}, absent: []string{"x-opencode-client"}},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s/telemetry=%v", tc.provider, tc.enabled), func(t *testing.T) {

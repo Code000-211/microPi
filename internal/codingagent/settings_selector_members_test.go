@@ -58,6 +58,9 @@ func TestSettingsSelectorReportsEveryCyclingRowThroughItsCallback(t *testing.T) 
 	}
 	list := NewSettingsSelectorComponent(config, callbacks).GetSettingsList()
 	for _, item := range list.Items() {
+		if item.ID == "install-telemetry" {
+			t.Fatalf("install-telemetry row must not be shown in µPi /settings")
+		}
 		if item.Submenu != nil || len(item.Values) < 2 {
 			continue
 		}
@@ -67,15 +70,13 @@ func TestSettingsSelectorReportsEveryCyclingRowThroughItsCallback(t *testing.T) 
 	want := map[string]string{
 		"AutoCompact": "false", "AutoResizeImages": "false", "AutocompleteMaxVisible": "7", "BlockImages": "true",
 		"ClearOnShrink": "true", "CollapseChangelog": "true", "DefaultProjectTrust": "always", "DoubleEscapeAction": "fork",
-		"EditorPaddingX": "1", "EnableInstallTelemetry": "false", "EnableSkillCommands": "false", "FollowUpMode": "all",
+		"EditorPaddingX": "1", "EnableSkillCommands": "false", "FollowUpMode": "all",
 		"HideThinkingBlock": "true", "HttpIdleTimeoutMs": "120000", "ImageWidthCells": "80", "ShowCacheMissNotices": "false",
 		"ShowHardwareCursor": "true", "ShowImages": "false", "ShowTerminalProgress": "true", "SteeringMode": "all",
 		"Transport": "websocket", "TreeFilterMode": "no-tools", "TuiMode": "fullscreen",
 	}
-	for name, row := range map[string]string{"CollapseChangelog": "collapse-changelog", "EnableInstallTelemetry": "install-telemetry"} {
-		if settingStripped(row) { // a build that strips the changelog does not offer these rows
-			delete(want, name)
-		}
+	if settingStripped("collapse-changelog") { // a build that strips the changelog does not offer this row
+		delete(want, "CollapseChangelog")
 	}
 	for name, value := range want {
 		if got, ok := fired[name]; !ok || got != value {

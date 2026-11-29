@@ -50,8 +50,7 @@ func TestShowHardwareCursorDescriptionNamesPiG(t *testing.T) {
 	}
 }
 
-// PIG_TELEMETRY is PiG's name beside Pi's PI_TELEMETRY: it decides alone, with the same truthy spellings, and wins when both are set
-// (owner decision 2026-11-17; the full table is TestInstallTelemetryPigBeatsPiWhenBothAreSet).
+// µPi: install telemetry is permanently disabled even when PIG_TELEMETRY or PI_TELEMETRY is set.
 func TestInstallTelemetryReadsPigTelemetryBesidePis(t *testing.T) {
 	if value, ok := os.LookupEnv("PI_TELEMETRY"); ok {
 		_ = os.Unsetenv("PI_TELEMETRY")
@@ -65,12 +64,12 @@ func TestInstallTelemetryReadsPigTelemetryBesidePis(t *testing.T) {
 		t.Error("PIG_TELEMETRY=0 with the setting enabled: telemetry is enabled")
 	}
 	t.Setenv("PIG_TELEMETRY", "yes")
-	if !off.IsInstallTelemetryEnabled() {
-		t.Error("PIG_TELEMETRY=yes with the setting disabled: telemetry is disabled")
+	if off.IsInstallTelemetryEnabled() || on.IsInstallTelemetryEnabled() {
+		t.Error("PIG_TELEMETRY=yes must not re-enable telemetry in µPi")
 	}
-	t.Setenv("PI_TELEMETRY", "0")
-	if !off.IsInstallTelemetryEnabled() {
-		t.Error("PI_TELEMETRY=0 beside PIG_TELEMETRY=yes: Pi's name wins, PIG_TELEMETRY must")
+	t.Setenv("PI_TELEMETRY", "1")
+	if off.IsInstallTelemetryEnabled() || on.IsInstallTelemetryEnabled() {
+		t.Error("PI_TELEMETRY=1 must not re-enable telemetry in µPi")
 	}
 }
 

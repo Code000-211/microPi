@@ -24,10 +24,9 @@ import (
 	"github.com/MichaelKinsy/PiG/internal/managementhttp"
 )
 
-// DefaultCatalogBaseURL is the catalog endpoint of the built-in providers.
-// pig divergence (D64): PiG reads the remote catalog overlay from its own pi-in-go.dev instead of Pi's https://pi.dev
-// (remote-catalog-provider.ts:DEFAULT_CATALOG_BASE_URL). An endpoint that does not serve the catalog (404 or 501) leaves the bundled catalog.
-const DefaultCatalogBaseURL = "https://pi-in-go.dev"
+// DefaultCatalogBaseURL is the default remote model catalog endpoint.
+// µPi: empty so microPi never contacts pi-in-go.dev automatically; bundled models are used unless an explicit catalogBaseURL is configured.
+const DefaultCatalogBaseURL = ""
 
 const remoteCatalogAttemptTimeout = 4 * time.Second
 
@@ -358,7 +357,7 @@ func refreshRemoteCatalog(providerID, catalogBaseURL string, localGeneratedAt *f
 	if signal == nil {
 		signal = context.Background()
 	}
-	if !refresh.AllowNetwork || signal.Err() != nil {
+	if !refresh.AllowNetwork || catalogBaseURL == "" || signal.Err() != nil {
 		return nil
 	}
 	now := func() float64 { return float64(time.Now().UnixMilli()) }
@@ -437,9 +436,9 @@ func refreshRemoteCatalog(providerID, catalogBaseURL string, localGeneratedAt *f
 type PersonalizeCatalog func(catalog []ai.AnyModel, refresh ai.RefreshModelsContext) ([]ai.AnyModel, error)
 
 // WithPersonalizedCatalog is WithRemoteCatalog for a provider whose list depends on the credential: on each network refresh the catalog (the bundled
-// models plus a newer pi.dev catalog) is passed through personalize and the result is saved. The saved entry holds the personalized list, not the pi.dev
-// catalog, and replaces the catalog, including offline. The refresh interval and etag revalidation are skipped. An empty list (nothing saved yet, or an
-// empty catalog saved by an older pi after a failed or missing pi.dev catalog) falls back to the bundled models.
+// models plus a newer remote catalog when catalogBaseURL is configured) is passed through personalize and the result is saved. The saved entry holds
+// the personalized list and replaces the catalog, including offline. The refresh interval and etag revalidation are skipped. An empty list falls back
+// to the bundled models.
 // upstream: remote-catalog-provider.ts:withPersonalizedCatalog (pi-mono ee409a85)
 func WithPersonalizedCatalog(provider *ai.ModelsProvider, personalize PersonalizeCatalog, catalogBaseURL string, localGeneratedAt *float64) *ai.ModelsProvider {
 	return withPersonalizedCatalogOverlay(provider, personalize, catalogBaseURL, localGeneratedAt, &remoteCatalogOverlay{replaces: true})
@@ -499,29 +498,33 @@ func withPersonalizedCatalogOverlay(provider *ai.ModelsProvider, personalize Per
 		if !refresh.AllowNetwork || signal.Err() != nil {
 			return nil
 		}
-		request, err := newCatalogRequest(signal, provider.ID, catalogBaseURL, "")
-		if err != nil {
-			return err
-		}
-		response, err := managementhttp.FetchWithRetry(nil, request, managementhttp.FetchRetryOptions{AttemptTimeout: remoteCatalogAttemptTimeout})
-		if err != nil {
-			return err
-		}
-		defer func() { _ = response.Body.Close() }()
-		if signal.Err() != nil {
-			return nil
-		}
 		var remote []ai.AnyModel
-		if response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusNotImplemented {
-			if response.StatusCode < 200 || response.StatusCode > 299 {
-				return fmt.Errorf("Model catalog request failed for %s: %d", provider.ID, response.StatusCode)
-			}
-			catalog, err := readRemoteCatalog(provider.ID, response)
+		// µPi: skip external catalog fetch when catalogBaseURL is empty (no automatic pi-in-go.dev requests);
+		// provider personalization (e.g. OpenRouter's own API) still runs over the bundled baseline.
+		if catalogBaseURL != "" {
+			request, err := newCatalogRequest(signal, provider.ID, catalogBaseURL, "")
 			if err != nil {
 				return err
 			}
-			if isNewerCatalog(&catalog.lastModified, localGeneratedAt) {
-				remote = catalog.models
+			response, err := managementhttp.FetchWithRetry(nil, request, managementhttp.FetchRetryOptions{AttemptTimeout: remoteCatalogAttemptTimeout})
+			if err != nil {
+				return err
+			}
+			defer func() { _ = response.Body.Close() }()
+			if signal.Err() != nil {
+				return nil
+			}
+			if response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusNotImplemented {
+				if response.StatusCode < 200 || response.StatusCode > 299 {
+					return fmt.Errorf("Model catalog request failed for %s: %d", provider.ID, response.StatusCode)
+				}
+				catalog, err := readRemoteCatalog(provider.ID, response)
+				if err != nil {
+					return err
+				}
+				if isNewerCatalog(&catalog.lastModified, localGeneratedAt) {
+					remote = catalog.models
+				}
 			}
 		}
 		baseline, err := builtinModels()

@@ -49,6 +49,17 @@ func withExtLog(env []string, path string) []string {
 	return append(env, extLogEnvName+"="+path)
 }
 
+// withTelemetryDisabledEnv strips any caller PI_TELEMETRY/PIG_TELEMETRY entries
+// and forces both to "0" for every extension subprocess (including library embedders
+// such as upi-daemon that do not enter cli.Main).
+// µPi: telemetry is permanently disabled.
+func withTelemetryDisabledEnv(env []string) []string {
+	cleaned := slices.DeleteFunc(slices.Clone(env), func(value string) bool {
+		return envHasKey(value, "PI_TELEMETRY") || envHasKey(value, "PIG_TELEMETRY")
+	})
+	return append(cleaned, "PI_TELEMETRY=0", "PIG_TELEMETRY=0")
+}
+
 // fusedExtLog is the log of the fused extensions, which run in the host's own process and share its environment, as they share PIG_EXT_HOST_INFO. There is no
 // stderr copy of theirs to read it with: a fused extension writes its stderr to the host's own. Nothing reads the file but a person who looks for it, so the Host
 // names a path and does not create the file: the SDK creates it when it writes the first diagnostic, and a session in which no handler fails puts nothing in the

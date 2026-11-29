@@ -31,9 +31,8 @@ type FirstTimeSetupOptions struct {
 type firstTimeSetupStep string
 
 const (
-	firstTimeSetupStepTheme     firstTimeSetupStep = "theme"
-	firstTimeSetupStepSprite    firstTimeSetupStep = "sprite"
-	firstTimeSetupStepAnalytics firstTimeSetupStep = "analytics"
+	firstTimeSetupStepTheme  firstTimeSetupStep = "theme"
+	firstTimeSetupStepSprite firstTimeSetupStep = "sprite"
 )
 
 var firstTimeSetupThemeOptions = []struct{ value, label string }{
@@ -42,26 +41,16 @@ var firstTimeSetupThemeOptions = []struct{ value, label string }{
 	{"light", "Light"},
 }
 
-var firstTimeSetupAnalyticsOptions = []struct {
-	value bool
-	label string
-}{
-	{true, "Share anonymous usage data"},
-	{false, "Don't share"},
-}
-
-// FirstTimeSetupComponent is the first-time setup dialog: theme, sprite and analytics opt-in.
-// pig divergence (D88): the dialog's logo is the pig head of the sprite in view, not Pi's SETUP_LOGO_LINES, and a sprite step
-// follows the theme step; its options are the built-in sprites, then the extension-registered ones (piglogin.All).
+// FirstTimeSetupComponent is the first-time setup dialog: theme and sprite selection.
+// µPi: the PiG analytics opt-in step ("Share anonymous usage data") is removed.
 type FirstTimeSetupComponent struct {
 	*tui.Container
-	step           firstTimeSetupStep
-	themeIndex     int
-	spriteIndex    int
-	analyticsIndex int
-	sprites        []piglogin.Variant
-	options        FirstTimeSetupOptions
-	done           bool
+	step        firstTimeSetupStep
+	themeIndex  int
+	spriteIndex int
+	sprites     []piglogin.Variant
+	options     FirstTimeSetupOptions
+	done        bool
 }
 
 // firstTimeSetupSpriteRows is how many sprite rows the sprite step shows at once, so the dialog fits a small terminal.
@@ -138,20 +127,11 @@ func (c *FirstTimeSetupComponent) update() {
 			c.Add(tui.NewSpacer(1))
 			c.Add(tui.NewPaddedText(t.Fg("muted", piglogin.CreateHint), 1, 0, nil))
 		}
-	default:
-		c.Add(tui.NewPaddedText(t.Fg("text", "Opt-in to anonymous usage data sharing?"), 1, 0, nil))
-		c.Add(tui.NewPaddedText(t.Fg("muted", "Opting in stores a tracking identifier in settings.json and enables anonymous\nusage analytics. This helps us to better debug, reproduce, and resolve issues\nand bugs within PiG. You can observe what is shared using /privacy and make\nchanges anytime in settings.json."), 1, 0, nil))
-		c.Add(tui.NewSpacer(1))
-		labels := make([]string, len(firstTimeSetupAnalyticsOptions))
-		for i, option := range firstTimeSetupAnalyticsOptions {
-			labels[i] = option.label
-		}
-		c.addOptionList(labels, c.analyticsIndex)
 	}
 
-	confirm := "continue"
-	if c.step == firstTimeSetupStepAnalytics {
-		confirm = "finish"
+	confirm := "finish"
+	if c.step == firstTimeSetupStepTheme && len(c.sprites) > 0 {
+		confirm = "continue"
 	}
 	c.Add(tui.NewSpacer(1))
 	// Pi's keyHint shows keyText: the bound keys, not capitalized (keybinding-hints.ts:42-44).
@@ -194,10 +174,19 @@ func (c *FirstTimeSetupComponent) moveSelection(delta int) {
 		}
 	case firstTimeSetupStepSprite:
 		c.spriteIndex = max(0, min(len(c.sprites), c.spriteIndex+delta))
-	default:
-		c.analyticsIndex = max(0, min(len(firstTimeSetupAnalyticsOptions)-1, c.analyticsIndex+delta))
 	}
 	c.update()
+}
+
+func (c *FirstTimeSetupComponent) submit() {
+	result := FirstTimeSetupResult{Theme: firstTimeSetupThemeOptions[c.themeIndex].value}
+	if c.spriteIndex < len(c.sprites) {
+		result.Sprite = c.sprites[c.spriteIndex].ID
+	}
+	c.done = true
+	if c.options.OnSubmit != nil {
+		c.options.OnSubmit(result)
+	}
 }
 
 // HandleInput moves, advances, submits or cancels.
@@ -211,23 +200,14 @@ func (c *FirstTimeSetupComponent) HandleInput(data string) {
 	case kb.Matches(data, tui.KBSelectConfirm) || data == "\n":
 		switch c.step {
 		case firstTimeSetupStepTheme:
-			c.step = firstTimeSetupStepSprite
-			if len(c.sprites) == 0 {
-				c.step = firstTimeSetupStepAnalytics
+			if len(c.sprites) > 0 {
+				c.step = firstTimeSetupStepSprite
+				c.update()
+				return
 			}
-			c.update()
-		case firstTimeSetupStepSprite:
-			c.step = firstTimeSetupStepAnalytics
-			c.update()
+			c.submit()
 		default:
-			result := FirstTimeSetupResult{Theme: firstTimeSetupThemeOptions[c.themeIndex].value, ShareAnalytics: firstTimeSetupAnalyticsOptions[c.analyticsIndex].value}
-			if c.spriteIndex < len(c.sprites) {
-				result.Sprite = c.sprites[c.spriteIndex].ID
-			}
-			c.done = true
-			if c.options.OnSubmit != nil {
-				c.options.OnSubmit(result)
-			}
+			c.submit()
 		}
 	case kb.Matches(data, tui.KBSelectCancel):
 		c.done = true
@@ -244,11 +224,9 @@ type FirstTimeSetupSettings interface {
 }
 
 // ShowFirstTimeSetup shows the first-time setup dialog on its own screen before the interactive TUI starts, as Pi's
-// showFirstTimeSetup does (cli/startup-ui.ts:182-218, main.ts:672-676), and persists a submitted result: the theme and
-// analytics opt-in in settings, and the sprite exactly as /sprite set saves it. It returns the submitted result, or nil
-// when setup was skipped. A settings write failure is recorded by the settings manager, not returned, as Pi's queued writes are.
-// pig divergence (D88): the sprite step offers the built-in sprites; extensions are not loaded yet, so their sprites are
-// chosen later with /sprite.
+// showFirstTimeSetup does (cli/startup-ui.ts:182-218, main.ts:672-676), and persists a submitted result: the theme in
+// settings and the sprite as /sprite set saves it. It returns the submitted result, or nil when setup was skipped.
+// µPi: never prompts for or persists analytics opt-in / trackingId.
 func ShowFirstTimeSetup(settings FirstTimeSetupSettings, opts StartupUIOptions) (*FirstTimeSetupResult, error) {
 	ui := tui.New()
 	ui.SetLogDirectory(opts.AgentDir)
@@ -277,12 +255,8 @@ func showFirstTimeSetupWith(settings FirstTimeSetupSettings, opts StartupUIOptio
 		return nil, nil
 	}
 	var errs []error
-	// startup-ui.ts showFirstTimeSetup: setTheme and setEnableAnalytics queue their writes, and a failure is recorded on the startup settings
-	// manager after main.ts:670 collected its diagnostics, so Pi reports none.
 	// upstream: packages/coding-agent/src/core/settings-manager.ts:enqueueWrite
 	_ = settings.SetTheme(result.Theme)
-	// upstream: packages/coding-agent/src/core/settings-manager.ts:enqueueWrite
-	_ = settings.SetEnableAnalytics(result.ShareAnalytics)
 	if result.Sprite != "" {
 		if err := piglogin.Activate(result.Sprite); err != nil {
 			errs = append(errs, err)

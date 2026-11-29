@@ -559,7 +559,8 @@ var helpHeader = lazyregexp.New(`^[A-Z][A-Za-z ]*:$`)
 var helpCommandName = lazyregexp.New(`(?m)^(\s*)pig\b`)
 
 // microPiHelpReplacer renames what Pi's help text (help_upstream.txt, kept as PiG has it for the parity tests) says about PiG where µPi
-// differs: the agent directory and its variable (ResolveDefaultAgentDir reads MICROPI_CODING_AGENT_DIR first), and the update command.
+// differs: the agent directory and its variable (ResolveDefaultAgentDir reads MICROPI_CODING_AGENT_DIR first), the update command,
+// and removing the PIG_TELEMETRY env var because µPi removes PiG telemetry.
 var microPiHelpReplacer = strings.NewReplacer(
 	"  PIG_CODING_AGENT_DIR             - Config directory (default: ~/.pig/agent)",
 	"  MICROPI_CODING_AGENT_DIR         - Config directory (default: ~/.micropi/agent)",
@@ -568,6 +569,7 @@ var microPiHelpReplacer = strings.NewReplacer(
 	"Command pig update runs to update pig itself", "Command upi update runs to update upi itself",
 	"µPi / PiG Commands:", "µPi Commands:",
 	"Read the local PiG documentation", "Read the local documentation",
+	"  PIG_TELEMETRY                    - Override install telemetry when set to 1/true/yes or 0/false/no\n", "",
 )
 
 // microPiHelp is the help text as µPi's: the program is upi, and the paths and variables are µPi's (µPi: branding).

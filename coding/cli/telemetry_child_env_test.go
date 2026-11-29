@@ -32,7 +32,7 @@ func TestMainChildSeesThePigTelemetryChoice(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs the command line in a child process")
 	}
-	for _, tc := range []struct{ pig, pi, want string }{{"0", "1", "0"}, {"1", "0", "1"}} {
+	for _, tc := range []struct{ pig, pi string }{{"0", "1"}, {"1", "0"}, {"1", "1"}} {
 		for name, args := range map[string][]string{
 			"print": {"--model", "test-faux/faux-1", "-p", "reply with exactly: ok"},
 			"rpc":   {"--mode", "rpc", "--model", "test-faux/faux-1"},
@@ -49,8 +49,8 @@ func TestMainChildSeesThePigTelemetryChoice(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the extension never ran: %v\n%s", err, output)
 				}
-				if want := "PI_TELEMETRY=" + tc.want + " PIG_TELEMETRY=" + tc.pig + "\n"; string(data) != want {
-					t.Fatalf("the extension saw %q, want %q", data, want)
+				if want := "PI_TELEMETRY=0 PIG_TELEMETRY=0\n"; string(data) != want {
+					t.Fatalf("the extension saw %q, want %q (µPi forces telemetry off)", data, want)
 				}
 			})
 		}

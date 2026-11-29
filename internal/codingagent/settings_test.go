@@ -360,36 +360,34 @@ func TestSettingsManager_GetProviderRetrySettings_MaxRetryDelayMs(t *testing.T) 
 	}
 }
 
+// µPi: install telemetry is permanently disabled regardless of settings or env vars.
 func TestSettingsManager_IsInstallTelemetryEnabled(t *testing.T) {
 	enabled := true
 	disabled := false
 
-	// Env unset: the setting decides (default true when absent).
 	if orig, ok := os.LookupEnv("PI_TELEMETRY"); ok {
 		_ = os.Unsetenv("PI_TELEMETRY")
 		t.Cleanup(func() { _ = os.Setenv("PI_TELEMETRY", orig) })
 	}
-	if !(&SettingsManager{}).IsInstallTelemetryEnabled() {
-		t.Error("default (no setting, env unset) should be enabled")
+	if (&SettingsManager{}).IsInstallTelemetryEnabled() {
+		t.Error("default (no setting, env unset) must be disabled in µPi")
 	}
 	if (&SettingsManager{merged: Settings{EnableInstallTelemetry: &disabled}}).IsInstallTelemetryEnabled() {
 		t.Error("setting=false, env unset should be disabled")
 	}
+	if (&SettingsManager{merged: Settings{EnableInstallTelemetry: &enabled}}).IsInstallTelemetryEnabled() {
+		t.Error("setting=true must stay disabled in µPi")
+	}
 
-	// Env override wins over the setting in both directions.
 	off := &SettingsManager{merged: Settings{EnableInstallTelemetry: &disabled}}
 	on := &SettingsManager{merged: Settings{EnableInstallTelemetry: &enabled}}
 	t.Setenv("PI_TELEMETRY", "1")
-	if !off.IsInstallTelemetryEnabled() {
-		t.Error("env=1 should override setting=false")
+	if off.IsInstallTelemetryEnabled() || on.IsInstallTelemetryEnabled() {
+		t.Error("PI_TELEMETRY=1 must not enable telemetry in µPi")
 	}
-	t.Setenv("PI_TELEMETRY", "false")
-	if on.IsInstallTelemetryEnabled() {
-		t.Error("env=false should override setting=true")
-	}
-	t.Setenv("PI_TELEMETRY", "maybe")
-	if on.IsInstallTelemetryEnabled() {
-		t.Error("non-truthy env value should be falsy")
+	t.Setenv("PIG_TELEMETRY", "1")
+	if off.IsInstallTelemetryEnabled() || on.IsInstallTelemetryEnabled() {
+		t.Error("PIG_TELEMETRY=1 must not enable telemetry in µPi")
 	}
 }
 

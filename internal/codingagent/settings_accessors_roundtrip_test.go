@@ -60,7 +60,8 @@ func TestSettingsManagerGettersReadTheirKeysAndDefaultWhenAbsent(t *testing.T) {
 	expectSetting(t, "default NpmCommand", empty.GetNpmCommand(), []string(nil))
 	expectSetting(t, "default CollapseChangelog", empty.GetCollapseChangelog(), false)
 	expectSetting(t, "default ShowCacheMissNotices", empty.GetShowCacheMissNotices(), false)
-	expectSetting(t, "default EnableInstallTelemetry", empty.GetEnableInstallTelemetry(), true)
+	// µPi: install telemetry and tracking IDs are permanently disabled.
+	expectSetting(t, "default EnableInstallTelemetry", empty.GetEnableInstallTelemetry(), false)
 	expectSetting(t, "default TrackingID", empty.GetTrackingID(), "")
 	expectSetting(t, "default SkillPaths", empty.GetSkillPaths(), []string{})
 	expectSetting(t, "default PromptTemplatePaths", empty.GetPromptTemplatePaths(), []string{})
@@ -116,7 +117,7 @@ func TestSettingsManagerGettersReadTheirKeysAndDefaultWhenAbsent(t *testing.T) {
 	expectSetting(t, "CollapseChangelog", set.GetCollapseChangelog(), true)
 	expectSetting(t, "ShowCacheMissNotices", set.GetShowCacheMissNotices(), true)
 	expectSetting(t, "EnableInstallTelemetry", set.GetEnableInstallTelemetry(), false)
-	expectSetting(t, "TrackingID", set.GetTrackingID(), "track-1")
+	expectSetting(t, "TrackingID", set.GetTrackingID(), "")
 	expectSetting(t, "SkillPaths", set.GetSkillPaths(), []string{"s1"})
 	expectSetting(t, "PromptTemplatePaths", set.GetPromptTemplatePaths(), []string{"p1"})
 	expectSetting(t, "ThemePaths", set.GetThemePaths(), []string{"t1"})
@@ -200,7 +201,7 @@ func TestSettingsManagerSettersPersistTheirKeyAndTheGetterReadsItBack(t *testing
 	file := settingsAccessorsFile(t, global)
 	for key, want := range map[string]any{
 		"defaultProvider": "prov", "defaultModel": "mod", "defaultProjectTrust": "always", "doubleEscapeAction": "fork",
-		"enableAnalytics": true, "enableInstallTelemetry": false, "enableSkillCommands": false, "hideThinkingBlock": true,
+		"enableAnalytics": false, "enableInstallTelemetry": false, "enableSkillCommands": false, "hideThinkingBlock": true,
 		"httpIdleTimeoutMs": float64(4000), "collapseChangelog": true, "autocompleteMaxVisible": float64(20),
 		"modelThinkingLevels": map[string]any{"p/m": "high"}, "prompts": []any{"p1"}, "skills": []any{"s1"}, "themes": []any{"t1"},
 		"quietStartup": true, "showCacheMissNotices": true, "showHardwareCursor": true, "treeFilterMode": "labeled-only",
@@ -209,8 +210,8 @@ func TestSettingsManagerSettersPersistTheirKeyAndTheGetterReadsItBack(t *testing
 	} {
 		expectSetting(t, "persisted "+key, file[key], want)
 	}
-	if id, _ := file["trackingId"].(string); id == "" {
-		t.Errorf("the first analytics opt-in wrote no trackingId: %v", file["trackingId"])
+	if id, _ := file["trackingId"].(string); id != "" {
+		t.Errorf("µPi must never write trackingId, got %q", id)
 	}
 	expectSetting(t, "persisted images", file["images"], map[string]any{"autoResize": false, "blockImages": true})
 	if terminal, _ := file["terminal"].(map[string]any); terminal["clearOnShrink"] != true || terminal["showTerminalProgress"] != true {
@@ -221,7 +222,7 @@ func TestSettingsManagerSettersPersistTheirKeyAndTheGetterReadsItBack(t *testing
 	expectSetting(t, "reloaded DefaultProvider", reloaded.GetDefaultProvider(), "prov")
 	expectSetting(t, "reloaded DefaultProjectTrust", reloaded.GetDefaultProjectTrust(), DefaultProjectTrustAlways)
 	expectSetting(t, "reloaded DoubleEscapeAction", reloaded.GetDoubleEscapeAction(), "fork")
-	expectSetting(t, "reloaded TrackingID", reloaded.GetTrackingID(), file["trackingId"])
+	expectSetting(t, "reloaded TrackingID", reloaded.GetTrackingID(), "")
 	expectSetting(t, "reloaded EnableInstallTelemetry", reloaded.GetEnableInstallTelemetry(), false)
 	expectSetting(t, "reloaded AutocompleteMaxVisible", reloaded.GetAutocompleteMaxVisible(), 20)
 	expectSetting(t, "reloaded ModelThinkingLevel", reloaded.GetModelThinkingLevel("p", "m"), ai.ThinkingLevel("high"))
@@ -236,7 +237,7 @@ func TestSettingsManagerSettersPersistTheirKeyAndTheGetterReadsItBack(t *testing
 	if _, has := file["modelThinkingLevels"]; has {
 		t.Errorf("RemoveModelThinkingLevel of the last entry left %v", file["modelThinkingLevels"])
 	}
-	expectSetting(t, "a later opt-out keeps the tracking id", file["trackingId"] != nil && file["enableAnalytics"] == false, true)
+	expectSetting(t, "analytics remains disabled without trackingId", file["trackingId"] == nil && file["enableAnalytics"] == false, true)
 }
 
 func TestSettingsManagerProjectPathSettersWriteTheProjectFile(t *testing.T) {

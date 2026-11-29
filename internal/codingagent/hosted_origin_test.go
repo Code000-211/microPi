@@ -11,9 +11,9 @@ import (
 // code reaches the same origin through pigidentity.HostedOrigin, so both hosts
 // call the same PiG-operated service and neither calls pi.dev.
 func TestHostedEndpointsUseTheIdentityOrigin(t *testing.T) {
+	// µPi: install telemetry endpoint removed; only explicit /share gateway remains.
 	for name, endpoint := range map[string]string{
-		"install telemetry": defaultInstallTelemetryURL,
-		"share gateway":     defaultShareGatewayURL,
+		"share gateway": defaultShareGatewayURL,
 	} {
 		if !strings.HasPrefix(endpoint, pigidentity.HostedOrigin+"/") {
 			t.Errorf("%s endpoint %q is not on the identity origin %s", name, endpoint, pigidentity.HostedOrigin)

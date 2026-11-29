@@ -696,8 +696,8 @@ var processCwd = nodepath.Cwd
 
 // Main runs the pig command line for args, the arguments after the program name, as Pi's main(args, options) does (main.ts:573). The default and experimental executables call it with args and no options.
 func Main(args []string, options *MainOptions) {
-	// The first thing of every mode and command: the Node extension runtime and every child process (bash tool, package commands, subagents)
-	// read only PI_TELEMETRY, so it holds PiG's resolved choice before anything can start one (TestMainExportsTheResolvedTelemetryBeforeAnyCommand).
+	// µPi: force PI_TELEMETRY=0 and PIG_TELEMETRY=0 before any mode, command, or extension subprocess starts
+	// (TestMainExportsTheResolvedTelemetryBeforeAnyCommand).
 	exportTelemetryOverride()
 	// pig additive (D174): at most procpolicy.Cap Ps unless the environment sets GOMAXPROCS; set before anything reads the width.
 	procpolicy.Apply()
@@ -1886,13 +1886,14 @@ func exportOfflineMode(flagOffline bool) {
 	}
 }
 
-// exportTelemetryOverride gives the resolved telemetry override to the processes that read Pi's name: the Node extension runtime runs Pi's
-// own isInstallTelemetryEnabled, which reads only PI_TELEMETRY, so PI_TELEMETRY becomes what PiG decided (PIG_TELEMETRY when it is set,
-// even beside a PI_TELEMETRY of the opposite value). PIG_TELEMETRY itself stays in the environment as it was.
-// pig divergence (D2): PIG_TELEMETRY is PiG's name beside Pi's PI_TELEMETRY and wins when both are set ("Product name in messages").
+// exportTelemetryOverride forces PI_TELEMETRY=0 (and PIG_TELEMETRY=0) in the process environment
+// before any command or child process starts, so the Node extension runtime and subprocesses
+// never send Pi/PiG install telemetry or provider attribution headers.
+// µPi: telemetry is permanently disabled regardless of caller environment variables.
 func exportTelemetryOverride() {
 	if value, ok := codingagent.InstallTelemetryEnvOverride(); ok { //perf:ok cold: read once per process start (Main)
 		_ = os.Setenv("PI_TELEMETRY", value)
+		_ = os.Setenv("PIG_TELEMETRY", value)
 	}
 }
 

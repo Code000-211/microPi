@@ -519,6 +519,7 @@ func (h *Host) startGoPackedCellOnce(ctx context.Context, cell *runtimecell.GoPa
 		return nil, nil, newLoadError(cell.Key, "spawn", "socket_dir_failed", fmt.Errorf("write harness arguments: %w", err))
 	}
 	env := append(os.Environ(), harnessEnv...)
+	env = withTelemetryDisabledEnv(env)
 	env = append(env, h.hostInfoEnv()...)
 	if nodeRuntime {
 		env = h.withNodeRuntimeEnv(env)

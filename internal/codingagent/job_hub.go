@@ -36,11 +36,14 @@ type jobStatusStyle struct {
 }
 
 var jobStatusStyles = map[jobs.JobStatus]jobStatusStyle{
-	jobs.StatusRunning:  {mark: "●", color: "accent"},
-	jobs.StatusDone:     {mark: "✓", color: "success"},
-	jobs.StatusFailed:   {mark: "✗", color: "error"},
-	jobs.StatusTimedOut: {mark: "⏱", color: "warning"},
-	jobs.StatusKilled:   {mark: "■", color: "muted"},
+	jobs.StatusRunning:        {mark: "●", color: "accent"},
+	jobs.StatusIdle:           {mark: "○", color: "warning"},
+	jobs.StatusWaitingInput:   {mark: "?", color: "warning"},
+	jobs.StatusWaitingMessage: {mark: "◌", color: "muted"},
+	jobs.StatusDone:           {mark: "✓", color: "success"},
+	jobs.StatusFailed:         {mark: "✗", color: "error"},
+	jobs.StatusTimedOut:       {mark: "⏱", color: "warning"},
+	jobs.StatusKilled:         {mark: "■", color: "muted"},
 }
 
 // formatJobDuration formats d as "12s", "3m 4s" or "1h 2m".
@@ -88,16 +91,26 @@ type JobHubOptions struct {
 	OnClose       func()
 }
 
-// JobHubComponent shows the session's background jobs over the whole screen until it is closed.
+type hubRow struct {
+	job   jobs.Job
+	depth int
+}
+
+// JobHubComponent shows the session's background jobs and subagents over the whole screen until it is closed.
 type JobHubComponent struct {
 	focused  bool
 	selected int
 	// selectedID is the selected job: the list is rebuilt newest first on every key and frame, so a job started meanwhile moves the others
 	// down, and the selection follows its job rather than its index.
 	selectedID string
-	// showOutput shows the selected job's whole output, scrolled outputScroll lines up from its end.
+	// showOutput shows the selected job's whole output/transcript, scrolled outputScroll lines up from its end.
 	showOutput   bool
 	outputScroll int
+	// composingMsg activates inline steer/message entry for a selected subagent.
+	composingMsg bool
+	msgTargetID  string
+	msgInput     string
+	msgNotice    string
 	jobs         *jobs.Manager
 	options      JobHubOptions
 	now          func() time.Time
@@ -143,38 +156,94 @@ func (h *JobHubComponent) rows() int {
 // SetFocused implements tui.Focusable.
 func (h *JobHubComponent) SetFocused(focused bool) { h.focused = focused }
 
-// list returns the jobs newest first.
-func (h *JobHubComponent) list() []jobs.Job {
-	list := h.jobs.List()
-	slices.Reverse(list)
-	return list
+// listRows returns jobs newest-first, nesting child subagents directly beneath their parent.
+func (h *JobHubComponent) listRows() []hubRow {
+	raw := h.jobs.List()
+	slices.Reverse(raw)
+	byID := make(map[string]bool, len(raw))
+	children := make(map[string][]jobs.Job)
+	for _, j := range raw {
+		byID[j.ID] = true
+	}
+	var roots []jobs.Job
+	for _, j := range raw {
+		if j.ParentID != "" && byID[j.ParentID] {
+			children[j.ParentID] = append(children[j.ParentID], j)
+		} else {
+			roots = append(roots, j)
+		}
+	}
+	out := make([]hubRow, 0, len(raw))
+	var walk func(j jobs.Job, depth int)
+	walk = func(j jobs.Job, depth int) {
+		out = append(out, hubRow{job: j, depth: depth})
+		for _, child := range children[j.ID] {
+			walk(child, depth+1)
+		}
+	}
+	for _, r := range roots {
+		walk(r, 0)
+	}
+	return out
 }
 
-func (h *JobHubComponent) current(list []jobs.Job) (jobs.Job, bool) {
-	if i := slices.IndexFunc(list, func(j jobs.Job) bool { return j.ID == h.selectedID }); i >= 0 {
+func (h *JobHubComponent) current(list []hubRow) (jobs.Job, bool) {
+	if i := slices.IndexFunc(list, func(r hubRow) bool { return r.job.ID == h.selectedID }); i >= 0 {
 		h.selected = i
 	}
 	h.selected = min(h.selected, max(0, len(list)-1))
 	if len(list) == 0 {
 		return jobs.Job{}, false
 	}
-	h.selectedID = list[h.selected].ID
-	return list[h.selected], true
+	h.selectedID = list[h.selected].job.ID
+	return list[h.selected].job, true
 }
 
 // selectIndex selects the job at index i of list.
-func (h *JobHubComponent) selectIndex(list []jobs.Job, i int) {
+func (h *JobHubComponent) selectIndex(list []hubRow, i int) {
 	h.selected = max(0, min(len(list)-1, i))
 	if h.selected < len(list) {
-		h.selectedID = list[h.selected].ID
+		h.selectedID = list[h.selected].job.ID
 	}
 }
 
 // HandleInput implements tui.InputHandler.
 func (h *JobHubComponent) HandleInput(data string) {
 	kb := tui.GetTUIKeybindings()
-	list := h.list()
+	list := h.listRows()
 	job, ok := h.current(list)
+
+	if h.composingMsg {
+		switch {
+		case kb.Matches(data, tui.KBSelectCancel):
+			h.composingMsg, h.msgInput, h.msgTargetID = false, "", ""
+		case kb.Matches(data, tui.KBSelectConfirm):
+			text := strings.TrimSpace(h.msgInput)
+			target := h.msgTargetID
+			h.composingMsg, h.msgInput, h.msgTargetID = false, "", ""
+			if text != "" && target != "" {
+				if _, err := h.jobs.SendMessage(jobs.RootAgentID, target, text); err != nil {
+					h.msgNotice = "send failed: " + err.Error()
+				} else {
+					h.msgNotice = "sent message to " + target
+				}
+			}
+		case data == "\x7f" || data == "\b":
+			if len(h.msgInput) > 0 {
+				r := []rune(h.msgInput)
+				h.msgInput = string(r[:len(r)-1])
+			}
+		default:
+			if len(data) > 0 && data[0] >= 0x20 && data[0] != 0x7f {
+				h.msgInput += data
+			} else {
+				return
+			}
+		}
+		h.requestRender()
+		return
+	}
+
 	if h.showOutput {
 		page := max(1, h.rows()-4)
 		switch {
@@ -200,6 +269,7 @@ func (h *JobHubComponent) HandleInput(data string) {
 		}
 		return
 	}
+	h.msgNotice = ""
 	switch {
 	case kb.Matches(data, tui.KBSelectUp) || kb.Matches(data, string(AppJobsUp)):
 		h.selectIndex(list, h.selected-1)
@@ -207,8 +277,12 @@ func (h *JobHubComponent) HandleInput(data string) {
 		h.selectIndex(list, h.selected+1)
 	case kb.Matches(data, tui.KBSelectConfirm) && ok:
 		h.showOutput, h.outputScroll = true, 0
-	case kb.Matches(data, string(AppJobsStop)) && ok && job.Status == jobs.StatusRunning:
+	case kb.Matches(data, string(AppJobsStop)) && ok && !job.Status.IsTerminal():
 		h.jobs.Kill(job.ID)
+	case kb.Matches(data, string(AppJobsMessage)) && ok && job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal():
+		h.composingMsg = true
+		h.msgTargetID = job.ID
+		h.msgInput = ""
 	default:
 		return
 	}
@@ -219,22 +293,40 @@ func (h *JobHubComponent) HandleInput(data string) {
 func (h *JobHubComponent) Render(width int) []string {
 	t := tui.ActiveTheme()
 	rows := max(8, h.rows())
-	list := h.list()
+	list := h.listRows()
 	job, ok := h.current(list)
 	if ok && h.showOutput {
 		return h.renderOutput(t, job, width, rows)
 	}
 
 	running := 0
-	for _, j := range list {
-		if j.Status == jobs.StatusRunning {
+	idle := 0
+	ended := 0
+	hasSubagents := false
+	for _, r := range list {
+		j := r.job
+		if j.EffectiveKind() == jobs.KindSubagent {
+			hasSubagents = true
+		}
+		switch {
+		case j.Status == jobs.StatusRunning:
 			running++
+		case !j.Status.IsTerminal():
+			idle++
+		default:
+			ended++
 		}
 	}
 	rule := t.Fg("border", strings.Repeat("─", max(0, width)))
+	var titleLine string
+	if hasSubagents {
+		titleLine = t.Bold("Hub") + t.Fg("muted", fmt.Sprintf("  %d running · %d idle · %d ended", running, idle, ended))
+	} else {
+		titleLine = t.Bold("Jobs") + t.Fg("muted", fmt.Sprintf("  %d running · %d ended", running, ended))
+	}
 	lines := []string{
 		rule,
-		jobHubPadded(t.Bold("Jobs")+t.Fg("muted", fmt.Sprintf("  %d running · %d ended", running, len(list)-running)), width),
+		jobHubPadded(titleLine, width),
 		rule,
 	}
 
@@ -249,7 +341,8 @@ func (h *JobHubComponent) Render(width int) []string {
 	listRows := min(len(list), max(3, rows/3))
 	first := min(max(0, h.selected-listRows+1), max(0, len(list)-listRows))
 	for i := first; i < first+listRows && i < len(list); i++ {
-		j := list[i]
+		r := list[i]
+		j := r.job
 		style := jobStatusStyles[j.Status]
 		if style.color == "" {
 			style = jobStatusStyle{mark: "?", color: "muted"}
@@ -263,38 +356,78 @@ func (h *JobHubComponent) Render(width int) []string {
 			end = *j.EndedAt
 		}
 		elapsed := formatJobDuration(end.Sub(j.StartedAt))
-		head := fmt.Sprintf("%s %s %-5s %s %s  ", pointer, t.Fg(style.color, style.mark), j.ID,
-			t.Fg(style.color, fmt.Sprintf("%-9s", jobStatusLabel(j))), t.Fg("muted", fmt.Sprintf("%7s", elapsed)))
-		command := oneLineCommand(j.Command)
-		if i != h.selected {
-			command = t.Fg("text", command)
+		indent := ""
+		if r.depth > 0 {
+			indent = strings.Repeat("  ", r.depth-1) + "└ "
 		}
-		lines = append(lines, jobHubPadded(head+command, width))
+		head := fmt.Sprintf("%s %s%s %-5s %s %s  ", pointer, indent, t.Fg(style.color, style.mark), j.ID,
+			t.Fg(style.color, fmt.Sprintf("%-9s", jobStatusLabel(j))), t.Fg("muted", fmt.Sprintf("%7s", elapsed)))
+		summary := oneLineCommand(j.Command)
+		if j.EffectiveKind() == jobs.KindSubagent {
+			label := j.Role
+			if label == "" {
+				label = j.AgentType
+			}
+			if j.StateDetail != "" {
+				summary = fmt.Sprintf("[%s] %s (%s)", label, summary, j.StateDetail)
+			} else {
+				summary = fmt.Sprintf("[%s] %s", label, summary)
+			}
+		}
+		if i != h.selected {
+			summary = t.Fg("text", summary)
+		}
+		lines = append(lines, jobHubPadded(head+summary, width))
 	}
 
 	if ok {
 		lines = append(lines, rule)
-		pid := ""
-		if job.PID != 0 {
-			pid = t.Fg("muted", "  pid ") + strconv.Itoa(job.PID)
-		}
-		ended := ""
-		if job.EndedAt != nil {
-			ended = t.Fg("muted", "  ended ") + jobClockTime(*job.EndedAt)
-		}
-		outputFile := job.OutputFile
-		if outputFile == "" {
-			outputFile = "(in memory)"
-		}
-		reported := ""
-		if job.ReportedBy != "" {
-			reported = t.Fg("muted", "  · reported to the agent")
-		}
-		details := []string{
-			t.Fg("muted", "command") + " " + oneLineCommand(job.Command),
-			t.Fg("muted", "cwd") + " " + job.CWD + pid,
-			t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  background since ") + jobClockTime(job.BackgroundedAt) + ended,
-			t.Fg("muted", "output") + " " + outputFile + reported,
+		var details []string
+		if job.EffectiveKind() == jobs.KindSubagent {
+			modelPart := ""
+			if job.Model != "" {
+				modelPart = t.Fg("muted", "  model ") + job.Model
+				if job.ThinkingLevel != "" {
+					modelPart += " (" + job.ThinkingLevel + ")"
+				}
+			}
+			branchPart := ""
+			if job.WorktreeBranch != "" {
+				branchPart = t.Fg("muted", "  worktree ") + job.WorktreeBranch
+			}
+			transcript := job.TranscriptPath
+			if transcript == "" {
+				transcript = "(in memory)"
+			}
+			details = []string{
+				t.Fg("muted", "role") + " " + job.Role + t.Fg("muted", " (") + job.AgentType + t.Fg("muted", ")") + modelPart,
+				t.Fg("muted", "cwd") + " " + job.CWD + branchPart,
+				t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  task ") + oneLineCommand(job.Command),
+				t.Fg("muted", "transcript") + " " + transcript,
+			}
+		} else {
+			pid := ""
+			if job.PID != 0 {
+				pid = t.Fg("muted", "  pid ") + strconv.Itoa(job.PID)
+			}
+			endedStr := ""
+			if job.EndedAt != nil {
+				endedStr = t.Fg("muted", "  ended ") + jobClockTime(*job.EndedAt)
+			}
+			outputFile := job.OutputFile
+			if outputFile == "" {
+				outputFile = "(in memory)"
+			}
+			reported := ""
+			if job.ReportedBy != "" {
+				reported = t.Fg("muted", "  · reported to the agent")
+			}
+			details = []string{
+				t.Fg("muted", "command") + " " + oneLineCommand(job.Command),
+				t.Fg("muted", "cwd") + " " + job.CWD + pid,
+				t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  background since ") + jobClockTime(job.BackgroundedAt) + endedStr,
+				t.Fg("muted", "output") + " " + outputFile + reported,
+			}
 		}
 		for _, line := range details {
 			lines = append(lines, jobHubPadded(line, width))
@@ -313,13 +446,25 @@ func (h *JobHubComponent) Render(width int) []string {
 	}
 
 	lines = append(lines, rule)
+	if h.composingMsg {
+		prompt := t.Fg("accent", fmt.Sprintf("message %s: ", h.msgTargetID)) + h.msgInput + "█"
+		lines = append(lines, jobHubPadded(prompt, width))
+		return lines[:min(len(lines), rows)]
+	}
 	sep := t.Fg("muted", " · ")
 	hints := []string{tui.RawKeyHint("↑↓", "select"), tui.KeyHint(tui.ActionKeyText(tui.KBSelectConfirm), "output")}
-	if ok && job.Status == jobs.StatusRunning {
+	if ok && job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal() {
+		hints = append(hints, tui.KeyHint(tui.ActionKeyText(string(AppJobsMessage)), "message"))
+	}
+	if ok && !job.Status.IsTerminal() {
 		hints = append(hints, tui.KeyHint(tui.ActionKeyText(string(AppJobsStop)), "stop"))
 	}
 	hints = append(hints, tui.KeyHint(tui.ActionKeyText(tui.KBSelectCancel), "close"))
-	lines = append(lines, jobHubPadded(strings.Join(hints, sep), width))
+	footer := strings.Join(hints, sep)
+	if h.msgNotice != "" {
+		footer = t.Fg("accent", h.msgNotice) + sep + footer
+	}
+	lines = append(lines, jobHubPadded(footer, width))
 	return lines[:min(len(lines), rows)]
 }
 

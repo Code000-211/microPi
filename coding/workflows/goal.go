@@ -1,0 +1,500 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/subagents"
+)
+
+func (c *Controller) startGoal(objective string) {
+	c.startGoalWithCriteria(objective, nil, nil)
+}
+
+func (c *Controller) startGoalWithCriteria(objective string, criteria []coding.GoalCriterionSnapshot, verifyCmds []string) {
+	cfg := c.config().Goal
+	var baseCost float64
+	if c.sess != nil {
+		baseCost = c.sess.GetSessionStats().Cost
+	}
+	c.mu.Lock()
+	c.activeMode = "goal"
+	c.goal = &goalState{
+		snap: coding.GoalSnapshot{
+			Active:         true,
+			Objective:      strings.TrimSpace(objective),
+			Round:          1,
+			MaxRounds:      cfg.MaxRounds,
+			MaxDurationMin: cfg.MaxDurationMin,
+			MaxCostUSD:     cfg.MaxCostUSD,
+			VerifyCommands: verifyCmds,
+			Criteria:       criteria,
+		},
+		startedAt:   time.Now(),
+		initialCost: baseCost,
+	}
+	c.persistGoalLocked()
+	c.mu.Unlock()
+	c.notify()
+}
+
+func (c *Controller) stopGoal(reason string) {
+	c.mu.Lock()
+	if c.goal != nil {
+		c.goal.snap.Active = false
+		if reason != "" {
+			c.goal.snap.VerifierSummary = reason
+		}
+		c.persistGoalLocked()
+	}
+	if c.activeMode == "goal" {
+		c.activeMode = ""
+	}
+	ui := c.lastUI
+	c.mu.Unlock()
+	c.notify()
+	if ui != nil && reason != "" {
+		ui.Notify("Goal stopped: "+reason, "info")
+	}
+}
+
+func (c *Controller) goalPinnedPrompt() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeMode != "goal" || c.goal == nil || !c.goal.snap.Active {
+		return ""
+	}
+	g := c.goal.snap
+	var b strings.Builder
+	fmt.Fprintf(&b, "[WORKFLOW: /goal AUTONOMOUS LOOP — Round %d/%d]\n", g.Round, g.MaxRounds)
+	fmt.Fprintf(&b, "Objective: %s\n", g.Objective)
+	fmt.Fprintf(&b, "Artifact: %s\n", g.ArtifactPath)
+	if len(g.Criteria) > 0 {
+		b.WriteString("Acceptance Criteria:\n")
+		for _, cr := range g.Criteria {
+			mark := "[ ]"
+			if cr.Done {
+				mark = "[x]"
+			}
+			fmt.Fprintf(&b, "- %s (%s) %s\n", mark, cr.ID, cr.Text)
+		}
+	}
+	if len(g.VerifyCommands) > 0 {
+		fmt.Fprintf(&b, "Verification Commands: %s\n", strings.Join(g.VerifyCommands, " ; "))
+	}
+	b.WriteString(`Rules:
+1. Keep working autonomously until EVERY acceptance criterion is satisfied and verified.
+2. Use goal_update to refine criteria, mark progress, or register verification commands (tests, linters, builds).
+3. Do NOT stop early with partial work. Only call goal_complete once everything passes cleanly; goal_complete runs verification commands and an independent verifier subagent.
+4. If you hit a genuine external blocker that requires human credentials/decision, explain it clearly and include [GOAL_BLOCKED] in your reply or call ask_question.`)
+	return b.String()
+}
+
+func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, bool) {
+	c.mu.Lock()
+	if c.activeMode != "goal" || c.goal == nil || !c.goal.snap.Active {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	if evt.Outcome == extension.AgentActivityAborted {
+		c.goal.snap.Active = false
+		c.goal.snap.VerifierSummary = "Aborted by user"
+		c.activeMode = ""
+		c.persistGoalLocked()
+		c.mu.Unlock()
+		c.notify()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	if evt.Outcome != extension.AgentActivityCompleted {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+
+	// Check if assistant explicitly flagged a blocker.
+	lastText := ""
+	if c.sess != nil {
+		if ptr := c.sess.LastAssistantText(); ptr != nil {
+			lastText = *ptr
+		}
+	}
+	if strings.Contains(lastText, "[GOAL_BLOCKED]") {
+		c.goal.snap.Active = false
+		c.goal.snap.VerifierSummary = "Paused on blocker"
+		c.activeMode = ""
+		c.persistGoalLocked()
+		ui := c.lastUI
+		c.mu.Unlock()
+		c.notify()
+		if ui != nil {
+			ui.Notify("Goal paused: agent reported a blocker.", "warning")
+		}
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+
+	// Evaluate guardrails (rounds, duration, cost).
+	g := &c.goal.snap
+	elapsed := time.Since(c.goal.startedAt)
+	if g.MaxRounds > 0 && g.Round >= g.MaxRounds {
+		reason := fmt.Sprintf("reached max rounds (%d/%d)", g.Round, g.MaxRounds)
+		g.Active = false
+		g.VerifierSummary = reason
+		c.activeMode = ""
+		c.persistGoalLocked()
+		ui := c.lastUI
+		c.mu.Unlock()
+		c.notify()
+		if ui != nil {
+			ui.Notify("Goal paused: "+reason, "warning")
+		}
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	if g.MaxDurationMin > 0 && elapsed >= time.Duration(g.MaxDurationMin)*time.Minute {
+		reason := fmt.Sprintf("reached max duration (%dm)", g.MaxDurationMin)
+		g.Active = false
+		g.VerifierSummary = reason
+		c.activeMode = ""
+		c.persistGoalLocked()
+		ui := c.lastUI
+		c.mu.Unlock()
+		c.notify()
+		if ui != nil {
+			ui.Notify("Goal paused: "+reason, "warning")
+		}
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	if g.MaxCostUSD > 0 && c.sess != nil {
+		spent := c.sess.GetSessionStats().Cost - c.goal.initialCost
+		if spent >= g.MaxCostUSD {
+			reason := fmt.Sprintf("reached max cost budget ($%.2f / $%.2f)", spent, g.MaxCostUSD)
+			g.Active = false
+			g.VerifierSummary = reason
+			c.activeMode = ""
+			c.persistGoalLocked()
+			ui := c.lastUI
+			c.mu.Unlock()
+			c.notify()
+			if ui != nil {
+				ui.Notify("Goal paused: "+reason, "warning")
+			}
+			return extension.AgentBeforeSettleEventResult{}, false
+		}
+	}
+
+	g.Round++
+	round := g.Round
+	maxRounds := g.MaxRounds
+	objective := g.Objective
+	remaining := make([]string, 0)
+	for _, cr := range g.Criteria {
+		if !cr.Done {
+			remaining = append(remaining, fmt.Sprintf("- (%s) %s", cr.ID, cr.Text))
+		}
+	}
+	c.persistGoalLocked()
+	c.mu.Unlock()
+	c.notify()
+
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "[/goal continuation — Round %d/%d]\nThe goal is NOT complete yet because goal_complete has not passed verification.\nObjective: %s\n", round, maxRounds, objective)
+	if len(remaining) > 0 {
+		msg.WriteString("Unchecked acceptance criteria:\n")
+		msg.WriteString(strings.Join(remaining, "\n"))
+		msg.WriteByte('\n')
+	}
+	msg.WriteString("Continue working toward the goal. Update progress with goal_update, verify all requirements, and call goal_complete once finished (or output [GOAL_BLOCKED] if genuinely blocked on user input).")
+
+	cont := true
+	drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
+	drafts = append(drafts, extension.SessionBoundaryDraft{
+		Type:       extension.SessionBoundaryDraftCustomMessage,
+		CustomType: "micropi-goal-continue",
+		Content:    msg.String(),
+		Display:    false,
+	})
+	return extension.AgentBeforeSettleEventResult{
+		Entries:  &drafts,
+		Continue: &cont,
+	}, true
+}
+
+func goalUpdateTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "goal_update",
+		Label:         "goal_update",
+		Description:   "Update the active /goal acceptance criteria, mark criteria completed, or set verification shell commands.",
+		PromptSnippet: "Update /goal acceptance criteria and verification commands.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"objective": { "type": "string", "description": "Optional refined goal objective." },
+				"criteria": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"id": { "type": "string" },
+							"text": { "type": "string" },
+							"done": { "type": "boolean" }
+						},
+						"required": ["text"]
+					}
+				},
+				"verify_commands": {
+					"type": "array",
+					"items": { "type": "string" },
+					"description": "Shell commands executed by goal_complete (e.g. go test ./..., npm test)."
+				}
+			}
+		}`),
+		ExecutionMode: "sequential",
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			var input struct {
+				Objective      string                         `json:"objective"`
+				Criteria       []coding.GoalCriterionSnapshot `json:"criteria"`
+				VerifyCommands []string                       `json:"verify_commands"`
+			}
+			if err := json.Unmarshal(args, &input); err != nil {
+				return extension.AgentToolResult{}, fmt.Errorf("invalid goal_update arguments: %w", err)
+			}
+			ctrl.mu.Lock()
+			if ctrl.goal == nil {
+				cfg := ctrl.config().Goal
+				ctrl.goal = &goalState{
+					snap:      coding.GoalSnapshot{Active: true, Round: 1, MaxRounds: cfg.MaxRounds},
+					startedAt: time.Now(),
+				}
+				ctrl.activeMode = "goal"
+			}
+			if strings.TrimSpace(input.Objective) != "" {
+				ctrl.goal.snap.Objective = strings.TrimSpace(input.Objective)
+			}
+			if len(input.Criteria) > 0 {
+				for i := range input.Criteria {
+					if strings.TrimSpace(input.Criteria[i].ID) == "" {
+						input.Criteria[i].ID = fmt.Sprintf("c%d", i+1)
+					}
+				}
+				ctrl.goal.snap.Criteria = input.Criteria
+			}
+			if input.VerifyCommands != nil {
+				cmds := make([]string, 0, len(input.VerifyCommands))
+				for _, cmd := range input.VerifyCommands {
+					if trimmed := strings.TrimSpace(cmd); trimmed != "" {
+						cmds = append(cmds, trimmed)
+					}
+				}
+				ctrl.goal.snap.VerifyCommands = cmds
+			}
+			ctrl.persistGoalLocked()
+			snap := ctrl.goal.snap
+			ctrl.mu.Unlock()
+			ctrl.notify()
+			return textResult("Updated goal state:\n"+marshalJSON(snap), snap), nil
+		},
+	}
+}
+
+func goalCompleteTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "goal_complete",
+		Label:         "goal_complete",
+		Description:   "Attempt to finalize the active /goal. Runs all configured verification commands and invokes an independent read-only verifier subagent before marking the goal achieved.",
+		PromptSnippet: "Verify and finalize the active /goal (runs verify commands + independent verifier subagent).",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"summary": { "type": "string", "description": "Concise summary of what was implemented and verified." }
+			},
+			"required": ["summary"]
+		}`),
+		ExecutionMode: "sequential",
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			var input struct {
+				Summary string `json:"summary"`
+			}
+			if err := json.Unmarshal(args, &input); err != nil {
+				return extension.AgentToolResult{}, fmt.Errorf("invalid goal_complete arguments: %w", err)
+			}
+
+			ctrl.mu.Lock()
+			if ctrl.goal == nil || !ctrl.goal.snap.Active {
+				ctrl.mu.Unlock()
+				return textResult("No active /goal to complete.", nil), nil
+			}
+			objective := ctrl.goal.snap.Objective
+			criteria := append([]coding.GoalCriterionSnapshot(nil), ctrl.goal.snap.Criteria...)
+			verifyCmds := append([]string(nil), ctrl.goal.snap.VerifyCommands...)
+			ctrl.goal.snap.VerifierStatus = "running"
+			ctrl.goal.snap.VerifierSummary = "Running verification gate..."
+			ctrl.persistGoalLocked()
+			ctrl.mu.Unlock()
+			ctrl.notify()
+
+			cwd := ""
+			if ctrl.sess != nil {
+				cwd = ctrl.sess.CWD()
+			}
+
+			// Step 1: Execute configured verification commands.
+			var cmdOutputs []string
+			for _, cmdStr := range verifyCmds {
+				runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				cmd := exec.CommandContext(runCtx, "sh", "-c", cmdStr) //nolint:gosec // G204: executes configured /goal verification command inside session CWD
+				if cwd != "" {
+					cmd.Dir = cwd
+				}
+				out, runErr := cmd.CombinedOutput()
+				cancel()
+				trimmedOut := strings.TrimSpace(string(out))
+				if len(trimmedOut) > 1500 {
+					trimmedOut = trimmedOut[len(trimmedOut)-1500:]
+				}
+				if runErr != nil {
+					failMsg := fmt.Sprintf("Verification command failed: %s\nError: %v\nOutput:\n%s", cmdStr, runErr, trimmedOut)
+					ctrl.mu.Lock()
+					if ctrl.goal != nil {
+						ctrl.goal.snap.VerifierStatus = "failed"
+						ctrl.goal.snap.VerifierSummary = fmt.Sprintf("Command failed: %s", cmdStr)
+						ctrl.persistGoalLocked()
+					}
+					ctrl.mu.Unlock()
+					ctrl.notify()
+					return textResult("goal_complete REJECTED.\n"+failMsg+"\nFix the failure and retry goal_complete.", map[string]any{"passed": false, "failedCommand": cmdStr}), nil
+				}
+				cmdOutputs = append(cmdOutputs, fmt.Sprintf("PASS: %s", cmdStr))
+			}
+
+			// Step 2: Run independent read-only verifier subagent when enabled.
+			cfg := ctrl.config().Goal
+			verifierNote := "Verifier commands passed."
+			if cfg.VerifierEnabled() && ctrl.sess != nil {
+				if mgr := subagents.ForSession(ctrl.sess); mgr != nil {
+					var vp strings.Builder
+					fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete.\nObjective: %s\nClaimed summary: %s\n", objective, input.Summary)
+					if len(criteria) > 0 {
+						vp.WriteString("Acceptance criteria:\n")
+						for _, cr := range criteria {
+							fmt.Fprintf(&vp, "- (%s) %s [marked done=%v]\n", cr.ID, cr.Text, cr.Done)
+						}
+					}
+					if len(cmdOutputs) > 0 {
+						vp.WriteString("Verification command results:\n" + strings.Join(cmdOutputs, "\n") + "\n")
+					}
+					vp.WriteString("Inspect relevant files/tests read-only and conclude with either `VERDICT: PASS` or `VERDICT: FAIL` plus concrete reasons.")
+
+					res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
+						TypeName:     "verifier",
+						Role:         "Goal Verifier",
+						Prompt:       vp.String(),
+						SilentParent: true,
+					})
+					if vErr == nil {
+						verifierNote = strings.TrimSpace(res.Output)
+						if !verdictPassed(verifierNote) {
+							ctrl.mu.Lock()
+							if ctrl.goal != nil {
+								ctrl.goal.snap.VerifierStatus = "failed"
+								ctrl.goal.snap.VerifierSummary = truncateText(verifierNote, 240)
+								ctrl.persistGoalLocked()
+							}
+							ctrl.mu.Unlock()
+							ctrl.notify()
+							return textResult("goal_complete REJECTED by independent verifier:\n"+verifierNote+"\nAddress every finding above and retry goal_complete.", map[string]any{"passed": false, "verifierOutput": verifierNote}), nil
+						}
+					}
+				}
+			}
+
+			// Passed all gates!
+			ctrl.mu.Lock()
+			if ctrl.goal != nil {
+				ctrl.goal.snap.Active = false
+				ctrl.goal.snap.VerifierStatus = "passed"
+				ctrl.goal.snap.VerifierSummary = truncateText(verifierNote, 240)
+				for i := range ctrl.goal.snap.Criteria {
+					ctrl.goal.snap.Criteria[i].Done = true
+				}
+				ctrl.persistGoalLocked()
+			}
+			if ctrl.activeMode == "goal" {
+				ctrl.activeMode = ""
+			}
+			ui := ctrl.lastUI
+			snap := ctrl.goal.snap
+			ctrl.mu.Unlock()
+			ctrl.notify()
+			if ui != nil {
+				ui.Notify("Goal achieved and verified.", "info")
+			}
+			return textResult("goal_complete ACCEPTED. Goal is verified and finished.\n"+verifierNote, snap), nil
+		},
+	}
+}
+
+func verdictPassed(out string) bool {
+	upper := strings.ToUpper(out)
+	if strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "VERDICT:FAIL") {
+		return false
+	}
+	return strings.Contains(upper, "VERDICT: PASS") || strings.Contains(upper, "VERDICT:PASS")
+}
+
+func truncateText(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen > 0 && len(s) > maxLen {
+		return s[:maxLen-3] + "..."
+	}
+	return s
+}
+
+func registerGoalCommand(pi extension.API) {
+	pi.RegisterCommand("goal", extension.CommandOptions{
+		Description: "Autonomous goal loop with verification gate and guardrails (/goal [objective|status|stop])",
+		Handler: func(ctx context.Context, args string) error {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return err
+			}
+			ui := ctrl.uiContext(ctx)
+			trimmed := strings.TrimSpace(args)
+			lower := strings.ToLower(trimmed)
+			switch lower {
+			case "stop", "off", "exit", "cancel":
+				ctrl.stopGoal("Stopped by user")
+				return nil
+			case "status", "":
+				snap := ctrl.Snapshot()
+				if snap.Goal == nil || !snap.Goal.Active {
+					if ui != nil {
+						ui.Notify("No active /goal. Usage: /goal <objective>", "info")
+					}
+					return nil
+				}
+				if ui != nil {
+					ui.Notify(fmt.Sprintf("Active /goal (round %d/%d): %s", snap.Goal.Round, snap.Goal.MaxRounds, snap.Goal.Objective), "info")
+				}
+				return nil
+			}
+			ctrl.startGoal(trimmed)
+			if ui != nil {
+				ui.Notify("Started autonomous /goal loop.", "info")
+			}
+			pi.SendUserMessage(fmt.Sprintf("Autonomous /goal started.\nObjective: %s\n\nFirst define concrete acceptance criteria and verification commands via goal_update, then work until everything is verified and call goal_complete.", trimmed), nil)
+			return nil
+		},
+	})
+}

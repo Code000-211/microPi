@@ -27,6 +27,7 @@ const (
 	AppJobsUp                   AppKeybinding = "app.jobs.up"
 	AppJobsDown                 AppKeybinding = "app.jobs.down"
 	AppJobsStop                 AppKeybinding = "app.jobs.stop"
+	AppJobsMessage              AppKeybinding = "app.jobs.message"
 	AppSessionFork              AppKeybinding = "app.session.fork"
 	AppSessionResume            AppKeybinding = "app.session.resume"
 	AppTreeFoldOrUp             AppKeybinding = "app.tree.foldOrUp"
@@ -78,6 +79,7 @@ var appKeybindingIDs = []AppKeybinding{
 	AppJobsUp,
 	AppJobsDown,
 	AppJobsStop,
+	AppJobsMessage,
 	AppSessionFork,
 	AppSessionResume,
 	AppTreeFoldOrUp,

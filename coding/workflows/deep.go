@@ -1,0 +1,232 @@
+package workflows
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/subagents"
+)
+
+const deepReasoningPrompt = `[WORKFLOW: DEEP REASONING ACTIVE]
+Apply rigorous multi-pass deliberative reasoning:
+1. Break down the problem, hidden assumptions, invariants, and edge cases before committing to an answer or edit.
+2. For non-trivial codebase or architecture questions, launch parallel read-only analysis subagents (e.g. research + architect via invoke_subagent) to cross-check hypotheses against real files.
+3. Verify every critical claim against code, docs, or tests rather than guessing.
+4. Before settling, an independent challenger critic will review your conclusions for flaws or blind spots.`
+
+func (c *Controller) isDeepActive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deepReasoning
+}
+
+func (c *Controller) setDeepMode(enabled, singleShot bool) {
+	c.mu.Lock()
+	wasEnabled := c.deepReasoning
+	c.deepReasoning = enabled
+	c.deepSingleShot = enabled && singleShot
+	c.deepCriticDone = false
+	if enabled {
+		c.deepPhase = "analyzing"
+		if !wasEnabled && c.sess != nil {
+			c.deepPrevThinking = c.sess.ThinkingLevel()
+			c.deepHasPrevThink = true
+		}
+	} else {
+		c.deepPhase = ""
+	}
+	prevThink := c.deepPrevThinking
+	hasPrev := c.deepHasPrevThink
+	if !enabled {
+		c.deepHasPrevThink = false
+	}
+	c.mu.Unlock()
+
+	if c.sess != nil {
+		if enabled {
+			if target := highestThinkingLevel(c.sess.AvailableThinkingLevels()); target != "" {
+				_ = c.sess.SetThinkingLevel(target)
+			}
+		} else if wasEnabled && hasPrev {
+			_ = c.sess.SetThinkingLevel(prevThink)
+		}
+	}
+	c.notify()
+}
+
+func highestThinkingLevel(levels []ai.ModelThinkingLevel) ai.ModelThinkingLevel {
+	preferred := []ai.ModelThinkingLevel{
+		ai.ThinkingMax,
+		ai.ThinkingXHigh,
+		ai.ThinkingHigh,
+		ai.ThinkingMedium,
+		ai.ThinkingLow,
+	}
+	for _, want := range preferred {
+		for _, avail := range levels {
+			if strings.EqualFold(string(avail), string(want)) {
+				return avail
+			}
+		}
+	}
+	if len(levels) > 0 {
+		return levels[len(levels)-1]
+	}
+	return ""
+}
+
+func (c *Controller) deepContextMessage() string {
+	c.mu.Lock()
+	active := c.deepReasoning
+	if active {
+		c.deepCriticDone = false
+		c.deepPhase = "analyzing"
+	}
+	c.mu.Unlock()
+	if !active {
+		return ""
+	}
+	c.notify()
+	return deepReasoningPrompt
+}
+
+func (c *Controller) onDeepBeforeSettle(ctx context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, bool) {
+	c.mu.Lock()
+	active := c.deepReasoning
+	criticDone := c.deepCriticDone
+	singleShot := c.deepSingleShot
+	c.mu.Unlock()
+
+	if !active {
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	if evt.Outcome != extension.AgentActivityCompleted {
+		if singleShot {
+			c.setDeepMode(false, false)
+		}
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+
+	if !criticDone && c.config().Deep.CriticEnabled() && c.sess != nil {
+		lastReply := ""
+		if ptr := c.sess.LastAssistantText(); ptr != nil {
+			lastReply = strings.TrimSpace(*ptr)
+		}
+		if lastReply != "" {
+			if mgr := subagents.ForSession(c.sess); mgr != nil {
+				c.mu.Lock()
+				c.deepCriticDone = true
+				c.deepPhase = "critic"
+				c.mu.Unlock()
+				c.notify()
+
+				criticPrompt := fmt.Sprintf(
+					"Challenge this draft response rigorously against the real codebase. Focus ONLY on real bugs, wrong assumptions, missed edge cases, or unverified claims.\n"+
+						"If no Critical or Major issues exist, reply starting with `VERDICT: PASS`.\n"+
+						"If Critical or Major issues exist, reply starting with `VERDICT: FAIL` followed by concrete bullet points.\n\n"+
+						"Draft response:\n%s",
+					truncateText(lastReply, 6000),
+				)
+				res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
+					TypeName:     "challenger",
+					Role:         "Deep Critic",
+					Prompt:       criticPrompt,
+					SilentParent: true,
+				})
+				if err == nil && criticFoundMajorIssues(res.Output) {
+					c.mu.Lock()
+					c.deepPhase = "refining"
+					c.mu.Unlock()
+					c.notify()
+
+					cont := true
+					drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
+					drafts = append(drafts, extension.SessionBoundaryDraft{
+						Type:       extension.SessionBoundaryDraftCustomMessage,
+						CustomType: "micropi-deep-critic",
+						Content:    "[Deep Reasoning Challenger Review — Address these findings before finalizing]\n" + strings.TrimSpace(res.Output),
+						Display:    false,
+					})
+					return extension.AgentBeforeSettleEventResult{
+						Entries:  &drafts,
+						Continue: &cont,
+					}, true
+				}
+			}
+		}
+	}
+
+	if singleShot {
+		c.setDeepMode(false, false)
+	} else {
+		c.mu.Lock()
+		c.deepPhase = ""
+		c.deepCriticDone = false
+		c.mu.Unlock()
+		c.notify()
+	}
+	return extension.AgentBeforeSettleEventResult{}, false
+}
+
+func criticFoundMajorIssues(out string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(out))
+	if upper == "" {
+		return false
+	}
+	if strings.Contains(upper, "VERDICT: PASS") || strings.Contains(upper, "VERDICT:PASS") || strings.Contains(upper, "NO MAJOR ISSUES") {
+		return false
+	}
+	return strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "VERDICT:FAIL") ||
+		strings.Contains(upper, "CRITICAL") || strings.Contains(upper, "MAJOR")
+}
+
+func registerDeepCommand(pi extension.API) {
+	pi.RegisterCommand("deep", extension.CommandOptions{
+		Description: "Deep Reasoning mode: max thinking + parallel analysis + challenger critic pass (/deep [on|off|<prompt>])",
+		Handler: func(ctx context.Context, args string) error {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return err
+			}
+			ui := ctrl.uiContext(ctx)
+			trimmed := strings.TrimSpace(args)
+			switch strings.ToLower(trimmed) {
+			case "":
+				next := !ctrl.isDeepActive()
+				ctrl.setDeepMode(next, false)
+				if ui != nil {
+					if next {
+						ui.Notify("Deep Reasoning enabled.", "info")
+					} else {
+						ui.Notify("Deep Reasoning disabled.", "info")
+					}
+				}
+				return nil
+			case "on", "enable":
+				ctrl.setDeepMode(true, false)
+				if ui != nil {
+					ui.Notify("Deep Reasoning enabled.", "info")
+				}
+				return nil
+			case "off", "disable", "stop":
+				ctrl.setDeepMode(false, false)
+				if ui != nil {
+					ui.Notify("Deep Reasoning disabled.", "info")
+				}
+				return nil
+			default:
+				// Single-shot /deep <prompt> unless persistent deep mode is already enabled.
+				singleShot := !ctrl.isDeepActive()
+				ctrl.setDeepMode(true, singleShot)
+				if ui != nil {
+					ui.Notify("Running Deep Reasoning turn.", "info")
+				}
+				pi.SendUserMessage(trimmed, nil)
+				return nil
+			}
+		},
+	})
+}

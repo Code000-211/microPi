@@ -15,11 +15,32 @@ import (
 type JobStatus string
 
 const (
-	StatusRunning  JobStatus = "running"
-	StatusDone     JobStatus = "done"
-	StatusFailed   JobStatus = "failed"
-	StatusKilled   JobStatus = "killed"
-	StatusTimedOut JobStatus = "timed out"
+	StatusRunning        JobStatus = "running"
+	StatusIdle           JobStatus = "idle"
+	StatusWaitingInput   JobStatus = "waiting_for_input"
+	StatusWaitingMessage JobStatus = "waiting_for_message"
+	StatusDone           JobStatus = "done"
+	StatusFailed         JobStatus = "failed"
+	StatusKilled         JobStatus = "killed"
+	StatusTimedOut       JobStatus = "timed out"
+)
+
+// IsTerminal reports whether the status represents a finished job that cannot run again.
+func (s JobStatus) IsTerminal() bool {
+	switch s {
+	case StatusDone, StatusFailed, StatusKilled, StatusTimedOut:
+		return true
+	default:
+		return false
+	}
+}
+
+// JobKind distinguishes background bash commands from subagents in the unified hub.
+type JobKind string
+
+const (
+	KindBash     JobKind = "bash"
+	KindSubagent JobKind = "subagent"
 )
 
 // ReportedBy indicates how an ended job was reported to the agent.
@@ -37,11 +58,43 @@ const (
 	// JobSettleWindow is how long a waiter/reporter collects after one job ends so concurrent completions group together.
 	JobSettleWindow = 1500 * time.Millisecond
 	maxEndedJobs    = 50
+	maxHubMessages  = 500
 )
 
-// Job represents a command running or completed in the background.
+// TranscriptEntry is one structured entry of a subagent's live or recorded transcript.
+type TranscriptEntry struct {
+	Role      string    `json:"role"`
+	Text      string    `json:"text"`
+	ToolName  string    `json:"toolName,omitempty"`
+	IsError   bool      `json:"isError,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// HubMessage is a message routed between agents (root <-> subagent, peer <-> peer) over the hub.
+type HubMessage struct {
+	ID        string    `json:"id"`
+	Seq       uint64    `json:"seq"`
+	From      string    `json:"from"`
+	To        string    `json:"to"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Job represents a command or subagent running or completed in the background hub.
 type Job struct {
 	ID             string
+	Kind           JobKind
+	ParentID       string
+	Role           string
+	AgentType      string
+	Model          string
+	ThinkingLevel  string
+	WorktreePath   string
+	WorktreeBranch string
+	TranscriptPath string
+	StateDetail    string
+	LastMessage    string
+	PendingReport  string
 	Command        string
 	CWD            string
 	PID            int
@@ -55,18 +108,39 @@ type Job struct {
 	ReportedBy     ReportedBy
 }
 
-// JobSpec describes a command being handed to the background job manager.
-type JobSpec struct {
-	Command    string
-	CWD        string
-	PID        int
-	StartedAt  time.Time
-	OutputFile string
-	Output     func() string
-	Kill       func()
+// EffectiveKind returns KindBash when Kind is empty (preserving legacy bash job defaults).
+func (j Job) EffectiveKind() JobKind {
+	if j.Kind == "" {
+		return KindBash
+	}
+	return j.Kind
 }
 
-// JobHandle allows the running command to signal completion.
+// JobSpec describes a command or subagent being handed to the background job manager.
+type JobSpec struct {
+	IDPrefix       string
+	Kind           JobKind
+	ParentID       string
+	Role           string
+	AgentType      string
+	Model          string
+	ThinkingLevel  string
+	WorktreePath   string
+	WorktreeBranch string
+	TranscriptPath string
+	StateDetail    string
+	Command        string
+	CWD            string
+	PID            int
+	StartedAt      time.Time
+	OutputFile     string
+	Output         func() string
+	Kill           func()
+	Deliver        func(HubMessage) error
+	Transcript     func() []TranscriptEntry
+}
+
+// JobHandle allows the running command or subagent to signal updates and completion.
 type JobHandle struct {
 	Job *Job
 	mgr *Manager
@@ -80,10 +154,11 @@ func (h *JobHandle) End(status JobStatus, exitCode *int, tail string) {
 	h.mgr.endJob(h.Job.ID, status, exitCode, tail)
 }
 
-// Event is emitted on job start or end.
+// Event is emitted on job start, update, end, or hub message delivery.
 type Event struct {
-	Type string // "start" or "end"
-	Job  Job
+	Type    string // "start", "update", "end", or "message"
+	Job     Job
+	Message *HubMessage
 }
 
 // WaitOutcome explains why WaitForEnd returned.
@@ -100,7 +175,7 @@ type waiterEntry struct {
 	ch chan WaitOutcome
 }
 
-// Manager tracks background jobs for a session.
+// Manager tracks background bash jobs, subagents, and hub mailbox messages for a session.
 type Manager struct {
 	mu        sync.Mutex
 	jobs      []*Job
@@ -110,6 +185,9 @@ type Manager struct {
 	nextLisID int
 	waiters   map[*waiterEntry]struct{}
 	count     int
+	subCount  int
+	messages  []HubMessage
+	msgSeq    uint64
 }
 
 // NewManager creates an empty background job Manager.
@@ -122,7 +200,7 @@ func NewManager() *Manager {
 	}
 }
 
-// Add registers a command that went to the background.
+// Add registers a command or subagent in the hub.
 func (m *Manager) Add(spec JobSpec, backgroundedAt time.Time) *JobHandle {
 	if backgroundedAt.IsZero() {
 		backgroundedAt = time.Now()
@@ -130,11 +208,38 @@ func (m *Manager) Add(spec JobSpec, backgroundedAt time.Time) *JobHandle {
 	if spec.StartedAt.IsZero() {
 		spec.StartedAt = backgroundedAt
 	}
+	kind := spec.Kind
+	if kind == "" {
+		kind = KindBash
+	}
 	m.mu.Lock()
-	m.count++
-	id := fmt.Sprintf("bg%d", m.count)
+	var id string
+	switch {
+	case spec.IDPrefix != "" && kind == KindSubagent:
+		m.subCount++
+		id = fmt.Sprintf("%s%d", spec.IDPrefix, m.subCount)
+	case spec.IDPrefix != "":
+		m.count++
+		id = fmt.Sprintf("%s%d", spec.IDPrefix, m.count)
+	case kind == KindSubagent:
+		m.subCount++
+		id = fmt.Sprintf("sub%d", m.subCount)
+	default:
+		m.count++
+		id = fmt.Sprintf("bg%d", m.count)
+	}
 	job := &Job{
 		ID:             id,
+		Kind:           kind,
+		ParentID:       spec.ParentID,
+		Role:           spec.Role,
+		AgentType:      spec.AgentType,
+		Model:          spec.Model,
+		ThinkingLevel:  spec.ThinkingLevel,
+		WorktreePath:   spec.WorktreePath,
+		WorktreeBranch: spec.WorktreeBranch,
+		TranscriptPath: spec.TranscriptPath,
+		StateDetail:    spec.StateDetail,
 		Command:        spec.Command,
 		CWD:            spec.CWD,
 		PID:            spec.PID,
@@ -164,7 +269,7 @@ func (m *Manager) endJob(id string, status JobStatus, exitCode *int, tail string
 			break
 		}
 	}
-	if target == nil || target.Status != StatusRunning {
+	if target == nil || target.Status.IsTerminal() {
 		m.mu.Unlock()
 		return
 	}
@@ -177,25 +282,18 @@ func (m *Manager) endJob(id string, status JobStatus, exitCode *int, tail string
 	target.ExitCode = exitCode
 	target.EndedAt = &now
 	target.Tail = tail
+	target.PendingReport = ""
 	delete(m.specs, id)
 	m.pruneLocked()
 	lis := m.copyListenersLocked()
 	snap := *target
-	waiters := make([]*waiterEntry, 0, len(m.waiters))
-	for w := range m.waiters {
-		waiters = append(waiters, w)
-	}
+	waiters := m.copyWaitersLocked()
 	m.mu.Unlock()
 
 	for _, fn := range lis {
 		fn(Event{Type: "end", Job: snap})
 	}
-	for _, w := range waiters {
-		select {
-		case w.ch <- OutcomeEnded:
-		default:
-		}
-	}
+	notifyWaiters(waiters, OutcomeEnded)
 }
 
 func (m *Manager) copyListenersLocked() []func(Event) {
@@ -209,13 +307,13 @@ func (m *Manager) copyListenersLocked() []func(Event) {
 func (m *Manager) pruneLocked() {
 	ended := 0
 	for _, j := range m.jobs {
-		if j.Status != StatusRunning {
+		if j.Status.IsTerminal() {
 			ended++
 		}
 	}
 	for i := 0; i < len(m.jobs) && ended > maxEndedJobs; {
 		j := m.jobs[i]
-		if j.Status != StatusRunning && j.ReportedBy != "" {
+		if j.Status.IsTerminal() && j.ReportedBy != "" && j.PendingReport == "" {
 			m.jobs = append(m.jobs[:i], m.jobs[i+1:]...)
 			ended--
 		} else {
@@ -280,7 +378,7 @@ func (m *Manager) Output(id string) string {
 	return tail
 }
 
-// Kill stops a running job by ID.
+// Kill stops a running or idle job/subagent by ID.
 func (m *Manager) Kill(id string) bool {
 	m.mu.Lock()
 	spec, ok := m.specs[id]
@@ -296,14 +394,22 @@ func (m *Manager) Kill(id string) bool {
 	return true
 }
 
-// KillAll stops every running job.
+// KillAll stops every non-terminal job and subagent.
 func (m *Manager) KillAll() {
-	for _, j := range m.Running() {
-		m.Kill(j.ID)
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.specs))
+	for _, j := range m.jobs {
+		if !j.Status.IsTerminal() {
+			ids = append(ids, j.ID)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.Kill(id)
 	}
 }
 
-// TakeUnreported returns ended jobs not yet reported and marks them as reported by `by`.
+// TakeUnreported returns ended jobs and subagents with pending parent reports, marking them as reported by `by`.
 func (m *Manager) TakeUnreported(by ReportedBy) []Job {
 	if by == "" {
 		by = ReportedWait
@@ -312,24 +418,21 @@ func (m *Manager) TakeUnreported(by ReportedBy) []Job {
 	defer m.mu.Unlock()
 	var out []Job
 	for _, j := range m.jobs {
-		if j.Status != StatusRunning && j.ReportedBy == "" {
+		if (j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != "" {
 			j.ReportedBy = by
-			out = append(out, *j)
+			snap := *j
+			j.PendingReport = ""
+			out = append(out, snap)
 		}
 	}
 	return out
 }
 
-// HasUnreported reports whether any ended job has not been reported yet.
+// HasUnreported reports whether any ended job or subagent report has not been reported yet.
 func (m *Manager) HasUnreported() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, j := range m.jobs {
-		if j.Status != StatusRunning && j.ReportedBy == "" {
-			return true
-		}
-	}
-	return false
+	return m.hasUnreportedLocked()
 }
 
 // HasWaiters reports whether a wait call is currently blocked on jobs.
@@ -339,7 +442,7 @@ func (m *Manager) HasWaiters() bool {
 	return len(m.waiters) > 0
 }
 
-// WaitForEnd blocks until a job ends (plus JobSettleWindow if more are still running),
+// WaitForEnd blocks until a job ends or a subagent posts a parent report (plus JobSettleWindow if more are still running),
 // or until d elapses, Wake is called, or ctx is canceled.
 func (m *Manager) WaitForEnd(ctx context.Context, d time.Duration) WaitOutcome {
 	if ctx.Err() != nil {
@@ -410,7 +513,7 @@ func (m *Manager) WaitForEnd(ctx context.Context, d time.Duration) WaitOutcome {
 
 func (m *Manager) hasUnreportedLocked() bool {
 	for _, j := range m.jobs {
-		if j.Status != StatusRunning && j.ReportedBy == "" {
+		if (j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != "" {
 			return true
 		}
 	}
@@ -420,20 +523,12 @@ func (m *Manager) hasUnreportedLocked() bool {
 // Wake ends every blocked WaitForEnd early (e.g., user sent a message).
 func (m *Manager) Wake() {
 	m.mu.Lock()
-	waiters := make([]*waiterEntry, 0, len(m.waiters))
-	for w := range m.waiters {
-		waiters = append(waiters, w)
-	}
+	waiters := m.copyWaitersLocked()
 	m.mu.Unlock()
-	for _, w := range waiters {
-		select {
-		case w.ch <- OutcomeWoken:
-		default:
-		}
-	}
+	notifyWaiters(waiters, OutcomeWoken)
 }
 
-// Subscribe registers a listener for job start/end events and returns an unsubscribe function.
+// Subscribe registers a listener for job start/update/end/message events and returns an unsubscribe function.
 func (m *Manager) Subscribe(fn func(Event)) func() {
 	m.mu.Lock()
 	m.nextLisID++
@@ -477,9 +572,40 @@ func describeEnd(job Job) string {
 	}
 }
 
-// FormatJobReport formats one or more ended jobs into the agent report string.
+func formatSubagentReport(job Job) string {
+	var b strings.Builder
+	label := job.Role
+	if label == "" {
+		label = job.AgentType
+	}
+	if label == "" {
+		label = "subagent"
+	}
+	fmt.Fprintf(&b, "Subagent %s (%s, status: %s)", job.ID, label, job.Status)
+	if job.WorktreeBranch != "" {
+		fmt.Fprintf(&b, " [worktree: %s]", job.WorktreeBranch)
+	}
+	b.WriteByte(':')
+	body := job.PendingReport
+	if body == "" {
+		body = job.Tail
+	}
+	if body != "" {
+		b.WriteString("\n\n")
+		b.WriteString(body)
+	}
+	if job.TranscriptPath != "" {
+		fmt.Fprintf(&b, "\n\n[Transcript: %s]", job.TranscriptPath)
+	}
+	return b.String()
+}
+
+// FormatJobReport formats one or more ended jobs or subagent updates into the agent report string.
 func FormatJobReport(ended []Job) string {
 	one := func(job Job) string {
+		if job.EffectiveKind() == KindSubagent {
+			return formatSubagentReport(job)
+		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Background job %s (`%s`) %s.", job.ID, job.Command, describeEnd(job))
 		if job.Tail != "" {
@@ -495,7 +621,18 @@ func FormatJobReport(ended []Job) string {
 		return one(ended[0])
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d background jobs ended.\n\n", len(ended))
+	allBash := true
+	for _, j := range ended {
+		if j.EffectiveKind() != KindBash {
+			allBash = false
+			break
+		}
+	}
+	if allBash {
+		fmt.Fprintf(&b, "%d background jobs ended.\n\n", len(ended))
+	} else {
+		fmt.Fprintf(&b, "%d hub updates.\n\n", len(ended))
+	}
 	for i, j := range ended {
 		if i > 0 {
 			b.WriteString("\n\n")
@@ -505,19 +642,27 @@ func FormatJobReport(ended []Job) string {
 	return b.String()
 }
 
-// DescribeRunningJobs formats a summary of currently running jobs.
+// DescribeRunningJobs formats a summary of currently running jobs and subagents.
 func DescribeRunningJobs(running []Job, now time.Time) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	parts := make([]string, len(running))
 	for i, j := range running {
-		parts[i] = fmt.Sprintf("%s (`%s`, running %s)", j.ID, j.Command, formatSeconds(now.Sub(j.StartedAt)))
+		if j.EffectiveKind() == KindSubagent {
+			label := j.Role
+			if label == "" {
+				label = j.AgentType
+			}
+			parts[i] = fmt.Sprintf("%s (subagent %s, running %s)", j.ID, label, formatSeconds(now.Sub(j.StartedAt)))
+		} else {
+			parts[i] = fmt.Sprintf("%s (`%s`, running %s)", j.ID, j.Command, formatSeconds(now.Sub(j.StartedAt)))
+		}
 	}
 	return strings.Join(parts, ", ")
 }
 
-// JobReporter batches ended jobs over JobSettleWindow and invokes send when no wait call is active.
+// JobReporter batches ended jobs and subagent reports over JobSettleWindow and invokes send when no wait call is active.
 type JobReporter struct {
 	mgr         *Manager
 	send        func([]Job)
@@ -532,7 +677,7 @@ type JobReporter struct {
 func NewJobReporter(mgr *Manager, send func([]Job)) *JobReporter {
 	r := &JobReporter{mgr: mgr, send: send}
 	r.unsubscribe = mgr.Subscribe(func(ev Event) {
-		if ev.Type == "end" {
+		if ev.Type == "end" || (ev.Type == "update" && ev.Job.PendingReport != "") {
 			r.schedule()
 		}
 	})

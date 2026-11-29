@@ -3,6 +3,7 @@ package coding
 // Ports packages/coding-agent/src/core/agent-session.ts.
 
 import (
+	"context"
 	"reflect"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
@@ -108,8 +109,33 @@ func (s *Session) bindExtensionCore(runner *inproc.Runner) {
 		GetAllTools:            s.GetAllTools, GetActiveTools: s.ActiveToolNames,
 		SetActiveTools: s.SetActiveToolsByName, RefreshTools: s.RefreshTools, GetScopedModels: s.ScopedModels,
 		GetThinkingLevel: func() extension.ThinkingLevel { return s.ThinkingLevel() },
+		HostSession:      func() any { return s },
 		ToolActions:      s.ToolActions(),
 	}, nil)
+}
+
+// SessionFromContext returns the live in-process *coding.Session bound to ctx when running
+// inside a native Go extension handler or tool call, or nil outside a session.
+func SessionFromContext(ctx context.Context) *Session {
+	if ctx == nil {
+		return nil
+	}
+	if extCtx := extension.FromContext(ctx); extCtx != nil {
+		if sess, ok := extCtx.HostSession().(*Session); ok {
+			return sess
+		}
+	}
+	if tc := extension.ToolContextFromContext(ctx); tc != nil {
+		if sess, ok := tc.HostSession().(*Session); ok {
+			return sess
+		}
+	}
+	if cc := extension.CommandContextFromContext(ctx); cc != nil {
+		if sess, ok := cc.HostSession().(*Session); ok {
+			return sess
+		}
+	}
+	return nil
 }
 
 // extensionAbort is ctx.abort() (agent-session.ts:3442-3448): the mode's abort handler when it bound one, else the session's abort. The handler is read at call time, as Pi reads this._extensionAbortHandler.

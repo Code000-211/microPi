@@ -1,0 +1,352 @@
+package subagents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+)
+
+// ExtensionName is the built-in extension identifier (`builtin:subagents`).
+const ExtensionName = "subagents"
+
+// Factory returns the in-process ExtensionFactory for `builtin:subagents`.
+func Factory() extension.ExtensionFactory {
+	return func(pi extension.API) error {
+		pi.OnSessionShutdown(func(ctx context.Context, _ extension.SessionShutdownEvent) error {
+			if sess := coding.SessionFromContext(ctx); sess != nil {
+				ReleaseSession(sess)
+			}
+			return nil
+		})
+
+		pi.RegisterTool(rootInvokeTool())
+		pi.RegisterTool(rootSendMessageTool())
+		pi.RegisterTool(rootManageTool())
+		pi.RegisterTool(rootDefineTool())
+		return nil
+	}
+}
+
+// InlineExtension returns the NamedInlineExtension descriptor for `builtin:subagents`.
+func InlineExtension() extension.NamedInlineExtension {
+	return extension.NamedInlineExtension{
+		Name:        ExtensionName,
+		Factory:     Factory(),
+		Replaceable: true,
+		Builtin:     true,
+	}
+}
+
+func managerFromCtx(ctx context.Context) (*Manager, error) {
+	sess := coding.SessionFromContext(ctx)
+	if sess == nil {
+		return nil, errors.New("subagents require an active coding.Session")
+	}
+	mgr := ForSession(sess)
+	if mgr == nil {
+		return nil, errors.New("subagent hub is unavailable")
+	}
+	return mgr, nil
+}
+
+func textToolResult(text string, details any) extension.AgentToolResult {
+	return extension.AgentToolResult{
+		Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}},
+		Details: details,
+	}
+}
+
+func rootInvokeTool() extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "invoke_subagent",
+		Label:         "invoke_subagent",
+		Description:   "Launch one or more subagents asynchronously on the session hub (built-in roles: research, architect, implementer, challenger, verifier, orchestrator, sentinel, self, or any custom role from define_subagent/.micropi/agents/*.md). Subagents run in parallel, stay idle after finishing, and automatically wake the parent via the hub when they report back.",
+		PromptSnippet: "Launch parallel subagents (research, architect, implementer, challenger, verifier, orchestrator, self) via the hub.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"subagents": {
+					"type": "array",
+					"minItems": 1,
+					"description": "Subagents to launch concurrently.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"type_name": { "type": "string", "description": "Built-in or custom role name (research, architect, implementer, challenger, verifier, orchestrator, sentinel, self)." },
+							"role": { "type": "string", "description": "Short 2-5 word role title shown in the hub." },
+							"prompt": { "type": "string", "description": "Clear, actionable task prompt for the subagent." },
+							"model": { "type": "string", "description": "Optional model override: inherit (default), tier (fast|balanced|strong), or provider/modelId." },
+							"thinking_level": { "type": "string", "description": "Optional thinking level override (off|minimal|low|medium|high|xhigh|max|inherit)." },
+							"workspace": { "type": "string", "enum": ["inherit", "worktree"], "description": "Workspace isolation: inherit (shared cwd, default) or worktree (isolated git worktree branch)." }
+						},
+						"required": ["type_name", "role", "prompt"]
+					}
+				},
+				"wait": {
+					"type": "boolean",
+					"description": "Optional: if true, wait for the launched subagent(s) to finish their first turn before returning."
+				}
+			},
+			"required": ["subagents"]
+		}`),
+		ExecutionMode: "parallel",
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			mgr, err := managerFromCtx(ctx)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			return mgr.executeInvoke(ctx, jobs.RootAgentID, 0, args)
+		},
+	}
+}
+
+func rootSendMessageTool() extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "send_message",
+		Label:         "send_message",
+		Description:   "Send a message to a running or idle subagent (by hub ID, e.g. sub1) or back to the root parent ('root') through the unified hub mailbox. Running recipients receive it as a steer; idle recipients wake up automatically.",
+		PromptSnippet: "Send an asynchronous hub message to a subagent ID or 'root'.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"recipient": { "type": "string", "description": "Target subagent ID (e.g. sub1) or 'root'." },
+				"message": { "type": "string", "description": "Message body to deliver." }
+			},
+			"required": ["recipient", "message"]
+		}`),
+		ExecutionMode: "parallel",
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			mgr, err := managerFromCtx(ctx)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			return mgr.executeSendMessage(jobs.RootAgentID, args)
+		},
+	}
+}
+
+func rootManageTool() extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "manage_subagents",
+		Label:         "manage_subagents",
+		Description:   "Inspect or manage subagents on the hub: 'list' active/ended subagents, 'transcript' to read a subagent's recent transcript, 'kill' specific subagent IDs (and descendants), or 'kill_all'.",
+		PromptSnippet: "List, inspect transcripts, or stop subagents on the hub.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"action": { "type": "string", "enum": ["list", "transcript", "kill", "kill_all"] },
+				"ids": { "type": "array", "items": { "type": "string" }, "description": "Subagent IDs for 'kill' or 'transcript'." }
+			},
+			"required": ["action"]
+		}`),
+		ExecutionMode: "parallel",
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			mgr, err := managerFromCtx(ctx)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			return mgr.executeManage(args)
+		},
+	}
+}
+
+func rootDefineTool() extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "define_subagent",
+		Label:         "define_subagent",
+		Description:   "Define a reusable custom subagent role for this session, then launch it with invoke_subagent.",
+		PromptSnippet: "Define a custom subagent role with its own system prompt and tool permissions.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"name": { "type": "string", "description": "Unique role name." },
+				"description": { "type": "string", "description": "What this role does." },
+				"system_prompt": { "type": "string", "description": "System instructions for this subagent." },
+				"enable_write_tools": { "type": "boolean", "description": "Allow edit/write/bash mutations." },
+				"enable_subagent_tools": { "type": "boolean", "description": "Allow spawning child subagents." },
+				"enable_mcp_tools": { "type": "boolean", "description": "Allow MCP tools." },
+				"model": { "type": "string", "description": "Optional default model or tier (fast|balanced|strong|inherit)." },
+				"thinking_level": { "type": "string", "description": "Optional default thinking level." }
+			},
+			"required": ["name", "description", "system_prompt"]
+		}`),
+		ExecutionMode: "parallel",
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			mgr, err := managerFromCtx(ctx)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			return mgr.executeDefine(args)
+		},
+	}
+}
+
+// Child-bound variants of the 4 tools so nested subagents carry their own sender/parent ID and depth.
+
+func (m *Manager) makeSendMessageTool(selfID string) extension.ToolDefinition {
+	def := rootSendMessageTool()
+	def.Execute = func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		return m.executeSendMessage(selfID, args)
+	}
+	return def
+}
+
+func (m *Manager) makeInvokeTool(selfID string, selfDepth int) extension.ToolDefinition {
+	def := rootInvokeTool()
+	def.Execute = func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		return m.executeInvoke(ctx, selfID, selfDepth, args)
+	}
+	return def
+}
+
+func (m *Manager) makeManageTool(_ string) extension.ToolDefinition {
+	def := rootManageTool()
+	def.Execute = func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		return m.executeManage(args)
+	}
+	return def
+}
+
+func (m *Manager) makeDefineTool() extension.ToolDefinition {
+	def := rootDefineTool()
+	def.Execute = func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		return m.executeDefine(args)
+	}
+	return def
+}
+
+func (m *Manager) executeInvoke(ctx context.Context, parentID string, parentDepth int, args json.RawMessage) (extension.AgentToolResult, error) {
+	var input struct {
+		Subagents []InvokeSpec `json:"subagents"`
+		Wait      bool         `json:"wait"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return extension.AgentToolResult{}, fmt.Errorf("invalid invoke_subagent arguments: %w", err)
+	}
+	if len(input.Subagents) == 0 {
+		return extension.AgentToolResult{}, errors.New("subagents list must not be empty")
+	}
+
+	results := make([]InvokeResult, 0, len(input.Subagents))
+	for _, spec := range input.Subagents {
+		if parentID != jobs.RootAgentID {
+			spec.ParentID = parentID
+		}
+		spec.Depth = parentDepth + 1
+		if input.Wait {
+			spec.SilentParent = true
+			res, err := m.InvokeAndWait(ctx, spec)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			results = append(results, res)
+		} else {
+			res, err := m.Invoke(ctx, spec)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			results = append(results, res)
+		}
+	}
+
+	var msg string
+	if input.Wait {
+		msg = "Completed subagent(s):\n" + marshalToolJSON(results)
+	} else {
+		msg = "Launched subagent(s) on the hub (no polling needed; reports arrive automatically or via wait):\n" + marshalToolJSON(results)
+	}
+	return textToolResult(msg, map[string]any{"subagents": results}), nil
+}
+
+func (m *Manager) executeSendMessage(fromID string, args json.RawMessage) (extension.AgentToolResult, error) {
+	var input struct {
+		Recipient string `json:"recipient"`
+		Message   string `json:"message"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return extension.AgentToolResult{}, fmt.Errorf("invalid send_message arguments: %w", err)
+	}
+	msg, err := m.SendMessage(fromID, input.Recipient, input.Message)
+	if err != nil {
+		return extension.AgentToolResult{}, err
+	}
+	return textToolResult(fmt.Sprintf("Delivered hub message %s (%s -> %s).", msg.ID, msg.From, msg.To), msg), nil
+}
+
+func (m *Manager) executeManage(args json.RawMessage) (extension.AgentToolResult, error) {
+	var input struct {
+		Action string   `json:"action"`
+		IDs    []string `json:"ids"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return extension.AgentToolResult{}, fmt.Errorf("invalid manage_subagents arguments: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(input.Action)) {
+	case "list":
+		list := m.List()
+		return textToolResult(marshalToolJSON(list), map[string]any{"subagents": list}), nil
+	case "transcript":
+		if len(input.IDs) == 0 {
+			return extension.AgentToolResult{}, errors.New("ids is required for transcript action")
+		}
+		out := make(map[string][]jobs.TranscriptEntry, len(input.IDs))
+		for _, id := range input.IDs {
+			out[id] = m.hub.Transcript(id)
+		}
+		return textToolResult(marshalToolJSON(out), out), nil
+	case "kill":
+		if len(input.IDs) == 0 {
+			return extension.AgentToolResult{}, errors.New("ids is required for kill action")
+		}
+		killed := make([]string, 0, len(input.IDs))
+		for _, id := range input.IDs {
+			if m.Kill(id) {
+				killed = append(killed, id)
+			}
+		}
+		return textToolResult(fmt.Sprintf("Stopped subagents: %s", strings.Join(killed, ", ")), map[string]any{"killed": killed}), nil
+	case "kill_all":
+		m.KillAll()
+		return textToolResult("Stopped all active subagents.", map[string]any{"killedAll": true}), nil
+	default:
+		return extension.AgentToolResult{}, fmt.Errorf("unknown manage_subagents action %q", input.Action)
+	}
+}
+
+func (m *Manager) executeDefine(args json.RawMessage) (extension.AgentToolResult, error) {
+	var input struct {
+		Name            string `json:"name"`
+		Description     string `json:"description"`
+		SystemPrompt    string `json:"system_prompt"`
+		EnableWrite     bool   `json:"enable_write_tools"`
+		EnableSubagents bool   `json:"enable_subagent_tools"`
+		EnableMCP       bool   `json:"enable_mcp_tools"`
+		Model           string `json:"model"`
+		ThinkingLevel   string `json:"thinking_level"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return extension.AgentToolResult{}, fmt.Errorf("invalid define_subagent arguments: %w", err)
+	}
+	spec := RoleSpec{
+		Name:            input.Name,
+		Description:     input.Description,
+		SystemPrompt:    input.SystemPrompt,
+		EnableWrite:     input.EnableWrite,
+		EnableSubagents: input.EnableSubagents,
+		EnableMCP:       input.EnableMCP,
+		ReadOnlyBash:    !input.EnableWrite,
+		Model:           input.Model,
+		ThinkingLevel:   input.ThinkingLevel,
+	}
+	if err := m.DefineRole(spec); err != nil {
+		return extension.AgentToolResult{}, err
+	}
+	return textToolResult(fmt.Sprintf("Defined custom subagent role %q.", spec.Name), spec), nil
+}

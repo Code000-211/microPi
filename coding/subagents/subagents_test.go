@@ -1,0 +1,366 @@
+package subagents
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+)
+
+type echoProvider struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *echoProvider) ID() string   { return "faux-sub" }
+func (p *echoProvider) Close() error { return nil }
+
+func (p *echoProvider) Stream(_ context.Context, transcript ai.TranscriptContext, _ ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
+	p.mu.Lock()
+	p.calls++
+	n := p.calls
+	p.mu.Unlock()
+
+	msgs := transcript.Messages()
+	lastUser := ""
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if um, ok := msgs[i].(ai.UserMessage); ok {
+			switch c := um.Content.(type) {
+			case ai.UserText:
+				lastUser = string(c)
+			case ai.UserContentBlocks:
+				for _, b := range c {
+					if tc, ok := b.(ai.TextContent); ok {
+						lastUser = tc.Text
+						break
+					}
+				}
+			}
+			break
+		}
+	}
+	reply := "reply#" + string(rune('0'+n)) + ": " + strings.TrimSpace(lastUser)
+	msg := &ai.AssistantMessage{
+		Provider:   p.ID(),
+		Model:      "faux-1",
+		StopReason: ai.StopReasonStop,
+		Content:    []ai.AssistantContentBlock{ai.TextContent{Text: reply}},
+	}
+	stream := ai.NewAssistantMessageEventStream()
+	_ = stream.Push(ai.StartEvent{Partial: msg})
+	_ = stream.Push(ai.TextStartEvent{ContentIndex: 0})
+	_ = stream.Push(ai.TextDeltaEvent{ContentIndex: 0, Delta: reply})
+	_ = stream.Push(ai.TextEndEvent{ContentIndex: 0, Content: reply})
+	_ = stream.Push(ai.DoneEvent{Reason: ai.StopReasonStop, Message: msg})
+	return stream, nil
+}
+
+func newTestRootSession(t *testing.T, cwd, agentDir string) (*coding.Session, *coding.AgentSessionServices) {
+	t.Helper()
+	prov := &echoProvider{}
+	model := &ai.Model{
+		ID:          "faux-1",
+		DisplayName: "Faux 1",
+		Provider:    prov,
+		ProviderMeta: ai.ProviderMetadata{
+			ProviderID: prov.ID(),
+			Reasoning:  true,
+		},
+		Capabilities: ai.ModelCapabilities{
+			ContextWindow: 64000,
+			MaxThinking:   ai.ThinkingLevelHigh,
+		},
+	}
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      cwd,
+		AgentDir: agentDir,
+		ResourceLoaderOptions: &coding.DefaultResourceLoaderOptions{
+			NoExtensions:             true,
+			NoThemes:                 true,
+			ExtensionFactories:       []extension.InlineExtension{InlineExtension()},
+			AdditionalExtensionPaths: []string{"builtin:" + ExtensionName},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgentSessionServices: %v", err)
+	}
+	res, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
+		Services: svcs,
+		Model:    model,
+	})
+	if err != nil {
+		svcs.Close()
+		t.Fatalf("CreateAgentSessionFromServices: %v", err)
+	}
+	if err := res.Session.BindExtensions(context.Background(), coding.ExtensionBindings{Mode: extension.ModePrint}); err != nil {
+		_ = res.Session.Close()
+		svcs.Close()
+		t.Fatalf("BindExtensions: %v", err)
+	}
+	t.Cleanup(func() {
+		ReleaseSession(res.Session)
+		_ = res.Session.Close()
+		svcs.Close()
+	})
+	return res.Session, svcs
+}
+
+// µPi: guards built-in Antigravity role roster, custom .micropi/agents/*.md discovery, and define_subagent.
+func TestRolesDiscoveryAndDefine(t *testing.T) {
+	builtins := BuiltinRoles()
+	for _, want := range []string{"sentinel", "orchestrator", "research", "architect", "implementer", "challenger", "verifier", "self"} {
+		if _, ok := builtins[want]; !ok {
+			t.Fatalf("missing built-in role %q", want)
+		}
+	}
+
+	cwd := t.TempDir()
+	agentDir := t.TempDir()
+	projAgents := filepath.Join(coding.ProjectConfigDir(cwd), "agents")
+	if err := os.MkdirAll(projAgents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := "---\nname: security-auditor\ndescription: Audits auth flows\nmodel: strong\nthinkingLevel: high\nwrite: false\n---\nCheck every auth boundary.\n"
+	if err := os.WriteFile(filepath.Join(projAgents, "security.md"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	discovered := DiscoverFileRoles(agentDir, cwd)
+	role, ok := discovered["security-auditor"]
+	if !ok {
+		t.Fatalf("expected security-auditor role in %+v", discovered)
+	}
+	if role.Model != "strong" || role.ThinkingLevel != "high" || role.EnableWrite || !strings.Contains(role.SystemPrompt, "auth boundary") {
+		t.Fatalf("unexpected discovered role: %+v", role)
+	}
+}
+
+// µPi: guards async subagent execution, idle-lifecycle wakeup via hub mailbox, persisted child JSONLs
+// excluded from ListAllSessions, and depth/concurrency limits.
+func TestSubagentLifecycleMailboxPersistenceAndLimits(t *testing.T) {
+	cwd := t.TempDir()
+	agentDir := t.TempDir()
+	rootSess, _ := newTestRootSession(t, cwd, agentDir)
+	mgr := ForSession(rootSess)
+
+	// Invoke async subagent and wait for Turn 1 report on root hub.
+	res, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "research",
+		Role:     "Codebase Researcher",
+		Prompt:   "find entry point",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if res.ID != "sub1" {
+		t.Fatalf("subagent ID = %q, want sub1", res.ID)
+	}
+
+	hub := rootSess.BackgroundJobs()
+	if outcome := hub.WaitForEnd(context.Background(), 5*time.Second); outcome != jobs.OutcomeEnded {
+		t.Fatalf("WaitForEnd = %q, want ended", outcome)
+	}
+	reports := hub.TakeUnreported(jobs.ReportedWait)
+	if len(reports) != 1 || reports[0].ID != "sub1" || !strings.Contains(reports[0].PendingReport, "find entry point") {
+		t.Fatalf("unexpected Turn 1 report: %+v", reports)
+	}
+
+	// Subagent should now be idle (not terminal) and have a persisted child JSONL outside top-level ListAllSessions.
+	j, ok := hub.Get("sub1")
+	if !ok || j.Status != jobs.StatusIdle {
+		t.Fatalf("sub1 state = %+v, want idle", j)
+	}
+	if j.TranscriptPath == "" {
+		t.Fatal("expected persisted child TranscriptPath")
+	}
+	if _, statErr := os.Stat(j.TranscriptPath); statErr != nil {
+		t.Fatalf("child JSONL missing at %s: %v", j.TranscriptPath, statErr)
+	}
+	topSessions, err := coding.ListAllSessions(agentDir)
+	if err != nil {
+		t.Fatalf("ListAllSessions: %v", err)
+	}
+	for _, s := range topSessions {
+		if s.Path == j.TranscriptPath {
+			t.Fatalf("child subagent JSONL leaked into ListAllSessions: %+v", s)
+		}
+	}
+
+	// Send follow-up message through hub mailbox -> wakes idle subagent for Turn 2.
+	if _, err := mgr.SendMessage(jobs.RootAgentID, "sub1", "second question"); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if outcome := hub.WaitForEnd(context.Background(), 5*time.Second); outcome != jobs.OutcomeEnded {
+		t.Fatalf("WaitForEnd Turn 2 = %q, want ended", outcome)
+	}
+	reports2 := hub.TakeUnreported(jobs.ReportedWait)
+	if len(reports2) != 1 || !strings.Contains(reports2[0].PendingReport, "second question") {
+		t.Fatalf("unexpected Turn 2 report: %+v", reports2)
+	}
+
+	// Check live transcript and manage_subagents("list") tool output.
+	tr := rootSess.JobTranscript("sub1")
+	if len(tr) < 4 {
+		t.Fatalf("expected >=4 transcript entries across 2 turns, got %d: %+v", len(tr), tr)
+	}
+	if list := mgr.List(); len(list) != 1 || list[0].ID != "sub1" {
+		t.Fatalf("unexpected List(): %+v", list)
+	}
+
+	// Depth limit enforcement.
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "research",
+		Role:     "too deep",
+		Prompt:   "nope",
+		Depth:    DefaultMaxDepth + 1,
+	}); err == nil {
+		t.Fatal("expected depth limit error")
+	}
+
+	// Dynamic define_subagent + executeInvoke with wait: true.
+	if err := mgr.DefineRole(RoleSpec{
+		Name:         "custom-checker",
+		Description:  "checks things",
+		SystemPrompt: "Be concise.",
+	}); err != nil {
+		t.Fatalf("DefineRole: %v", err)
+	}
+	waitArgs, _ := json.Marshal(map[string]any{
+		"wait": true,
+		"subagents": []map[string]any{{
+			"type_name": "custom-checker",
+			"role":      "Custom Check",
+			"prompt":    "check custom",
+		}},
+	})
+	toolRes, err := mgr.executeInvoke(context.Background(), jobs.RootAgentID, 0, waitArgs)
+	if err != nil {
+		t.Fatalf("executeInvoke(wait=true): %v", err)
+	}
+	if len(toolRes.Content) == 0 {
+		t.Fatal("expected tool result content")
+	}
+
+	// KillAll cleans up idle subagents cleanly.
+	mgr.KillAll()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(hub.ActiveSubagents()) == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if active := hub.ActiveSubagents(); len(active) != 0 {
+		t.Fatalf("expected 0 active subagents after KillAll, got %+v", active)
+	}
+}
+
+func initTestGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s (%v)", args, string(out), err)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.name", "Test")
+	run("config", "user.email", "test@local")
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("line1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "app.txt")
+	run("commit", "-m", "initial")
+	return dir
+}
+
+// µPi: guards isolated git worktree creation, automatic squash-merge + cleanup,
+// and safe conflict rollback preserving the worktree for user escalation.
+func TestWorktreeCreateSquashMergeAndConflict(t *testing.T) {
+	repo := initTestGitRepo(t)
+	ctx := context.Background()
+
+	// Happy path: create worktree, edit file, squash-merge + automatic cleanup.
+	wtPath, branch, err := CreateWorktree(ctx, repo, "sub1", "implementer")
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "feature.txt"), []byte("hello from worker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := SquashMergeWorktree(ctx, repo, wtPath, branch, "teamwork: add feature")
+	if err != nil {
+		t.Fatalf("SquashMergeWorktree: %v", err)
+	}
+	if !res.Changed || res.Conflict || !res.CleanedUp {
+		t.Fatalf("unexpected merge result: %+v", res)
+	}
+	got, err := os.ReadFile(filepath.Join(repo, "feature.txt"))
+	if err != nil || string(got) != "hello from worker\n" {
+		t.Fatalf("merged file = %q, err = %v", string(got), err)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree %s to be cleaned up", wtPath)
+	}
+
+	// Conflict path: conflicting edits on app.txt -> rollback root, preserve worktree.
+	wt2, br2, err := CreateWorktree(ctx, repo, "sub2", "implementer")
+	if err != nil {
+		t.Fatalf("CreateWorktree 2: %v", err)
+	}
+	defer RemoveWorktree(ctx, repo, wt2, br2)
+
+	if err := os.WriteFile(filepath.Join(wt2, "app.txt"), []byte("worker change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("main change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(ctx, repo, "add", "app.txt"); err != nil {
+		t.Fatalf("git add: %s (%v)", out, err)
+	}
+	if out, err := runGit(ctx, repo, "commit", "-m", "main edit"); err != nil {
+		t.Fatalf("git commit: %s (%v)", out, err)
+	}
+
+	res2, err := SquashMergeWorktree(ctx, repo, wt2, br2, "teamwork: conflict")
+	if err != nil {
+		t.Fatalf("SquashMergeWorktree conflict err: %v", err)
+	}
+	if !res2.Conflict || res2.CleanedUp {
+		t.Fatalf("expected Conflict=true & CleanedUp=false, got %+v", res2)
+	}
+	if _, err := os.Stat(wt2); err != nil {
+		t.Fatalf("expected conflicting worktree %s to remain intact", wt2)
+	}
+	mainContent, _ := os.ReadFile(filepath.Join(repo, "app.txt"))
+	if string(mainContent) != "main change\n" {
+		t.Fatalf("root repo corrupted after conflict rollback: %q", string(mainContent))
+	}
+}
+
+func TestIsSafeReadOnlyBash(t *testing.T) {
+	for _, safe := range []string{"git status", "rg foo internal/", "ls -la", "cat README.md", "go doc ./coding"} {
+		if !IsSafeReadOnlyBash(safe) {
+			t.Errorf("IsSafeReadOnlyBash(%q) = false, want true", safe)
+		}
+	}
+	for _, unsafe := range []string{"rm -rf tmp", "echo hi > out.txt", "git commit -m x", "sed -i 's/a/b/' f", "npm install foo"} {
+		if IsSafeReadOnlyBash(unsafe) {
+			t.Errorf("IsSafeReadOnlyBash(%q) = true, want false", unsafe)
+		}
+	}
+}

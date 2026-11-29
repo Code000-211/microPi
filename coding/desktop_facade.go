@@ -72,9 +72,26 @@ func LoadSessionFile(path string) (*SessionManager, error) {
 	return icodingagent.NewSessionManagerWithDir("", filepath.Dir(path)).Load(path)
 }
 
-// JobSnapshot is a serializable snapshot of a background bash job tracked by a Session.
+// TranscriptEntry is a serializable entry in a subagent's live or persisted transcript.
+type TranscriptEntry = jobs.TranscriptEntry
+
+// HubMessage is a serializable message routed over the session's unified hub.
+type HubMessage = jobs.HubMessage
+
+// JobSnapshot is a serializable snapshot of a background bash job or subagent tracked by a Session.
 type JobSnapshot struct {
 	ID             string     `json:"id"`
+	Kind           string     `json:"kind,omitempty"`
+	ParentID       string     `json:"parentId,omitempty"`
+	Role           string     `json:"role,omitempty"`
+	AgentType      string     `json:"agentType,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	ThinkingLevel  string     `json:"thinkingLevel,omitempty"`
+	WorktreePath   string     `json:"worktreePath,omitempty"`
+	WorktreeBranch string     `json:"worktreeBranch,omitempty"`
+	TranscriptPath string     `json:"transcriptPath,omitempty"`
+	StateDetail    string     `json:"stateDetail,omitempty"`
+	LastMessage    string     `json:"lastMessage,omitempty"`
 	Command        string     `json:"command"`
 	CWD            string     `json:"cwd"`
 	PID            int        `json:"pid"`
@@ -89,13 +106,24 @@ type JobSnapshot struct {
 
 func snapshotFromJob(mgr *jobs.Manager, j jobs.Job) JobSnapshot {
 	tail := j.Tail
-	if j.Status == jobs.StatusRunning && mgr != nil {
+	if !j.Status.IsTerminal() && mgr != nil {
 		if live := mgr.Output(j.ID); live != "" {
 			tail = live
 		}
 	}
 	return JobSnapshot{
 		ID:             j.ID,
+		Kind:           string(j.EffectiveKind()),
+		ParentID:       j.ParentID,
+		Role:           j.Role,
+		AgentType:      j.AgentType,
+		Model:          j.Model,
+		ThinkingLevel:  j.ThinkingLevel,
+		WorktreePath:   j.WorktreePath,
+		WorktreeBranch: j.WorktreeBranch,
+		TranscriptPath: j.TranscriptPath,
+		StateDetail:    j.StateDetail,
+		LastMessage:    j.LastMessage,
 		Command:        j.Command,
 		CWD:            j.CWD,
 		PID:            j.PID,
@@ -109,7 +137,7 @@ func snapshotFromJob(mgr *jobs.Manager, j jobs.Job) JobSnapshot {
 	}
 }
 
-// JobsSnapshot returns snapshots of all tracked background jobs for this session, oldest first.
+// JobsSnapshot returns snapshots of all tracked background jobs and subagents for this session, oldest first.
 func (s *Session) JobsSnapshot() []JobSnapshot {
 	if s == nil || s.backgroundJobs == nil {
 		return nil
@@ -122,7 +150,7 @@ func (s *Session) JobsSnapshot() []JobSnapshot {
 	return out
 }
 
-// KillJob stops a running background job by ID.
+// KillJob stops a running or idle background job/subagent by ID.
 func (s *Session) KillJob(id string) bool {
 	if s == nil || s.backgroundJobs == nil {
 		return false
@@ -130,7 +158,31 @@ func (s *Session) KillJob(id string) bool {
 	return s.backgroundJobs.Kill(id)
 }
 
-// SubscribeJobs registers a listener for background job start/end events and returns an unsubscribe function.
+// MessageJob sends a user/root steer message to a tracked subagent via the unified hub.
+func (s *Session) MessageJob(id, body string) (HubMessage, error) {
+	if s == nil || s.backgroundJobs == nil {
+		return HubMessage{}, errors.New("session hub is unavailable")
+	}
+	return s.backgroundJobs.SendMessage(jobs.RootAgentID, id, body)
+}
+
+// JobTranscript returns live or recorded transcript entries for a tracked job/subagent.
+func (s *Session) JobTranscript(id string) []TranscriptEntry {
+	if s == nil || s.backgroundJobs == nil {
+		return nil
+	}
+	return s.backgroundJobs.Transcript(id)
+}
+
+// JobMessages returns hub mailbox messages involving id (or all messages if id is empty).
+func (s *Session) JobMessages(id string) []HubMessage {
+	if s == nil || s.backgroundJobs == nil {
+		return nil
+	}
+	return s.backgroundJobs.Messages(id)
+}
+
+// SubscribeJobs registers a listener for background job and subagent events and returns an unsubscribe function.
 func (s *Session) SubscribeJobs(fn func(eventType string, job JobSnapshot)) func() {
 	if s == nil || s.backgroundJobs == nil || fn == nil {
 		return func() {}
@@ -138,6 +190,115 @@ func (s *Session) SubscribeJobs(fn func(eventType string, job JobSnapshot)) func
 	return s.backgroundJobs.Subscribe(func(ev jobs.Event) {
 		fn(ev.Type, snapshotFromJob(s.backgroundJobs, ev.Job))
 	})
+}
+
+// PlanStepSnapshot is one step in an active /plan checklist.
+type PlanStepSnapshot struct {
+	Step      int    `json:"step"`
+	Text      string `json:"text"`
+	Completed bool   `json:"completed"`
+}
+
+// PlanSnapshot is the serializable state of /plan for desktop observability.
+type PlanSnapshot struct {
+	Active       bool               `json:"active"`
+	Executing    bool               `json:"executing"`
+	AwaitApprove bool               `json:"awaitApprove"`
+	Title        string             `json:"title,omitempty"`
+	Markdown     string             `json:"markdown,omitempty"`
+	ArtifactPath string             `json:"artifactPath,omitempty"`
+	Steps        []PlanStepSnapshot `json:"steps,omitempty"`
+}
+
+// GoalCriterionSnapshot is one acceptance criterion tracked by /goal.
+type GoalCriterionSnapshot struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	Done bool   `json:"done"`
+}
+
+// GoalSnapshot is the serializable state of /goal for desktop observability.
+type GoalSnapshot struct {
+	Active          bool                    `json:"active"`
+	Objective       string                  `json:"objective,omitempty"`
+	Round           int                     `json:"round"`
+	MaxRounds       int                     `json:"maxRounds"`
+	MaxDurationMin  int                     `json:"maxDurationMin,omitempty"`
+	MaxCostUSD      float64                 `json:"maxCostUSD,omitempty"`
+	ElapsedSec      int                     `json:"elapsedSec,omitempty"`
+	VerifyCommands  []string                `json:"verifyCommands,omitempty"`
+	Criteria        []GoalCriterionSnapshot `json:"criteria,omitempty"`
+	VerifierStatus  string                  `json:"verifierStatus,omitempty"`
+	VerifierSummary string                  `json:"verifierSummary,omitempty"`
+	ArtifactPath    string                  `json:"artifactPath,omitempty"`
+}
+
+// TeamTaskSnapshot is one task on the /teamwork shared task board.
+type TeamTaskSnapshot struct {
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Description    string   `json:"description,omitempty"`
+	Status         string   `json:"status"` // "pending" | "in_progress" | "review" | "done" | "blocked"
+	Role           string   `json:"role,omitempty"`
+	Assignee       string   `json:"assignee,omitempty"`
+	DependsOn      []string `json:"dependsOn,omitempty"`
+	WorktreeBranch string   `json:"worktreeBranch,omitempty"`
+	Notes          string   `json:"notes,omitempty"`
+}
+
+// TeamworkSnapshot is the serializable state of /teamwork for desktop observability.
+type TeamworkSnapshot struct {
+	Active         bool               `json:"active"`
+	Objective      string             `json:"objective,omitempty"`
+	OrchestratorID string             `json:"orchestratorId,omitempty"`
+	HeartbeatSec   int                `json:"heartbeatSec,omitempty"`
+	StallSec       int                `json:"stallSec,omitempty"`
+	Restarts       int                `json:"restarts,omitempty"`
+	LastHeartbeat  *time.Time         `json:"lastHeartbeat,omitempty"`
+	Tasks          []TeamTaskSnapshot `json:"tasks,omitempty"`
+	ArtifactPath   string             `json:"artifactPath,omitempty"`
+}
+
+// WorkflowSnapshot aggregates the live state of all built-in microPi workflows for a session.
+type WorkflowSnapshot struct {
+	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork"
+	DeepReasoning bool              `json:"deepReasoning"`
+	DeepPhase     string            `json:"deepPhase,omitempty"`
+	Plan          *PlanSnapshot     `json:"plan,omitempty"`
+	Goal          *GoalSnapshot     `json:"goal,omitempty"`
+	Teamwork      *TeamworkSnapshot `json:"teamwork,omitempty"`
+}
+
+// WorkflowController is implemented by the built-in workflows extension to expose live state and UI actions.
+type WorkflowController interface {
+	Snapshot() WorkflowSnapshot
+	Subscribe(fn func(WorkflowSnapshot)) func()
+	Action(ctx context.Context, action string, payload map[string]any) (WorkflowSnapshot, error)
+}
+
+// WorkflowSnapshot returns the current workflow state for this session (zero value when workflows are not active).
+func (s *Session) WorkflowSnapshot() WorkflowSnapshot {
+	if ctrl := s.WorkflowController(); ctrl != nil {
+		return ctrl.Snapshot()
+	}
+	return WorkflowSnapshot{}
+}
+
+// SubscribeWorkflow listens for live workflow state changes on this session.
+func (s *Session) SubscribeWorkflow(fn func(WorkflowSnapshot)) func() {
+	if ctrl := s.WorkflowController(); ctrl != nil && fn != nil {
+		return ctrl.Subscribe(fn)
+	}
+	return func() {}
+}
+
+// ExecuteWorkflowAction invokes a structured UI workflow action (e.g. plan_approve, goal_stop, deep_toggle).
+func (s *Session) ExecuteWorkflowAction(ctx context.Context, action string, payload map[string]any) (WorkflowSnapshot, error) {
+	ctrl := s.WorkflowController()
+	if ctrl == nil {
+		return WorkflowSnapshot{}, errors.New("workflows extension is not active on this session")
+	}
+	return ctrl.Action(ctx, action, payload)
 }
 
 // ChecksEnabled reports whether background compiler checks are active for this session.

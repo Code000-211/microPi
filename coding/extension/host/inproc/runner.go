@@ -516,6 +516,10 @@ func (r *Runner) BindCore(
 	if contextActions.RefreshTools == nil {
 		contextActions.RefreshTools = r.contextActions.RefreshTools
 	}
+	// µPi: preserve the bound host session across subsequent mode BindCore calls.
+	if contextActions.HostSession == nil {
+		contextActions.HostSession = r.contextActions.HostSession
+	}
 	r.contextActions = contextActions
 	r.contextActions.SessionManager = nil
 	if contextActions.SessionManager != nil {

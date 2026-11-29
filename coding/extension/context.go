@@ -374,6 +374,17 @@ func (c *Context) GetFlagValue(name string) any {
 	return nil
 }
 
+// HostSession returns the in-process host session bound to this runner, or nil when unbound or stale.
+func (c *Context) HostSession() any {
+	if err := c.assertActive(); err != nil {
+		return nil
+	}
+	if c.actions.HostSession != nil {
+		return c.actions.HostSession()
+	}
+	return nil
+}
+
 // ─── context.Context plumbing ─────────────────────────────────────────────
 
 // noCopy is a zero-sized marker type that signals to `go vet -copylocks`

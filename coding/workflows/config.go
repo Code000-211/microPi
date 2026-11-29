@@ -1,0 +1,135 @@
+// Package workflows implements microPi's native built-in workflow extension (builtin:workflows):
+// ask_question, /grill-me, /plan, /goal, /deep (Deep Reasoning), and /teamwork.
+package workflows
+
+import (
+	"encoding/json"
+
+	"github.com/MichaelKinsy/PiG/coding"
+)
+
+const (
+	// DefaultGoalMaxRounds caps autonomous /goal continuation rounds before pausing.
+	DefaultGoalMaxRounds = 25
+	// DefaultTeamworkHeartbeatSec is the Sentinel watchdog check interval in seconds.
+	DefaultTeamworkHeartbeatSec = 45
+	// DefaultTeamworkStallSec is how long an orchestrator may stall without progress before restart.
+	DefaultTeamworkStallSec = 300
+	// DefaultTeamworkMaxWorkers caps parallel worker subagents suggested to the orchestrator.
+	DefaultTeamworkMaxWorkers = 4
+)
+
+// GoalConfig configures /goal autonomous loop guardrails.
+type GoalConfig struct {
+	MaxRounds        int     `json:"maxRounds,omitempty"`
+	MaxDurationMin   int     `json:"maxDurationMin,omitempty"`
+	MaxCostUSD       float64 `json:"maxCostUSD,omitempty"`
+	RunVerifierAgent *bool   `json:"runVerifierAgent,omitempty"`
+}
+
+// VerifierEnabled reports whether the independent verifier subagent runs on goal_complete (default true).
+func (g GoalConfig) VerifierEnabled() bool {
+	if g.RunVerifierAgent == nil {
+		return true
+	}
+	return *g.RunVerifierAgent
+}
+
+// TeamworkConfig configures /teamwork Sentinel watchdog and worktree policies.
+type TeamworkConfig struct {
+	HeartbeatSec    int   `json:"heartbeatSec,omitempty"`
+	StallSec        int   `json:"stallSec,omitempty"`
+	MaxWorkers      int   `json:"maxWorkers,omitempty"`
+	AutoSquashMerge *bool `json:"autoSquashMerge,omitempty"`
+}
+
+// AutoMergeEnabled reports whether the orchestrator auto squash-merges verified worktrees (default true).
+func (t TeamworkConfig) AutoMergeEnabled() bool {
+	if t.AutoSquashMerge == nil {
+		return true
+	}
+	return *t.AutoSquashMerge
+}
+
+// DeepConfig configures /deep (Deep Reasoning) multi-pass options.
+type DeepConfig struct {
+	CriticPass *bool `json:"criticPass,omitempty"`
+}
+
+// CriticEnabled reports whether /deep runs a challenger critic pass before settling (default true).
+func (d DeepConfig) CriticEnabled() bool {
+	if d.CriticPass == nil {
+		return true
+	}
+	return *d.CriticPass
+}
+
+// Config holds user/project settings under the top-level "workflows" key in settings.json.
+type Config struct {
+	Goal     GoalConfig     `json:"goal,omitempty"`
+	Teamwork TeamworkConfig `json:"teamwork,omitempty"`
+	Deep     DeepConfig     `json:"deep,omitempty"`
+}
+
+// DefaultConfig returns the default workflow settings.
+func DefaultConfig() Config {
+	return Config{
+		Goal: GoalConfig{
+			MaxRounds: DefaultGoalMaxRounds,
+		},
+		Teamwork: TeamworkConfig{
+			HeartbeatSec: DefaultTeamworkHeartbeatSec,
+			StallSec:     DefaultTeamworkStallSec,
+			MaxWorkers:   DefaultTeamworkMaxWorkers,
+		},
+	}
+}
+
+// LoadConfig reads the "workflows" block from SettingsManager, falling back to DefaultConfig.
+func LoadConfig(sm *coding.SettingsManager) Config {
+	cfg := DefaultConfig()
+	if sm == nil {
+		return cfg
+	}
+	extSettings := sm.ExtensionSettings()
+	raw, ok := extSettings["workflows"]
+	if !ok || raw == nil {
+		return cfg
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return cfg
+	}
+	var parsed Config
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return cfg
+	}
+	if parsed.Goal.MaxRounds > 0 {
+		cfg.Goal.MaxRounds = parsed.Goal.MaxRounds
+	}
+	if parsed.Goal.MaxDurationMin > 0 {
+		cfg.Goal.MaxDurationMin = parsed.Goal.MaxDurationMin
+	}
+	if parsed.Goal.MaxCostUSD > 0 {
+		cfg.Goal.MaxCostUSD = parsed.Goal.MaxCostUSD
+	}
+	if parsed.Goal.RunVerifierAgent != nil {
+		cfg.Goal.RunVerifierAgent = parsed.Goal.RunVerifierAgent
+	}
+	if parsed.Teamwork.HeartbeatSec > 0 {
+		cfg.Teamwork.HeartbeatSec = parsed.Teamwork.HeartbeatSec
+	}
+	if parsed.Teamwork.StallSec > 0 {
+		cfg.Teamwork.StallSec = parsed.Teamwork.StallSec
+	}
+	if parsed.Teamwork.MaxWorkers > 0 {
+		cfg.Teamwork.MaxWorkers = parsed.Teamwork.MaxWorkers
+	}
+	if parsed.Teamwork.AutoSquashMerge != nil {
+		cfg.Teamwork.AutoSquashMerge = parsed.Teamwork.AutoSquashMerge
+	}
+	if parsed.Deep.CriticPass != nil {
+		cfg.Deep.CriticPass = parsed.Deep.CriticPass
+	}
+	return cfg
+}

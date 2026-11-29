@@ -154,10 +154,14 @@ type Session struct {
 	// extensionBindings are the mode bindings the last BindExtensions call supplied; a reload applies them to the rebuilt runner.
 	extensionBindings atomic.Pointer[ExtensionBindings]
 
-	backgroundJobs   *jobs.Manager
-	jobReporter      *jobs.JobReporter
-	backgroundChecks *checks.BackgroundChecks
-	remoteMgr        *remote.Manager
+	backgroundJobs       *jobs.Manager
+	sharedBackgroundJobs bool
+	jobReporter          *jobs.JobReporter
+	backgroundChecks     *checks.BackgroundChecks
+	remoteMgr            *remote.Manager
+	// µPi: workflowController bridges built-in workflows (/plan, /goal, /teamwork, /deep) to desktop_facade observability & actions.
+	workflowCtrlMu sync.RWMutex
+	workflowCtrl   WorkflowController
 	// cutOffResponses answers responses cut off at the output limit with nothing done (session_cut_off.go).
 	cutOffResponses cutOffResponses
 	// extensionsBound is set by BindExtensions, with any bindings: a reload restarts the extensions only for a host that bound them (agent-session.ts _extensionsBound).
@@ -333,11 +337,12 @@ type SessionOptions struct {
 	skipExtensionTools bool
 	toolRegistry       *sessionToolRegistry
 	// fileTracker is the file state the built-in tools share with the C/C++/HIP check, which finds the source a header is checked in from it.
-	fileTracker      *filetracking.Tracker
-	BackgroundJobs   *jobs.Manager
-	BackgroundChecks *checks.BackgroundChecks
-	Remote           *remote.Manager
-	RemoteTarget     string
+	fileTracker          *filetracking.Tracker
+	BackgroundJobs       *jobs.Manager
+	SharedBackgroundJobs bool
+	BackgroundChecks     *checks.BackgroundChecks
+	Remote               *remote.Manager
+	RemoteTarget         string
 
 	// Services is the dependency container (settings, resources, model runtime, working directory) NewAgentSession builds the Session against;
 	// NewSession takes it as its first argument and ignores this field.
@@ -827,9 +832,10 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 			eventBufferSize: opts.EventBufferSize,
 			transport:       opts.Transport,
 		},
-		backgroundJobs:   opts.BackgroundJobs,
-		backgroundChecks: opts.BackgroundChecks,
-		remoteMgr:        opts.Remote,
+		backgroundJobs:       opts.BackgroundJobs,
+		sharedBackgroundJobs: opts.SharedBackgroundJobs,
+		backgroundChecks:     opts.BackgroundChecks,
+		remoteMgr:            opts.Remote,
 	}
 	remoteTarget := opts.RemoteTarget
 	if remoteTarget == "" {
@@ -846,21 +852,24 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	}
 	// µPi: agent-session.ts _jobReporter: the report is a steer (delivered in the running turn before its next request, or as a
 	// new turn when the agent is idle), with the ended jobs' ids as its details.
-	sess.jobReporter = jobs.NewJobReporter(sess.backgroundJobs, func(ended []jobs.Job) {
-		ids := make([]string, len(ended))
-		for i, job := range ended {
-			ids[i] = job.ID
-		}
-		_ = sess.SendCustomMessage(context.Background(), extension.CustomMessageRef{
-			CustomType: jobs.BackgroundJobMessageType,
-			Content:    jobs.FormatJobReport(ended),
-			Display:    true,
-			Details:    map[string]any{"jobs": ids},
-		}, &extension.SendMessageOptions{
-			TriggerTurn: new(true),
-			DeliverAs:   extension.DeliverAsSteer,
+	// Child subagent sessions sharing the root hub skip registering a duplicate reporter.
+	if !opts.SharedBackgroundJobs {
+		sess.jobReporter = jobs.NewJobReporter(sess.backgroundJobs, func(ended []jobs.Job) {
+			ids := make([]string, len(ended))
+			for i, job := range ended {
+				ids[i] = job.ID
+			}
+			_ = sess.SendCustomMessage(context.Background(), extension.CustomMessageRef{
+				CustomType: jobs.BackgroundJobMessageType,
+				Content:    jobs.FormatJobReport(ended),
+				Display:    true,
+				Details:    map[string]any{"jobs": ids},
+			}, &extension.SendMessageOptions{
+				TriggerTurn: new(true),
+				DeliverAs:   extension.DeliverAsSteer,
+			})
 		})
-	})
+	}
 	// µPi: agent-session.ts _editToolActive: bash treats commands that change files as edit would (bash-file-writes.ts)
 	// only while the edit tool is active.
 	for _, tool := range sess.tools {
@@ -1707,6 +1716,26 @@ func (s *Session) closeSuperseded(successor *Session) error {
 // BackgroundJobs returns the session's background job manager.
 func (s *Session) BackgroundJobs() *jobs.Manager { return s.backgroundJobs }
 
+// SetWorkflowController registers the built-in workflows controller for desktop observability and actions.
+func (s *Session) SetWorkflowController(ctrl WorkflowController) {
+	if s == nil {
+		return
+	}
+	s.workflowCtrlMu.Lock()
+	s.workflowCtrl = ctrl
+	s.workflowCtrlMu.Unlock()
+}
+
+// WorkflowController returns the registered workflow controller, or nil if workflows are not loaded.
+func (s *Session) WorkflowController() WorkflowController {
+	if s == nil {
+		return nil
+	}
+	s.workflowCtrlMu.RLock()
+	defer s.workflowCtrlMu.RUnlock()
+	return s.workflowCtrl
+}
+
 // Remote returns the session's SSH remote manager.
 func (s *Session) Remote() *remote.Manager { return s.remoteMgr }
 
@@ -1715,7 +1744,7 @@ func (s *Session) Close() error {
 	if s.jobReporter != nil {
 		s.jobReporter.Dispose()
 	}
-	if s.backgroundJobs != nil {
+	if s.backgroundJobs != nil && !s.sharedBackgroundJobs {
 		s.backgroundJobs.KillAll()
 	}
 	if s.backgroundChecks != nil {

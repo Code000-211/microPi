@@ -1,0 +1,513 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+)
+
+const workflowStatusKey = "micropi-workflow"
+
+// Controller owns the live state of /grill-me, /plan, /goal, /deep, and /teamwork
+// for one coding.Session and implements coding.WorkflowController.
+type Controller struct {
+	sess *coding.Session
+	pi   extension.API
+
+	mu               sync.Mutex
+	activeMode       string // "" | "grill" | "plan" | "goal" | "teamwork"
+	grillTopic       string
+	deepReasoning    bool
+	deepSingleShot   bool
+	deepPhase        string // "" | "analyzing" | "critic" | "refining"
+	deepCriticDone   bool
+	deepPrevThinking ai.ModelThinkingLevel
+	deepHasPrevThink bool
+
+	plan     *coding.PlanSnapshot
+	goal     *goalState
+	teamwork *teamworkState
+
+	lastUI      extension.UIContext
+	lastStatus  string
+	subscribers map[int]func(coding.WorkflowSnapshot)
+	nextSubID   int
+	disposed    bool
+}
+
+type goalState struct {
+	snap        coding.GoalSnapshot
+	startedAt   time.Time
+	initialCost float64
+}
+
+type teamworkState struct {
+	snap          coding.TeamworkSnapshot
+	nextTaskNum   int
+	lastProgress  time.Time
+	watchdogStop  context.CancelFunc
+	watchdogDone  chan struct{}
+	lastWorkMsgID string
+}
+
+var _ coding.WorkflowController = (*Controller)(nil)
+
+func newController(sess *coding.Session, pi extension.API) *Controller {
+	c := &Controller{
+		sess:        sess,
+		pi:          pi,
+		subscribers: make(map[int]func(coding.WorkflowSnapshot)),
+	}
+	c.loadArtifacts()
+	return c
+}
+
+func (c *Controller) config() Config {
+	if c == nil || c.sess == nil || c.sess.Services() == nil {
+		return DefaultConfig()
+	}
+	return LoadConfig(c.sess.Services().SettingsManager())
+}
+
+func (c *Controller) artifactDir() string {
+	if c == nil || c.sess == nil {
+		return ""
+	}
+	agentDir := coding.DefaultAgentDir()
+	if svcs := c.sess.Services(); svcs != nil && svcs.AgentDir() != "" {
+		agentDir = svcs.AgentDir()
+	}
+	id := c.sess.ID()
+	if id == "" {
+		id = "ephemeral"
+	}
+	return filepath.Join(agentDir, "artifacts", id)
+}
+
+func (c *Controller) artifactPath(name string) string {
+	dir := c.artifactDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, name)
+}
+
+func writeAtomicFile(path string, data []byte) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (c *Controller) loadArtifacts() {
+	dir := c.artifactDir()
+	if dir == "" {
+		return
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "plan.json")); err == nil {
+		var p coding.PlanSnapshot
+		if json.Unmarshal(raw, &p) == nil {
+			p.ArtifactPath = filepath.Join(dir, "plan.md")
+			c.plan = &p
+			if p.Active || p.Executing {
+				c.activeMode = "plan"
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "goal.json")); err == nil {
+		var g coding.GoalSnapshot
+		if json.Unmarshal(raw, &g) == nil {
+			g.ArtifactPath = filepath.Join(dir, "goal.json")
+			c.goal = &goalState{snap: g, startedAt: time.Now()}
+			if g.Active {
+				c.activeMode = "goal"
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "team-board.json")); err == nil {
+		var tw coding.TeamworkSnapshot
+		if json.Unmarshal(raw, &tw) == nil {
+			tw.ArtifactPath = filepath.Join(dir, "team-board.json")
+			c.teamwork = &teamworkState{
+				snap:         tw,
+				nextTaskNum:  len(tw.Tasks),
+				lastProgress: time.Now(),
+			}
+			// Do not auto-restart orphaned watchdog loops on cold reload without user prompt.
+			c.teamwork.snap.Active = false
+		}
+	}
+}
+
+func (c *Controller) persistPlanLocked() {
+	if c.plan == nil {
+		return
+	}
+	mdPath := c.artifactPath("plan.md")
+	jsonPath := c.artifactPath("plan.json")
+	c.plan.ArtifactPath = mdPath
+	if c.plan.Markdown != "" {
+		_ = writeAtomicFile(mdPath, []byte(c.plan.Markdown))
+	}
+	if raw, err := json.MarshalIndent(c.plan, "", "  "); err == nil {
+		_ = writeAtomicFile(jsonPath, raw)
+	}
+}
+
+func (c *Controller) persistGoalLocked() {
+	if c.goal == nil {
+		return
+	}
+	path := c.artifactPath("goal.json")
+	c.goal.snap.ArtifactPath = path
+	if raw, err := json.MarshalIndent(c.goal.snap, "", "  "); err == nil {
+		_ = writeAtomicFile(path, raw)
+	}
+}
+
+func (c *Controller) persistTeamworkLocked() {
+	if c.teamwork == nil {
+		return
+	}
+	path := c.artifactPath("team-board.json")
+	c.teamwork.snap.ArtifactPath = path
+	if raw, err := json.MarshalIndent(c.teamwork.snap, "", "  "); err == nil {
+		_ = writeAtomicFile(path, raw)
+	}
+}
+
+func (c *Controller) rememberUI(ui extension.UIContext) {
+	if ui == nil {
+		return
+	}
+	c.mu.Lock()
+	c.lastUI = ui
+	c.mu.Unlock()
+}
+
+func (c *Controller) uiContext(ctx context.Context) extension.UIContext {
+	if extCtx := extension.FromContext(ctx); extCtx != nil {
+		if ui, err := extCtx.UI(); err == nil && ui != nil {
+			c.rememberUI(ui)
+			return ui
+		}
+	}
+	if tc := extension.ToolContextFromContext(ctx); tc != nil {
+		if ui, err := tc.UI(); err == nil && ui != nil {
+			c.rememberUI(ui)
+			return ui
+		}
+	}
+	if cc := extension.CommandContextFromContext(ctx); cc != nil {
+		if ui, err := cc.UI(); err == nil && ui != nil {
+			c.rememberUI(ui)
+			return ui
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastUI
+}
+
+func (c *Controller) hasUI(ctx context.Context) bool {
+	if extCtx := extension.FromContext(ctx); extCtx != nil {
+		ok, err := extCtx.HasUI()
+		return err == nil && ok
+	}
+	if tc := extension.ToolContextFromContext(ctx); tc != nil {
+		ok, err := tc.HasUI()
+		return err == nil && ok
+	}
+	if cc := extension.CommandContextFromContext(ctx); cc != nil {
+		ok, err := cc.HasUI()
+		return err == nil && ok
+	}
+	return false
+}
+
+// Snapshot returns a deep copy of the session's current workflow state.
+func (c *Controller) Snapshot() coding.WorkflowSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotLocked()
+}
+
+func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
+	snap := coding.WorkflowSnapshot{
+		ActiveMode:    c.activeMode,
+		DeepReasoning: c.deepReasoning,
+		DeepPhase:     c.deepPhase,
+	}
+	if c.plan != nil {
+		cp := *c.plan
+		cp.Steps = slices.Clone(c.plan.Steps)
+		snap.Plan = &cp
+	}
+	if c.goal != nil {
+		cg := c.goal.snap
+		if cg.Active && !c.goal.startedAt.IsZero() {
+			cg.ElapsedSec = int(time.Since(c.goal.startedAt).Seconds())
+		}
+		cg.VerifyCommands = slices.Clone(c.goal.snap.VerifyCommands)
+		cg.Criteria = slices.Clone(c.goal.snap.Criteria)
+		snap.Goal = &cg
+	}
+	if c.teamwork != nil {
+		ct := c.teamwork.snap
+		ct.Tasks = make([]coding.TeamTaskSnapshot, len(c.teamwork.snap.Tasks))
+		for i, t := range c.teamwork.snap.Tasks {
+			t.DependsOn = slices.Clone(t.DependsOn)
+			ct.Tasks[i] = t
+		}
+		if c.teamwork.snap.LastHeartbeat != nil {
+			ts := *c.teamwork.snap.LastHeartbeat
+			ct.LastHeartbeat = &ts
+		}
+		snap.Teamwork = &ct
+	}
+	return snap
+}
+
+// Subscribe listens for live workflow state updates.
+func (c *Controller) Subscribe(fn func(coding.WorkflowSnapshot)) func() {
+	if c == nil || fn == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	id := c.nextSubID
+	c.nextSubID++
+	c.subscribers[id] = fn
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.subscribers, id)
+		c.mu.Unlock()
+	}
+}
+
+func (c *Controller) notify() {
+	c.mu.Lock()
+	snap := c.snapshotLocked()
+	ui := c.lastUI
+	label := formatStatusPill(snap)
+	statusChanged := ui != nil && label != c.lastStatus
+	if statusChanged {
+		c.lastStatus = label
+	}
+	subs := make([]func(coding.WorkflowSnapshot), 0, len(c.subscribers))
+	for _, fn := range c.subscribers {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+
+	if statusChanged {
+		if label == "" {
+			if clearer, ok := ui.(extension.StatusClearer); ok {
+				clearer.ClearStatus(workflowStatusKey)
+			} else {
+				ui.SetStatus(workflowStatusKey, "")
+			}
+		} else {
+			ui.SetStatus(workflowStatusKey, label)
+		}
+	}
+	for _, fn := range subs {
+		fn(snap)
+	}
+}
+
+func formatStatusPill(s coding.WorkflowSnapshot) string {
+	var parts []string
+	switch s.ActiveMode {
+	case "grill":
+		parts = append(parts, "grill-me")
+	case "plan":
+		switch {
+		case s.Plan != nil && s.Plan.Executing:
+			done := 0
+			for _, st := range s.Plan.Steps {
+				if st.Completed {
+					done++
+				}
+			}
+			parts = append(parts, fmt.Sprintf("plan %d/%d", done, len(s.Plan.Steps)))
+		case s.Plan != nil && s.Plan.AwaitApprove:
+			parts = append(parts, "plan (awaiting approval)")
+		default:
+			parts = append(parts, "plan (read-only)")
+		}
+	case "goal":
+		if s.Goal != nil {
+			parts = append(parts, fmt.Sprintf("goal %d/%d", s.Goal.Round, s.Goal.MaxRounds))
+		} else {
+			parts = append(parts, "goal")
+		}
+	case "teamwork":
+		if s.Teamwork != nil {
+			done := 0
+			for _, t := range s.Teamwork.Tasks {
+				if t.Status == "done" {
+					done++
+				}
+			}
+			parts = append(parts, fmt.Sprintf("teamwork %d/%d", done, len(s.Teamwork.Tasks)))
+		} else {
+			parts = append(parts, "teamwork")
+		}
+	}
+	if s.DeepReasoning {
+		if s.DeepPhase != "" {
+			parts = append(parts, "deep:"+s.DeepPhase)
+		} else {
+			parts = append(parts, "deep")
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+// Action dispatches structured UI workflow controls (e.g. from Desktop Workflow tab or Composer chips).
+func (c *Controller) Action(ctx context.Context, action string, payload map[string]any) (coding.WorkflowSnapshot, error) {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "deep_toggle":
+		enable := !c.isDeepActive()
+		if payload != nil {
+			if raw, ok := payload["enabled"].(bool); ok {
+				enable = raw
+			}
+		}
+		c.setDeepMode(enable, false)
+	case "plan_approve":
+		if err := c.approvePlan(ctx, "execute"); err != nil {
+			return c.Snapshot(), err
+		}
+	case "plan_execute_goal":
+		if err := c.approvePlan(ctx, "goal"); err != nil {
+			return c.Snapshot(), err
+		}
+	case "plan_execute_teamwork":
+		if err := c.approvePlan(ctx, "teamwork"); err != nil {
+			return c.Snapshot(), err
+		}
+	case "plan_refine":
+		feedback := ""
+		if payload != nil {
+			if s, ok := payload["feedback"].(string); ok {
+				feedback = strings.TrimSpace(s)
+			}
+		}
+		c.refinePlan(feedback)
+	case "plan_exit":
+		c.exitPlan()
+	case "goal_stop":
+		c.stopGoal("Stopped by user")
+	case "teamwork_stop":
+		c.stopTeamwork("Stopped by user")
+	case "grill_stop":
+		c.stopGrill()
+	default:
+		return c.Snapshot(), fmt.Errorf("unknown workflow action %q", action)
+	}
+	return c.Snapshot(), nil
+}
+
+// Dispose stops background goroutines (e.g. teamwork watchdog) on session shutdown.
+func (c *Controller) Dispose() {
+	c.mu.Lock()
+	if c.disposed {
+		c.mu.Unlock()
+		return
+	}
+	c.disposed = true
+	var stop context.CancelFunc
+	var done chan struct{}
+	if c.teamwork != nil {
+		stop = c.teamwork.watchdogStop
+		done = c.teamwork.watchdogDone
+		c.teamwork.watchdogStop = nil
+	}
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func textResult(text string, details any) extension.AgentToolResult {
+	return extension.AgentToolResult{
+		Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}},
+		Details: details,
+	}
+}
+
+func marshalJSON(v any) string {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}
+
+// controllerRegistry attaches one Controller per *coding.Session so tools, commands, and hooks share state cleanly.
+var (
+	ctrlMu      sync.Mutex
+	controllers = map[*coding.Session]*Controller{}
+)
+
+func forSession(sess *coding.Session, pi extension.API) *Controller {
+	if sess == nil {
+		return nil
+	}
+	ctrlMu.Lock()
+	defer ctrlMu.Unlock()
+	if c, ok := controllers[sess]; ok {
+		return c
+	}
+	c := newController(sess, pi)
+	controllers[sess] = c
+	sess.SetWorkflowController(c)
+	return c
+}
+
+func releaseSession(sess *coding.Session) {
+	if sess == nil {
+		return
+	}
+	ctrlMu.Lock()
+	c := controllers[sess]
+	delete(controllers, sess)
+	ctrlMu.Unlock()
+	if c != nil {
+		c.Dispose()
+	}
+}
+
+func controllerFromCtx(ctx context.Context, pi extension.API) (*Controller, error) {
+	sess := coding.SessionFromContext(ctx)
+	if sess == nil {
+		return nil, errors.New("workflows require an active coding.Session")
+	}
+	return forSession(sess, pi), nil
+}

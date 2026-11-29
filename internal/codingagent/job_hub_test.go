@@ -278,7 +278,13 @@ func TestJobsCommandOpensHubWithoutArguments(t *testing.T) {
 func TestJobHubKeybindingDefaults(t *testing.T) {
 	restoreTUIKeybindings(t)
 	km := NewKeybindingsManagerFromBindings(nil, "")
-	for action, want := range map[AppKeybinding]string{AppJobsHub: "alt+j", AppJobsUp: "k", AppJobsDown: "j", AppJobsStop: "x"} {
+	for action, want := range map[AppKeybinding]string{
+		AppJobsHub:     "alt+j",
+		AppJobsUp:      "k",
+		AppJobsDown:    "j",
+		AppJobsStop:    "x",
+		AppJobsMessage: "m",
+	} {
 		if got := km.GetKeys(string(action)); len(got) != 1 || got[0] != want {
 			t.Errorf("%s keys = %v, want [%s]", action, got, want)
 		}
@@ -290,7 +296,7 @@ func TestJobHubKeybindingDefaults(t *testing.T) {
 		t.Errorf("job hub outcome while working = %v", got)
 	}
 	// The hub's own keys stay text in the editor.
-	for _, key := range []string{"j", "k", "x"} {
+	for _, key := range []string{"j", "k", "x", "m"} {
 		if got := classifyKeyWithBindings(key, km); got != actionInsert {
 			t.Errorf("%q classified as %v, want insert", key, got)
 		}
@@ -317,5 +323,86 @@ func TestJobHubSelectionFollowsTheJobWhenANewJobStarts(t *testing.T) {
 	f.hub.HandleInput("x")
 	if f.killed.Load() != 1 || newerKilled.Load() != 0 {
 		t.Fatalf("stop killed the selected job %d times and the newer one %d times, want 1 and 0", f.killed.Load(), newerKilled.Load())
+	}
+}
+
+// µPi: Hub renders hierarchical subagent trees (parent -> child), allows messaging idle/running subagents via m, and stops idle subagents via x.
+func TestJobHubSubagentTreeAndMessage(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+	_ = DefaultKeybindingsManager()
+
+	mgr := jobs.NewManager()
+	var delivered []string
+	var killed atomic.Int32
+	parent := mgr.Add(jobs.JobSpec{
+		IDPrefix:       "sa",
+		Kind:           jobs.KindSubagent,
+		Role:           "orchestrator",
+		AgentType:      "orchestrator",
+		Model:          "anthropic/claude-sonnet-4-6",
+		ThinkingLevel:  "high",
+		WorktreeBranch: "upi/subagent/sa1",
+		Command:        "Coordinate implementation",
+		CWD:            "/work",
+		Output:         func() string { return "Orchestrator started\n" },
+		Deliver: func(msg jobs.HubMessage) error {
+			delivered = append(delivered, msg.From+":"+msg.Body)
+			return nil
+		},
+		Kill: func() { killed.Add(1) },
+	}, time.Now())
+	parent.Update(func(j *jobs.Job) {
+		j.Status = jobs.StatusIdle
+		j.StateDetail = "idle"
+	})
+	_ = mgr.Add(jobs.JobSpec{
+		IDPrefix:  "sa",
+		Kind:      jobs.KindSubagent,
+		ParentID:  parent.Job.ID,
+		Role:      "research",
+		AgentType: "research",
+		Command:   "Inspect router",
+		CWD:       "/work",
+		Output:    func() string { return "Found routes\n" },
+	}, time.Now())
+
+	hub := NewJobHubComponent(mgr, JobHubOptions{Rows: func() int { return 24 }})
+	defer hub.Dispose()
+
+	lines := hub.Render(100)
+	plain := make([]string, len(lines))
+	for i, l := range lines {
+		plain[i] = widthx.StripAnsi(l)
+	}
+	if !strings.Contains(plain[1], "Hub  1 running · 1 idle · 0 ended") {
+		t.Fatalf("header = %q, want Hub counts", plain[1])
+	}
+	if !strings.Contains(plain[3], "sa1") || !strings.Contains(plain[3], "[orchestrator]") {
+		t.Fatalf("parent row = %q", plain[3])
+	}
+	if !strings.Contains(plain[4], "└") || !strings.Contains(plain[4], "sa2") || !strings.Contains(plain[4], "[research]") {
+		t.Fatalf("child row = %q, want nested tree indent", plain[4])
+	}
+	if !jobHubHasLine(plain, "worktree upi/subagent/sa1") {
+		t.Fatalf("missing worktree metadata:\n%s", strings.Join(plain, "\n"))
+	}
+	if !jobHubHasLine(plain, "m message") {
+		t.Fatalf("missing message hint:\n%s", strings.Join(plain, "\n"))
+	}
+
+	// Send a message to selected idle subagent sa1 via m + text + Enter.
+	hub.HandleInput("m")
+	hub.HandleInput("focus on tests")
+	hub.HandleInput("\r")
+	if len(delivered) != 1 || delivered[0] != "root:focus on tests" {
+		t.Fatalf("delivered = %v, want [root:focus on tests]", delivered)
+	}
+
+	// Stopping an idle subagent via x invokes Kill.
+	hub.HandleInput("x")
+	if killed.Load() != 1 {
+		t.Fatalf("kill count = %d, want 1", killed.Load())
 	}
 }

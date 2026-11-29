@@ -11,6 +11,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	icodingagent "github.com/MichaelKinsy/PiG/internal/codingagent"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
 )
 
 // CreateAgentSessionFromServicesOptions mirrors agent-session-services.ts CreateAgentSessionFromServicesOptions: the services plus the session inputs
@@ -35,6 +36,9 @@ type CreateAgentSessionFromServicesOptions struct {
 	CustomTools []extension.ToolDefinition
 	// SessionStartEvent is the session_start metadata the extension runtime starts with.
 	SessionStartEvent *extension.SessionStartEvent
+	// µPi: BackgroundJobs and SharedBackgroundJobs allow child subagent sessions to share the root session's hub.
+	BackgroundJobs       *jobs.Manager
+	SharedBackgroundJobs bool
 }
 
 // CreateAgentSessionResult mirrors sdk.ts CreateAgentSessionResult.
@@ -134,6 +138,8 @@ func createAgentSessionOver(options CreateAgentSessionFromServicesOptions, resou
 		DefaultToolModifiers:   selection.modifiers,
 		ExcludedTools:          selection.excluded,
 		ResourceLoader:         resourceLoader,
+		BackgroundJobs:         options.BackgroundJobs,
+		SharedBackgroundJobs:   options.SharedBackgroundJobs,
 	})
 	if err != nil {
 		return CreateAgentSessionResult{}, err

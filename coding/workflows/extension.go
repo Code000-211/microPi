@@ -1,0 +1,166 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+)
+
+// ExtensionName is the built-in extension identifier (`builtin:workflows`).
+const ExtensionName = "workflows"
+
+// Factory returns the in-process ExtensionFactory for `builtin:workflows`.
+func Factory() extension.ExtensionFactory {
+	return func(pi extension.API) error {
+		pi.OnSessionStart(func(ctx context.Context, _ extension.SessionStartEvent) error {
+			sess := coding.SessionFromContext(ctx)
+			if sess == nil {
+				return nil
+			}
+			ctrl := forSession(sess, pi)
+			ctrl.uiContext(ctx)
+			ctrl.ensureTeamworkChildToolsRegistered()
+			ctrl.notify()
+			return nil
+		})
+
+		pi.OnSessionShutdown(func(ctx context.Context, _ extension.SessionShutdownEvent) error {
+			if sess := coding.SessionFromContext(ctx); sess != nil {
+				releaseSession(sess)
+			}
+			return nil
+		})
+
+		pi.OnBeforeAgentStart(func(ctx context.Context, _ extension.BeforeAgentStartEvent) (extension.BeforeAgentStartEventResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.BeforeAgentStartEventResult{}, nil
+			}
+			ctrl.uiContext(ctx)
+			var parts []string
+			ctrl.mu.Lock()
+			mode := ctrl.activeMode
+			topic := ctrl.grillTopic
+			ctrl.mu.Unlock()
+
+			switch mode {
+			case "grill":
+				msg := grillMePromptInstructions
+				if topic != "" {
+					msg += "\nInterview topic: " + topic
+				}
+				parts = append(parts, msg)
+			case "plan":
+				if pm := ctrl.planContextMessage(); pm != "" {
+					parts = append(parts, pm)
+				}
+			case "goal":
+				if gm := ctrl.goalPinnedPrompt(); gm != "" {
+					parts = append(parts, gm)
+				}
+			case "teamwork":
+				if tm := ctrl.teamworkContextMessage(); tm != "" {
+					parts = append(parts, tm)
+				}
+			}
+			if dm := ctrl.deepContextMessage(); dm != "" {
+				parts = append(parts, dm)
+			}
+			if len(parts) == 0 {
+				return extension.BeforeAgentStartEventResult{}, nil
+			}
+			return extension.BeforeAgentStartEventResult{
+				Message: &extension.CustomMessageRef{
+					CustomType: "micropi-workflow-context",
+					Content:    strings.Join(parts, "\n\n"),
+					Display:    false,
+				},
+			}, nil
+		})
+
+		pi.OnToolCall(func(ctx context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.ToolCallEventResult{}, nil
+			}
+			evt, ok := rawEvt.(extension.CustomToolCallEvent)
+			if !ok {
+				return extension.ToolCallEventResult{}, nil
+			}
+			if block, reason := ctrl.checkPlanToolCall(evt.ToolName, evt.Input); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
+			if block, reason := ctrl.checkTeamworkSentinelToolCall(evt.ToolName, evt.Input); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
+			return extension.ToolCallEventResult{}, nil
+		})
+
+		pi.OnAgentBeforeSettle(func(ctx context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentBeforeSettleEventResult{}, nil
+			}
+			// Deep critic runs before goal continuation so a deep reasoning answer is critiqued first.
+			if res, handled := ctrl.onDeepBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
+			if res, handled := ctrl.onGoalBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
+			return extension.AgentBeforeSettleEventResult{}, nil
+		})
+
+		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return nil
+			}
+			ctrl.onPlanAgentEnd(ctx)
+			return nil
+		})
+
+		// Register workflow tools.
+		pi.RegisterTool(askQuestionTool(pi))
+		pi.RegisterTool(planUpdateTool(pi))
+		pi.RegisterTool(goalUpdateTool(pi))
+		pi.RegisterTool(goalCompleteTool(pi))
+		// Also register team board tools on root so the Sentinel can inspect the board directly.
+		pi.RegisterTool(extension.ToolDefinition{
+			Name:          "team_task_list",
+			Label:         "team_task_list",
+			Description:   "List tasks on the active /teamwork task board.",
+			PromptSnippet: "Inspect tasks on the shared /teamwork task board.",
+			Parameters:    json.RawMessage(`{"type":"object","properties":{}}`),
+			ExecutionMode: "parallel",
+			Execute: func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+				ctrl, err := controllerFromCtx(ctx, pi)
+				if err != nil {
+					return extension.AgentToolResult{}, err
+				}
+				return ctrl.makeTeamTaskListTool().Execute(ctx, id, args, upd)
+			},
+		})
+
+		// Register workflow slash commands.
+		registerGrillCommand(pi)
+		registerPlanCommand(pi)
+		registerGoalCommand(pi)
+		registerDeepCommand(pi)
+		registerTeamworkCommand(pi)
+		return nil
+	}
+}
+
+// InlineExtension returns the NamedInlineExtension descriptor for `builtin:workflows`.
+func InlineExtension() extension.NamedInlineExtension {
+	return extension.NamedInlineExtension{
+		Name:        ExtensionName,
+		Factory:     Factory(),
+		Replaceable: true,
+		Builtin:     true,
+	}
+}

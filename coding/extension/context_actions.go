@@ -170,6 +170,11 @@ type ContextActions struct {
 	// GetFlagValue returns the value of an extension-registered flag.
 	GetFlagValue func(name string) any
 
+	// µPi: HostSession returns the live in-process host session (*coding.Session) when bound,
+	// allowing native built-in Go extensions to access the session's unified hub and services
+	// without creating a circular package dependency.
+	HostSession func() any
+
 	// ToolActions back the [ToolContext] of a tool call: executeTool and
 	// getCallableTools of upstream's ExtensionContextActions.
 	// upstream: types.ts:2161-2169

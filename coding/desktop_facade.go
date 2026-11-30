@@ -11,7 +11,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/MichaelKinsy/PiG/agent"
+	"github.com/MichaelKinsy/PiG/ai"
 	icodingagent "github.com/MichaelKinsy/PiG/internal/codingagent"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/checks"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
 	"github.com/MichaelKinsy/PiG/internal/docsearch"
 )
@@ -309,6 +312,153 @@ func (s *Session) ChecksEnabled() bool {
 // ChecksBusy reports whether any post-edit background check is currently running or pending.
 func (s *Session) ChecksBusy() bool {
 	return s != nil && s.backgroundChecks != nil && s.backgroundChecks.Busy()
+}
+
+// CheckDiagnostic is one compiler or linter diagnostic from a Session's background checks.
+type CheckDiagnostic struct {
+	Checker  string `json:"checker"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Severity string `json:"severity"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message"`
+}
+
+// ChecksSnapshot is a serializable point-in-time snapshot of a Session's background checks.
+type ChecksSnapshot struct {
+	Enabled     bool              `json:"enabled"`
+	Busy        bool              `json:"busy"`
+	UpdatedAt   string            `json:"updatedAt,omitempty"`
+	Diagnostics []CheckDiagnostic `json:"diagnostics"`
+}
+
+func checksSnapshotFrom(snap checks.CheckSnapshot) ChecksSnapshot {
+	out := ChecksSnapshot{
+		Enabled:     snap.Enabled,
+		Busy:        snap.Busy,
+		Diagnostics: make([]CheckDiagnostic, len(snap.Diagnostics)),
+	}
+	if !snap.UpdatedAt.IsZero() {
+		out.UpdatedAt = snap.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	for i, d := range snap.Diagnostics {
+		out.Diagnostics[i] = CheckDiagnostic{
+			Checker:  d.Checker,
+			File:     d.File,
+			Line:     d.Line,
+			Column:   d.Column,
+			Severity: string(d.Severity),
+			Code:     d.Code,
+			Message:  d.Message,
+		}
+	}
+	return out
+}
+
+// ChecksSnapshot returns the latest background checks state and diagnostics for this session.
+func (s *Session) ChecksSnapshot() ChecksSnapshot {
+	if s == nil || s.backgroundChecks == nil {
+		return ChecksSnapshot{Diagnostics: []CheckDiagnostic{}}
+	}
+	return checksSnapshotFrom(s.backgroundChecks.Snapshot())
+}
+
+// SubscribeChecks registers a listener for background checks state and diagnostic updates.
+func (s *Session) SubscribeChecks(fn func(ChecksSnapshot)) func() {
+	if s == nil || s.backgroundChecks == nil || fn == nil {
+		return func() {}
+	}
+	bc := s.backgroundChecks
+	return bc.Subscribe(func() {
+		fn(checksSnapshotFrom(bc.Snapshot()))
+	})
+}
+
+func findRetryableFailedAssistant(messages []agent.AgentMessage) (*agent.AssistantMessage, error) {
+	if len(messages) == 0 {
+		return nil, errors.New("no messages to retry")
+	}
+	idx := len(messages) - 1
+	for idx >= 0 && messages[idx].ToolResult != nil {
+		idx--
+	}
+	if idx < 0 || messages[idx].Assistant == nil {
+		return nil, errors.New("no failed assistant response to retry")
+	}
+	last := messages[idx].Assistant
+	if last.StopReason != ai.StopReasonError && last.StopReason != ai.StopReasonAborted {
+		return nil, errors.New("last assistant response did not fail")
+	}
+	hasContinuable := false
+	for _, m := range messages[:idx] {
+		if m.System == nil {
+			hasContinuable = true
+			break
+		}
+	}
+	if !hasContinuable {
+		return nil, agent.ErrNoMessagesToContinue
+	}
+	return last, nil
+}
+
+// RetryLast omits a failed or aborted final assistant turn from model context and replays it.
+func (s *Session) RetryLast(ctx context.Context) error {
+	if s == nil || s.agent == nil {
+		return errors.New("session is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.closeDone != nil {
+		select {
+		case <-s.closeDone:
+			return errors.New("coding: session is closed")
+		default:
+		}
+	}
+	if s.backgroundJobs != nil {
+		s.backgroundJobs.Wake()
+	}
+	if s.isManualCompacting() {
+		return errPromptDuringCompaction
+	}
+	if s.IsStreaming() {
+		return errAgentAlreadyProcessing
+	}
+	if err := s.ValidatePromptModelAuth(ctx); err != nil {
+		return err
+	}
+	start, err := s.BeginRunStart()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.isManualCompacting() {
+		s.mu.Unlock()
+		start.Abandon()
+		return errPromptDuringCompaction
+	}
+	failed, err := findRetryableFailedAssistant(s.agent.Messages())
+	if err != nil {
+		s.mu.Unlock()
+		start.Abandon()
+		return err
+	}
+	if err := s.omitRecoveryAttempt(failed); err != nil {
+		s.mu.Unlock()
+		start.Abandon()
+		return err
+	}
+	s.mu.Unlock()
+
+	_, runErr := s.RunAgentPrompt(ctx, func(ctx context.Context) ([]agent.AgentMessage, error) {
+		return s.agent.ContinueMessages(ctx)
+	})
+	s.emitAgentSettled()
+	s.runDeferredSettledActions()
+	return runErr
 }
 
 // ProjectSearchHit is one ranked code or documentation hit returned by SearchProject.

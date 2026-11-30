@@ -54,7 +54,9 @@ type unitState struct {
 	runningForEdits bool
 	timer           *time.Timer
 	// runDone is closed when the running check ends; nil while none runs.
-	runDone chan struct{}
+	runDone     chan struct{}
+	lastDiags   []Diagnostic
+	lastUpdated time.Time
 }
 
 // BackgroundChecksOptions configures BackgroundChecks.
@@ -62,6 +64,26 @@ type BackgroundChecksOptions struct {
 	CWD      string
 	Report   func(text string)
 	Checkers []Checker
+}
+
+// SnapshotDiagnostic is one diagnostic captured in a CheckSnapshot, tagged with its checker name
+// and with File formatted relative to BackgroundChecks.cwd via ShownPath.
+type SnapshotDiagnostic struct {
+	Checker  string
+	File     string
+	Line     int
+	Column   int
+	Severity DiagnosticSeverity
+	Code     string
+	Message  string
+}
+
+// CheckSnapshot is a point-in-time summary of BackgroundChecks state and latest diagnostics.
+type CheckSnapshot struct {
+	Enabled     bool
+	Busy        bool
+	UpdatedAt   time.Time
+	Diagnostics []SnapshotDiagnostic
 }
 
 // BackgroundChecks runs language checkers after file reads and edits, so that no tool call waits for them, and reports what is new against
@@ -83,6 +105,8 @@ type BackgroundChecks struct {
 	// their findings in that order.
 	order       []*unitState
 	idleWaiters []chan struct{}
+	nextSubID   uint64
+	subscribers map[uint64]func()
 	disposed    bool
 }
 
@@ -94,12 +118,13 @@ func NewBackgroundChecks(opts BackgroundChecksOptions) *BackgroundChecks {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &BackgroundChecks{
-		cwd:      opts.CWD,
-		report:   opts.Report,
-		checkers: checkers,
-		ctx:      ctx,
-		cancel:   cancel,
-		units:    make(map[string]*unitState),
+		cwd:         opts.CWD,
+		report:      opts.Report,
+		checkers:    checkers,
+		ctx:         ctx,
+		cancel:      cancel,
+		units:       make(map[string]*unitState),
+		subscribers: make(map[uint64]func()),
 	}
 }
 
@@ -258,16 +283,23 @@ func (b *BackgroundChecks) AwaitBaseline(ctx context.Context, path string) {
 // OnEdited marks path as edited and schedules a debounced check after SettleDelay (150ms).
 func (b *BackgroundChecks) OnEdited(path string) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.disposed {
+		b.mu.Unlock()
 		return
 	}
-	for _, state := range b.unitsForLocked(path) {
+	states := b.unitsForLocked(path)
+	for _, state := range states {
 		state.edited[path] = struct{}{}
 		state.editedEver[path] = struct{}{}
 		state.dirty = true
 		b.scheduleLocked(state, SettleDelay)
 	}
+	var subs []func()
+	if len(states) > 0 && !b.disposed {
+		subs = b.snapshotSubscribersLocked()
+	}
+	b.mu.Unlock()
+	notifySubscribers(subs)
 }
 
 func (b *BackgroundChecks) scheduleLocked(state *unitState, delay time.Duration) {
@@ -320,6 +352,8 @@ func (b *BackgroundChecks) runUnit(state *unitState, edited map[string]struct{})
 		for f := range edited {
 			delete(state.edited, f)
 		}
+		state.lastDiags = append([]Diagnostic(nil), diags...)
+		state.lastUpdated = time.Now()
 		var errs, lints []Diagnostic
 		for _, d := range diags {
 			if d.Severity == SeverityError {
@@ -365,7 +399,12 @@ func (b *BackgroundChecks) runUnit(state *unitState, edited map[string]struct{})
 	} else {
 		b.notifyIfIdleLocked()
 	}
+	var subs []func()
+	if !b.disposed {
+		subs = b.snapshotSubscribersLocked()
+	}
 	b.mu.Unlock()
+	notifySubscribers(subs)
 }
 
 func (b *BackgroundChecks) format(title string, diags []Diagnostic) string {
@@ -490,11 +529,91 @@ func (b *BackgroundChecks) Settle(ctx context.Context, hasQueued func() bool) st
 	return b.TakeLintReport()
 }
 
+// Snapshot returns a point-in-time summary of BackgroundChecks state and latest diagnostics.
+func (b *BackgroundChecks) Snapshot() CheckSnapshot {
+	if b == nil {
+		return CheckSnapshot{Diagnostics: []SnapshotDiagnostic{}}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	snap := CheckSnapshot{
+		Enabled:     len(b.checkers) > 0,
+		Busy:        b.busyLocked(),
+		Diagnostics: make([]SnapshotDiagnostic, 0),
+	}
+	for _, state := range b.order {
+		if state.lastUpdated.After(snap.UpdatedAt) {
+			snap.UpdatedAt = state.lastUpdated
+		}
+		checkerName := ""
+		if state.unit != nil && state.unit.Checker != nil {
+			checkerName = state.unit.Checker.Name()
+		}
+		for _, d := range state.lastDiags {
+			snap.Diagnostics = append(snap.Diagnostics, SnapshotDiagnostic{
+				Checker:  checkerName,
+				File:     ShownPath(d.File, b.cwd),
+				Line:     d.Line,
+				Column:   d.Column,
+				Severity: d.Severity,
+				Code:     d.Code,
+				Message:  d.Message,
+			})
+		}
+	}
+	return snap
+}
+
+// Subscribe registers a listener called whenever check busy state or diagnostics update.
+// Callbacks are invoked outside b.mu so they may safely call Snapshot().
+func (b *BackgroundChecks) Subscribe(fn func()) func() {
+	if b == nil || fn == nil {
+		return func() {}
+	}
+	b.mu.Lock()
+	if b.disposed {
+		b.mu.Unlock()
+		return func() {}
+	}
+	b.nextSubID++
+	id := b.nextSubID
+	if b.subscribers == nil {
+		b.subscribers = make(map[uint64]func())
+	}
+	b.subscribers[id] = fn
+	b.mu.Unlock()
+
+	return func() {
+		b.mu.Lock()
+		delete(b.subscribers, id)
+		b.mu.Unlock()
+	}
+}
+
+func (b *BackgroundChecks) snapshotSubscribersLocked() []func() {
+	if len(b.subscribers) == 0 {
+		return nil
+	}
+	subs := make([]func(), 0, len(b.subscribers))
+	for _, fn := range b.subscribers {
+		subs = append(subs, fn)
+	}
+	return subs
+}
+
+func notifySubscribers(subs []func()) {
+	for _, fn := range subs {
+		fn()
+	}
+}
+
 // Dispose cancels all running/pending checks and wakes any WaitForIdle callers.
 func (b *BackgroundChecks) Dispose() {
 	b.cancel()
 	b.mu.Lock()
 	b.disposed = true
+	b.subscribers = nil
 	for _, state := range b.units {
 		if state.timer != nil {
 			state.timer.Stop()

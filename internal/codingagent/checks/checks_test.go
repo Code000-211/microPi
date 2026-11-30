@@ -546,3 +546,106 @@ func TestSessionCheckersRegisterCppLast(t *testing.T) {
 		t.Fatalf("PI_CHECKS=cpp gives %d checkers", len(only))
 	}
 }
+
+// TestBackgroundChecksSnapshotAndSubscribe guards BackgroundChecks.Snapshot and Subscribe:
+// deadlock-free notification outside b.mu, relative ShownPath formatting, clearing fixed errors,
+// preserving lastDiags on checker error, and unsubscribe behavior.
+func TestBackgroundChecksSnapshotAndSubscribe(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "a.go")
+
+	var phase atomic.Int32
+	checker := &stubChecker{
+		name:    "stub",
+		matches: func(p string) bool { return strings.HasSuffix(p, ".go") },
+		runFn: func(_ context.Context, _ *CheckUnit) ([]Diagnostic, error) {
+			switch phase.Load() {
+			case 0:
+				return []Diagnostic{
+					{File: fileA, Line: 10, Column: 2, Severity: SeverityError, Code: "E100", Message: "undefined foo"},
+					{File: fileA, Line: 3, Column: 1, Severity: SeverityWarning, Code: "W100", Message: "unused bar"},
+				}, nil
+			case 1:
+				return nil, fmt.Errorf("checker crashed")
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	bc := NewBackgroundChecks(BackgroundChecksOptions{
+		CWD:      dir,
+		Checkers: []Checker{checker},
+	})
+	defer bc.Dispose()
+
+	// 1. Initial state before any run.
+	initSnap := bc.Snapshot()
+	if !initSnap.Enabled || initSnap.Busy || !initSnap.UpdatedAt.IsZero() || initSnap.Diagnostics == nil || len(initSnap.Diagnostics) != 0 {
+		t.Fatalf("unexpected initial snapshot: %+v", initSnap)
+	}
+
+	// 2. Subscribe and call Snapshot() inside callback to verify deadlock-freedom.
+	snapCh := make(chan CheckSnapshot, 16)
+	unsub := bc.Subscribe(func() {
+		snapCh <- bc.Snapshot()
+	})
+
+	waitSnap := func(pred func(CheckSnapshot) bool) CheckSnapshot {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case s := <-snapCh:
+				if pred(s) {
+					return s
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for expected CheckSnapshot; current=%+v", bc.Snapshot())
+			}
+		}
+	}
+
+	// 3. Baseline run via OnRead populates diagnostics and UpdatedAt.
+	bc.OnRead(fileA)
+	s1 := waitSnap(func(s CheckSnapshot) bool {
+		return !s.Busy && !s.UpdatedAt.IsZero() && len(s.Diagnostics) == 2
+	})
+	if s1.Diagnostics[0].Checker != "stub" || s1.Diagnostics[0].File != "a.go" || s1.Diagnostics[0].Line != 10 || s1.Diagnostics[0].Column != 2 || s1.Diagnostics[0].Severity != SeverityError || s1.Diagnostics[0].Code != "E100" || s1.Diagnostics[0].Message != "undefined foo" {
+		t.Fatalf("unexpected diag[0]: %+v", s1.Diagnostics[0])
+	}
+	if s1.Diagnostics[1].Severity != SeverityWarning || s1.Diagnostics[1].Code != "W100" {
+		t.Fatalf("unexpected diag[1]: %+v", s1.Diagnostics[1])
+	}
+
+	// 4. Checker returning an error preserves previous lastDiags and transitions Busy back to false.
+	phase.Store(1)
+	bc.OnEdited(fileA)
+	_ = waitSnap(func(s CheckSnapshot) bool { return s.Busy })
+	sErr := waitSnap(func(s CheckSnapshot) bool { return !s.Busy })
+	if len(sErr.Diagnostics) != 2 {
+		t.Fatalf("checker error should preserve previous diagnostics, got %+v", sErr.Diagnostics)
+	}
+
+	// 5. Clean edit clears diagnostics and advances UpdatedAt.
+	phase.Store(2)
+	bc.OnEdited(fileA)
+	_ = waitSnap(func(s CheckSnapshot) bool { return s.Busy })
+	sClean := waitSnap(func(s CheckSnapshot) bool { return !s.Busy && len(s.Diagnostics) == 0 })
+	if sClean.UpdatedAt.Before(s1.UpdatedAt) {
+		t.Fatalf("expected UpdatedAt to advance: before=%v after=%v", s1.UpdatedAt, sClean.UpdatedAt)
+	}
+
+	// 6. Unsubscribe stops further notifications.
+	unsub()
+	for len(snapCh) > 0 {
+		<-snapCh
+	}
+	bc.OnEdited(fileA)
+	bc.WaitForIdle(context.Background(), 2*time.Second)
+	select {
+	case unexpected := <-snapCh:
+		t.Fatalf("received notification after unsub: %+v", unexpected)
+	default:
+	}
+}

@@ -256,6 +256,34 @@ func TestChecksSnapshot(t *testing.T) {
 		default:
 		}
 	})
+
+	t.Run("SetChecksEnabled toggles runtime state", func(t *testing.T) {
+		var nilSess *Session
+		if snap := nilSess.SetChecksEnabled(true); snap.Enabled || len(snap.Diagnostics) != 0 {
+			t.Fatalf("nil session SetChecksEnabled = %+v, want disabled empty", snap)
+		}
+
+		dir := t.TempDir()
+		checker := &facadeStubChecker{name: "go"}
+		bc := checks.NewBackgroundChecks(checks.BackgroundChecksOptions{
+			CWD:      dir,
+			Checkers: []checks.Checker{checker},
+		})
+		defer bc.Dispose()
+
+		sess := &Session{backgroundChecks: bc}
+		if !sess.ChecksEnabled() {
+			t.Fatal("expected checks initially enabled")
+		}
+		off := sess.SetChecksEnabled(false)
+		if off.Enabled || sess.ChecksEnabled() {
+			t.Fatalf("expected checks disabled after SetChecksEnabled(false), snap=%+v enabled=%v", off, sess.ChecksEnabled())
+		}
+		on := sess.SetChecksEnabled(true)
+		if !on.Enabled || !sess.ChecksEnabled() {
+			t.Fatalf("expected checks enabled after SetChecksEnabled(true), snap=%+v enabled=%v", on, sess.ChecksEnabled())
+		}
+	})
 }
 
 // TestRetryLast guards Session.RetryLast across validation, error/aborted replay,

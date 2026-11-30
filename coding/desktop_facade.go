@@ -309,6 +309,16 @@ func (s *Session) ChecksEnabled() bool {
 	return s != nil && s.backgroundChecks != nil && s.backgroundChecks.Enabled()
 }
 
+// SetChecksEnabled toggles background compiler and linter checks on or off for this session
+// and returns the updated ChecksSnapshot.
+func (s *Session) SetChecksEnabled(enabled bool) ChecksSnapshot {
+	if s == nil || s.backgroundChecks == nil {
+		return ChecksSnapshot{Diagnostics: []CheckDiagnostic{}}
+	}
+	s.backgroundChecks.SetEnabled(enabled)
+	return checksSnapshotFrom(s.backgroundChecks.Snapshot())
+}
+
 // ChecksBusy reports whether any post-edit background check is currently running or pending.
 func (s *Session) ChecksBusy() bool {
 	return s != nil && s.backgroundChecks != nil && s.backgroundChecks.Busy()

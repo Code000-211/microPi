@@ -649,3 +649,115 @@ func TestBackgroundChecksSnapshotAndSubscribe(t *testing.T) {
 	default:
 	}
 }
+
+// TestBackgroundChecksSetEnabledToggle guards runtime toggling of BackgroundChecks:
+// disabling cancels pending/in-flight checks, clears diagnostics, suppresses OnRead/OnEdited/Settle,
+// and re-enabling resumes checking on subsequent edits while notifying subscribers on every transition.
+func TestBackgroundChecksSetEnabledToggle(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "main.go")
+
+	var runs atomic.Int32
+	started := make(chan struct{}, 4)
+	canceled := make(chan struct{}, 4)
+	var blockRun atomic.Bool
+
+	checker := &stubChecker{
+		name:    "go",
+		matches: func(p string) bool { return strings.HasSuffix(p, ".go") },
+		runFn: func(ctx context.Context, _ *CheckUnit) ([]Diagnostic, error) {
+			runs.Add(1)
+			if blockRun.Load() {
+				started <- struct{}{}
+				<-ctx.Done()
+				canceled <- struct{}{}
+				return nil, ctx.Err()
+			}
+			return []Diagnostic{
+				{File: fileA, Line: 4, Column: 1, Severity: SeverityWarning, Code: "W01", Message: "unused value"},
+			}, nil
+		},
+	}
+
+	bc := NewBackgroundChecks(BackgroundChecksOptions{
+		CWD:      dir,
+		Checkers: []Checker{checker},
+	})
+	defer bc.Dispose()
+
+	snapCh := make(chan CheckSnapshot, 16)
+	unsub := bc.Subscribe(func() {
+		snapCh <- bc.Snapshot()
+	})
+	defer unsub()
+
+	waitSnap := func(pred func(CheckSnapshot) bool) CheckSnapshot {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case s := <-snapCh:
+				if pred(s) {
+					return s
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for expected snapshot; current=%+v", bc.Snapshot())
+			}
+		}
+	}
+
+	// 1. Initial check populates diagnostics.
+	bc.OnRead(fileA)
+	s1 := waitSnap(func(s CheckSnapshot) bool { return s.Enabled && !s.Busy && len(s.Diagnostics) == 1 })
+	if s1.Diagnostics[0].Code != "W01" {
+		t.Fatalf("unexpected initial diagnostic: %+v", s1.Diagnostics)
+	}
+
+	// 2. Disabling while a check is in flight cancels it, clears diagnostics, and marks Enabled=false.
+	blockRun.Store(true)
+	bc.OnEdited(fileA)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for in-flight checker to start")
+	}
+
+	if got := bc.SetEnabled(false); got {
+		t.Fatalf("SetEnabled(false) = true, want false")
+	}
+	if bc.Enabled() || bc.Runs("go") || bc.Busy() {
+		t.Fatalf("expected disabled idle state, got Enabled=%v Runs=%v Busy=%v", bc.Enabled(), bc.Runs("go"), bc.Busy())
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected in-flight checker context to be canceled on SetEnabled(false)")
+	}
+	sOff := waitSnap(func(s CheckSnapshot) bool { return !s.Enabled && !s.Busy && len(s.Diagnostics) == 0 })
+	if len(sOff.Diagnostics) != 0 {
+		t.Fatalf("expected diagnostics cleared while disabled, got %+v", sOff.Diagnostics)
+	}
+
+	// 3. While disabled, edits do not trigger checks and Settle returns empty.
+	beforeCount := runs.Load()
+	blockRun.Store(false)
+	bc.OnEdited(fileA)
+	time.Sleep(SettleDelay + 80*time.Millisecond)
+	if runs.Load() != beforeCount {
+		t.Fatalf("checker ran while disabled: before=%d after=%d", beforeCount, runs.Load())
+	}
+	if lint := bc.Settle(context.Background(), nil); lint != "" {
+		t.Fatalf("Settle while disabled = %q, want empty", lint)
+	}
+
+	// 4. Re-enabling notifies subscribers and resumes checks on subsequent edits.
+	if got := bc.SetEnabled(true); !got {
+		t.Fatalf("SetEnabled(true) = false, want true")
+	}
+	_ = waitSnap(func(s CheckSnapshot) bool { return s.Enabled && !s.Busy })
+	bc.OnEdited(fileA)
+	sBack := waitSnap(func(s CheckSnapshot) bool { return s.Enabled && !s.Busy && len(s.Diagnostics) == 1 })
+	if sBack.Diagnostics[0].Code != "W01" {
+		t.Fatalf("unexpected diagnostic after re-enable: %+v", sBack.Diagnostics)
+	}
+}

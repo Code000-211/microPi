@@ -98,9 +98,12 @@ type BackgroundChecks struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.Mutex
-	report func(text string)
-	units  map[string]*unitState
+	mu        sync.Mutex
+	disabled  bool
+	runCtx    context.Context
+	runCancel context.CancelFunc
+	report    func(text string)
+	units     map[string]*unitState
 	// order holds the units in the order they were first seen, as the Map of background-checks.ts iterates them: lint reports list
 	// their findings in that order.
 	order       []*unitState
@@ -117,12 +120,15 @@ func NewBackgroundChecks(opts BackgroundChecksOptions) *BackgroundChecks {
 		checkers = EnabledCheckersFromEnv()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	runCtx, runCancel := context.WithCancel(ctx)
 	return &BackgroundChecks{
 		cwd:         opts.CWD,
 		report:      opts.Report,
 		checkers:    checkers,
 		ctx:         ctx,
 		cancel:      cancel,
+		runCtx:      runCtx,
+		runCancel:   runCancel,
 		units:       make(map[string]*unitState),
 		subscribers: make(map[uint64]func()),
 	}
@@ -136,13 +142,82 @@ func (b *BackgroundChecks) SetReport(report func(text string)) {
 	b.mu.Unlock()
 }
 
-// Enabled reports whether any checker is enabled.
+// Enabled reports whether any checker is configured and background checks are currently enabled.
 func (b *BackgroundChecks) Enabled() bool {
-	return len(b.checkers) > 0
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.checkers) > 0 && !b.disabled
+}
+
+// SetEnabled enables or disables background checks at runtime and returns the resulting Enabled state.
+// Disabling cancels pending timers and in-flight checks, clears current diagnostics, and notifies subscribers.
+func (b *BackgroundChecks) SetEnabled(enabled bool) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	if b.disposed {
+		b.mu.Unlock()
+		return false
+	}
+	prev := len(b.checkers) > 0 && !b.disabled
+	changed := false
+	if !enabled {
+		if !b.disabled {
+			changed = true
+		}
+		b.disabled = true
+		if b.runCancel != nil {
+			b.runCancel()
+		}
+		for _, state := range b.units {
+			if state.timer != nil {
+				state.timer.Stop()
+				state.timer = nil
+			}
+			if len(state.edited) > 0 || len(state.lastDiags) > 0 || state.dirty || len(state.lint) > 0 {
+				changed = true
+			}
+			clear(state.edited)
+			state.dirty = false
+			state.lint = nil
+			state.lastDiags = nil
+			state.lastUpdated = time.Time{}
+		}
+		b.notifyIfIdleLocked()
+	} else {
+		if b.disabled {
+			changed = true
+		}
+		b.disabled = false
+		if b.runCtx == nil || b.runCtx.Err() != nil {
+			b.runCtx, b.runCancel = context.WithCancel(b.ctx)
+		}
+	}
+	next := len(b.checkers) > 0 && !b.disabled
+	var subs []func()
+	if (next != prev || changed) && !b.disposed {
+		subs = b.snapshotSubscribersLocked()
+	}
+	b.mu.Unlock()
+	notifySubscribers(subs)
+	return next
 }
 
 // Runs reports whether the named checker is enabled.
 func (b *BackgroundChecks) Runs(name string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	disabled := b.disabled
+	b.mu.Unlock()
+	if disabled {
+		return false
+	}
 	for _, c := range b.checkers {
 		if c.Name() == name {
 			return true
@@ -222,7 +297,7 @@ func (b *BackgroundChecks) unitsForLocked(path string) []*unitState {
 func (b *BackgroundChecks) OnRead(path string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.disposed {
+	if b.disposed || b.disabled {
 		return
 	}
 	for _, state := range b.unitsForLocked(path) {
@@ -245,7 +320,7 @@ func (b *BackgroundChecks) AwaitBaseline(ctx context.Context, path string) {
 		return
 	}
 	b.mu.Lock()
-	if b.disposed || b.ctx.Err() != nil {
+	if b.disposed || b.disabled || b.ctx.Err() != nil {
 		b.mu.Unlock()
 		return
 	}
@@ -283,7 +358,7 @@ func (b *BackgroundChecks) AwaitBaseline(ctx context.Context, path string) {
 // OnEdited marks path as edited and schedules a debounced check after SettleDelay (150ms).
 func (b *BackgroundChecks) OnEdited(path string) {
 	b.mu.Lock()
-	if b.disposed {
+	if b.disposed || b.disabled {
 		b.mu.Unlock()
 		return
 	}
@@ -303,7 +378,7 @@ func (b *BackgroundChecks) OnEdited(path string) {
 }
 
 func (b *BackgroundChecks) scheduleLocked(state *unitState, delay time.Duration) {
-	if b.disposed || b.ctx.Err() != nil {
+	if b.disposed || b.disabled || b.ctx.Err() != nil {
 		return
 	}
 	if state.timer != nil {
@@ -313,7 +388,7 @@ func (b *BackgroundChecks) scheduleLocked(state *unitState, delay time.Duration)
 	state.timer = time.AfterFunc(delay, func() {
 		b.mu.Lock()
 		state.timer = nil
-		if b.disposed || b.ctx.Err() != nil || state.running {
+		if b.disposed || b.disabled || b.ctx.Err() != nil || state.running {
 			b.mu.Unlock()
 			return
 		}
@@ -323,6 +398,10 @@ func (b *BackgroundChecks) scheduleLocked(state *unitState, delay time.Duration)
 }
 
 func (b *BackgroundChecks) startLocked(state *unitState) {
+	if b.runCtx == nil || b.runCtx.Err() != nil {
+		b.runCtx, b.runCancel = context.WithCancel(b.ctx)
+	}
+	runCtx := b.runCtx
 	state.dirty = false
 	edited := make(map[string]struct{}, len(state.edited))
 	for k := range state.edited {
@@ -332,75 +411,78 @@ func (b *BackgroundChecks) startLocked(state *unitState) {
 	state.runningForEdits = len(edited) > 0
 	state.runDone = make(chan struct{})
 
-	go b.runUnit(state, edited)
+	go b.runUnit(state, edited, runCtx)
 }
 
-func (b *BackgroundChecks) runUnit(state *unitState, edited map[string]struct{}) {
-	diags, err := state.unit.Checker.Run(b.ctx, state.unit)
+func (b *BackgroundChecks) runUnit(state *unitState, edited map[string]struct{}, runCtx context.Context) {
+	diags, err := state.unit.Checker.Run(runCtx, state.unit)
 
 	var reportMsg string
 
 	b.mu.Lock()
-	if err != nil {
-		// A file edited again during the run stays edited: the rerun (state.dirty) reports its errors.
-		if !state.dirty {
+	canceled := b.disabled || b.disposed || runCtx.Err() != nil
+	if !canceled {
+		if err != nil {
+			// A file edited again during the run stays edited: the rerun (state.dirty) reports its errors.
+			if !state.dirty {
+				for f := range edited {
+					delete(state.edited, f)
+				}
+			}
+		} else if !state.dirty {
 			for f := range edited {
 				delete(state.edited, f)
 			}
-		}
-	} else if !state.dirty {
-		for f := range edited {
-			delete(state.edited, f)
-		}
-		state.lastDiags = append([]Diagnostic(nil), diags...)
-		state.lastUpdated = time.Now()
-		var errs, lints []Diagnostic
-		for _, d := range diags {
-			if d.Severity == SeverityError {
-				errs = append(errs, d)
-			} else {
-				lints = append(lints, d)
+			state.lastDiags = append([]Diagnostic(nil), diags...)
+			state.lastUpdated = time.Now()
+			var errs, lints []Diagnostic
+			for _, d := range diags {
+				if d.Severity == SeverityError {
+					errs = append(errs, d)
+				} else {
+					lints = append(lints, d)
+				}
 			}
-		}
-		errorsBefore := state.errors
-		hadErrorsBefore := state.hasErrors
-		state.errors = countDiagnostics(errs)
-		state.hasErrors = true
+			errorsBefore := state.errors
+			hadErrorsBefore := state.hasErrors
+			state.errors = countDiagnostics(errs)
+			state.hasErrors = true
 
-		if len(state.editedEver) == 0 {
-			state.lintBaseline = countDiagnostics(lints)
-			state.hasLintBaseline = true
-		} else {
-			state.lint = newAgainst(lints, state.lintBaseline, state.hasLintBaseline, state.editedEver)
-			if len(edited) > 0 {
-				fresh := newAgainst(errs, errorsBefore, hadErrorsBefore, edited)
-				if len(fresh) > 0 {
-					reportMsg = b.format(fmt.Sprintf("New errors after your changes (%s check):", state.unit.Checker.Name()), fresh)
+			if len(state.editedEver) == 0 {
+				state.lintBaseline = countDiagnostics(lints)
+				state.hasLintBaseline = true
+			} else {
+				state.lint = newAgainst(lints, state.lintBaseline, state.hasLintBaseline, state.editedEver)
+				if len(edited) > 0 {
+					fresh := newAgainst(errs, errorsBefore, hadErrorsBefore, edited)
+					if len(fresh) > 0 {
+						reportMsg = b.format(fmt.Sprintf("New errors after your changes (%s check):", state.unit.Checker.Name()), fresh)
+					}
 				}
 			}
 		}
-	}
-	if report := b.report; reportMsg != "" && report != nil && !b.disposed {
-		// The report is sent before the check counts as done, so a run that waits for its checks (Settle) finds it queued, as the
-		// setImmediate in background-checks.ts settle lets it reach the queue first. The unit still counts as running meanwhile, so no
-		// check of it starts.
-		b.mu.Unlock()
-		report(reportMsg)
-		b.mu.Lock()
+		if report := b.report; reportMsg != "" && report != nil && !b.disposed && !b.disabled && runCtx.Err() == nil {
+			// The report is sent before the check counts as done, so a run that waits for its checks (Settle) finds it queued, as the
+			// setImmediate in background-checks.ts settle lets it reach the queue first. The unit still counts as running meanwhile, so no
+			// check of it starts.
+			b.mu.Unlock()
+			report(reportMsg)
+			b.mu.Lock()
+		}
 	}
 
 	state.running = false
 	state.runningForEdits = false
 	close(state.runDone)
 	state.runDone = nil
-	shouldRestart := state.dirty && !b.disposed && b.ctx.Err() == nil
+	shouldRestart := state.dirty && state.timer == nil && !b.disabled && !b.disposed && b.ctx.Err() == nil && b.runCtx != nil && b.runCtx.Err() == nil
 	if shouldRestart {
 		b.startLocked(state)
 	} else {
 		b.notifyIfIdleLocked()
 	}
 	var subs []func()
-	if !b.disposed {
+	if !b.disposed && !canceled {
 		subs = b.snapshotSubscribersLocked()
 	}
 	b.mu.Unlock()
@@ -430,6 +512,9 @@ func (b *BackgroundChecks) format(title string, diags []Diagnostic) string {
 func (b *BackgroundChecks) TakeLintReport() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.disabled {
+		return ""
+	}
 
 	var findings []Diagnostic
 	var linters []string
@@ -470,6 +555,9 @@ func (b *BackgroundChecks) Busy() bool {
 }
 
 func (b *BackgroundChecks) busyLocked() bool {
+	if b.disabled {
+		return false
+	}
 	for _, state := range b.units {
 		if state.runningForEdits || len(state.edited) > 0 {
 			return true
@@ -520,6 +608,9 @@ func (b *BackgroundChecks) WaitForIdle(ctx context.Context, timeout time.Duratio
 // Report) still reach it. Then, when hasQueued says nothing is waiting for the agent, it returns the lint findings the agent's changes
 // brought, which wait until the run would end so as not to interrupt it; "" when there are none (background-checks.ts settle).
 func (b *BackgroundChecks) Settle(ctx context.Context, hasQueued func() bool) string {
+	if !b.Enabled() {
+		return ""
+	}
 	if wait := ChecksWaitDuration(); wait > 0 && b.Busy() {
 		b.WaitForIdle(ctx, wait)
 	}
@@ -537,10 +628,14 @@ func (b *BackgroundChecks) Snapshot() CheckSnapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	enabled := len(b.checkers) > 0 && !b.disabled
 	snap := CheckSnapshot{
-		Enabled:     len(b.checkers) > 0,
-		Busy:        b.busyLocked(),
+		Enabled:     enabled,
+		Busy:        enabled && b.busyLocked(),
 		Diagnostics: make([]SnapshotDiagnostic, 0),
+	}
+	if !enabled {
+		return snap
 	}
 	for _, state := range b.order {
 		if state.lastUpdated.After(snap.UpdatedAt) {
@@ -613,6 +708,9 @@ func (b *BackgroundChecks) Dispose() {
 	b.cancel()
 	b.mu.Lock()
 	b.disposed = true
+	if b.runCancel != nil {
+		b.runCancel()
+	}
 	b.subscribers = nil
 	for _, state := range b.units {
 		if state.timer != nil {

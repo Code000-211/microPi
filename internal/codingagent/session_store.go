@@ -585,7 +585,13 @@ func (s *Session) walkPathLocked(leafID string) []int32 {
 		return nil
 	}
 	var walked []int32
+	// µPi (Pi-Bolt 1.4.0): guard against cyclic parent pointers in corrupted session files.
+	seen := make(map[int]struct{}, 16)
 	for {
+		if _, dup := seen[cur]; dup {
+			break
+		}
+		seen[cur] = struct{}{}
 		walked = append(walked, int32(cur))
 		parentID, has := s.parentIDLocked(cur)
 		// The walks follow `current.parentId ? byId.get(current.parentId) : undefined`.
@@ -604,6 +610,34 @@ func (s *Session) walkPathLocked(leafID string) []int32 {
 		path[len(walked)-1-i] = idx
 	}
 	return path
+}
+
+// repairDamagedParentsLocked bridges entries whose parentId was lost to a damaged/truncated
+// JSONL line by linking each truly missing parent to the immediately preceding slot in file order.
+// Only earlier slots (i-1) are linked, so no cycle can form.
+// µPi (Pi-Bolt #343): keeps the conversation branch intact across crashed or partial appends.
+func (s *Session) repairDamagedParentsLocked() int {
+	if len(s.slots) == 0 || len(s.danglingParents) == 0 {
+		return 0
+	}
+	repaired := 0
+	for i := range s.slots {
+		if s.slots[i].parent != danglingParent {
+			continue
+		}
+		missingID := s.danglingParents[int32(i)]
+		if _, exists := s.slotOf(missingID); exists {
+			continue
+		}
+		if i == 0 {
+			s.slots[i].parent = noParent
+		} else {
+			s.slots[i].parent = int32(i - 1)
+		}
+		delete(s.danglingParents, int32(i))
+		repaired++
+	}
+	return repaired
 }
 
 // pathToLocked returns the root-to-leaf entry path ending at leafID. The caller holds s.mu.

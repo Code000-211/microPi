@@ -72,8 +72,11 @@ type OutputAccumulator struct {
 	hasOpenLine              bool
 	finished                 bool
 
-	tempFilePath string
-	tempFile     *os.File
+	tempFilePath   string
+	tempFile       *os.File
+	tempFileBytes  int
+	tempFileFailed bool
+	tempFileCapped bool
 	// tempWriter coalesces the raw chunks written to tempFile: a syscall per chunk was most of the cost of a small chunk. It is flushed whenever the file is read or its path is handed out (Snapshot, ReadFullOutput) and before the file closes, so the file holds every appended byte whenever anything can see it.
 	tempWriter *bufio.Writer
 
@@ -166,15 +169,43 @@ func (a *OutputAccumulator) Append(data []byte) error {
 	return nil
 }
 
+// µPi (Pi-Bolt 1.4.0): cap per-command full-output temp files at 256 MiB so runaway commands cannot fill /tmp.
+const maxTempFileBytes = 256 << 20
+
 // store keeps data for the full output: in the full-output file once it is needed, else in memory.
 func (a *OutputAccumulator) store(data []byte) {
+	if a.tempFileFailed {
+		return
+	}
 	if a.tempFile != nil || a.shouldUseTempFile() {
 		a.ensureTempFile()
-		if a.tempWriter != nil {
-			_, _ = a.tempWriter.Write(data)
-		}
+		a.writeTempBytes(data)
 	} else {
 		a.raw = append(a.raw, data...)
+	}
+}
+
+func (a *OutputAccumulator) writeTempBytes(data []byte) {
+	if a.tempWriter == nil || a.tempFileCapped || len(data) == 0 {
+		return
+	}
+	remaining := maxTempFileBytes - a.tempFileBytes
+	if remaining <= 0 {
+		a.tempFileCapped = true
+		return
+	}
+	chunk := data
+	if len(chunk) > remaining {
+		chunk = chunk[:remaining]
+		a.tempFileCapped = true
+	}
+	n, err := a.tempWriter.Write(chunk)
+	a.tempFileBytes += n
+	if err != nil {
+		// µPi (Pi 1.6.1 #10585): stop writing to a full/failing temp file without crashing or dropping truncated output.
+		a.tempFileFailed = true
+		_ = a.tempFile.Close()
+		a.tempFile, a.tempWriter = nil, nil
 	}
 }
 
@@ -435,19 +466,23 @@ func (a *OutputAccumulator) flushTempFile() {
 }
 
 func (a *OutputAccumulator) ensureTempFile() {
-	if a.tempFilePath != "" {
+	if a.tempFilePath != "" || a.tempFileFailed {
 		return
 	}
-	// Upstream's write stream reports open failures asynchronously and keeps
-	// the path; a failed create likewise only loses the file contents.
 	path, f, err := outputfiles.CreateStream(a.tempFilePrefix, ".log")
-	a.tempFilePath = path
-	if err == nil {
-		a.tempFile = f
-		a.tempWriter = bufio.NewWriter(f)
-		_, _ = a.tempWriter.Write(a.raw)
+	if err != nil {
+		// µPi (Pi 1.6.1 #10585): if /tmp is full or unwritable, keep the truncated tail output
+		// without exposing a broken temp-file path or retrying open() on every chunk.
+		a.tempFileFailed = true
+		a.raw = nil
+		return
 	}
+	a.tempFilePath = path
+	a.tempFile = f
+	a.tempWriter = bufio.NewWriter(f)
+	raw := a.raw
 	a.raw = nil
+	a.writeTempBytes(raw)
 }
 
 // EnsureBackgroundLog ensures a backing .log file exists for a backgrounded command and returns its path.

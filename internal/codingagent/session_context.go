@@ -136,7 +136,15 @@ func buildSessionPath(entries []SessionEntry, leafID *string, byID map[string]Se
 		}
 	}
 	var path []SessionEntry
+	// µPi (Pi-Bolt 1.4.0): guard against cyclic parent pointers in corrupted session files.
+	seen := make(map[string]struct{}, 16)
 	for {
+		if id := leaf.Base().ID; id != "" {
+			if _, dup := seen[id]; dup {
+				break
+			}
+			seen[id] = struct{}{}
+		}
 		path = append(path, leaf)
 		if leaf.Base().ParentID == nil || !sessionentry.Truthy(*leaf.Base().ParentID) {
 			break

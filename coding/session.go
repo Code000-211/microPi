@@ -214,6 +214,10 @@ type Session struct {
 	// overflow emits a CompactionEndEvent with an error instead of retrying.
 	// Mirrors upstream _overflowRecoveryAttempted (agent-session.ts).
 	overflowRecoveryAttempted atomic.Bool
+	// µPi (Pi-Bolt 1.4.0): set when automatic threshold compaction fails (non-aborted) so
+	// subsequent turns do not blindly retry the failing summarizer before every turn.
+	// Cleared on manual /compact, model switch, session replace, tree navigation, or success.
+	thresholdCompactionFailed atomic.Bool
 	// failedResponse is the response a retry or overflow recovery replays; the next request routes as a retry. upstream: agent-session.ts:396 (_failedResponse).
 	failedResponse atomic.Pointer[agent.AssistantMessage]
 
@@ -1493,6 +1497,7 @@ func (s *Session) beginModelChangeState(ctx context.Context, m *ai.Model, source
 		s.agent.SetModel(m)
 	}
 	s.modelChangeMu.Unlock()
+	s.thresholdCompactionFailed.Store(false)
 	if in := s.inner.Load(); in != nil {
 		if _, err := in.AppendModelChange(providerID(m), m.ID); err != nil {
 			return nil, fmt.Errorf("coding: SetModel: persist audit: %w", err)
@@ -1588,6 +1593,7 @@ func (s *Session) ReplaceInner(sess *icodingagent.Session) {
 	// to the startup project.
 	s.AbortCompaction()
 	s.AbortBranchSummary()
+	s.thresholdCompactionFailed.Store(false)
 	s.installCacheWarmer(sess, nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3055,8 +3061,9 @@ type CompactionResult = icodingagent.CompactionResult
 
 // Compact runs manual compaction and returns the generated result. Like upstream compact(), a session with nothing to compact is an error ("Nothing to compact (session too small)" or "Already compacted"); the compaction_end event reports it first.
 func (s *Session) Compact(ctx context.Context, customInstructions string) (*CompactionResult, error) {
-	// µPi: a manual compaction leaves no use for the summary made ahead.
+	// µPi: a manual compaction leaves no use for the summary made ahead and re-arms threshold auto-compaction.
 	s.compactionAhead.Cancel()
+	s.thresholdCompactionFailed.Store(false)
 	return s.compact(ctx, customInstructions)
 }
 
@@ -3335,6 +3342,7 @@ func (s *Session) navigateTree(ctx context.Context, targetID string, opts Naviga
 	s.branchSumCancel = cancel
 	s.branchSumDone = done
 	s.compactMu.Unlock()
+	s.thresholdCompactionFailed.Store(false)
 	// Navigation now owns the Session operation. Promise-shaped extension
 	// callers may release their ordered initiation lane while this admitted
 	// operation continues asynchronously.
@@ -3647,6 +3655,10 @@ func (s *Session) checkCompactionDecision(ctx context.Context, assistantMsg *age
 		return false, nil
 	}
 	if compaction.ShouldCompact(contextTokens, contextWindow, settings) {
+		// µPi (Pi-Bolt 1.4.0): do not repeatedly retry a failed automatic threshold compaction before every turn.
+		if s.thresholdCompactionFailed.Load() {
+			return false, nil
+		}
 		return compact(ctx, "threshold", false)
 	}
 	return false, nil
@@ -3843,8 +3855,11 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 		errorMessage := ""
 		if !aborted {
 			errorMessage = "Auto-compaction failed: " + err.Error()
-			if reason == "overflow" {
+			switch reason {
+			case "overflow":
 				errorMessage = "Context overflow recovery failed: " + err.Error()
+			case "threshold":
+				s.thresholdCompactionFailed.Store(true)
 			}
 		}
 		s.emitOrderedEventSync(agent.CompactionEndEvent{Reason: reason, Aborted: aborted, ErrorMessage: errorMessage})
@@ -3852,6 +3867,7 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 		return false, nil
 	}
 
+	s.thresholdCompactionFailed.Store(false)
 	s.refreshContext()
 	estimatedTokensAfter := estimateMessagesTokens(s.agent.Messages())
 	if entry, haveEntry := in.GetEntry(entryID); haveEntry {

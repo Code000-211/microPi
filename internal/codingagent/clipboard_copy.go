@@ -247,7 +247,8 @@ func (c clipboardCopier) writerCommands() [][]string {
 		commands = append(commands, []string{"termux-clipboard-set"})
 	}
 	if c.getenv("WAYLAND_DISPLAY") != "" {
-		commands = append(commands, []string{"wl-copy"})
+		// µPi (Pi 1.6.1 #12446): pass --type text/plain so wl-copy does not guess a non-text MIME type (e.g. application/x-ruby for "def ...") that clipboard managers like Klipper discard.
+		commands = append(commands, []string{"wl-copy", "--type", "text/plain"})
 	}
 	if c.getenv("DISPLAY") != "" {
 		commands = append(commands, []string{"xclip", "-selection", "clipboard"}, []string{"xsel", "--clipboard", "--input"})

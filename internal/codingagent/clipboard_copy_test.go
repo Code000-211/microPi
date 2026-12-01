@@ -294,7 +294,8 @@ func TestCopyToClipboardWSLWithADisplayPrefersLinuxTools(t *testing.T) {
 	if !slices.Equal(f.run.calls, []string{"wl-copy"}) || f.out.Len() != 0 {
 		t.Fatalf("calls = %v, output = %q", f.run.calls, f.out)
 	}
-	if len(f.run.args[0]) != 0 || f.run.input[0] == nil || *f.run.input[0] != "hello" || f.run.timeouts[0] != 5*time.Second {
+	// µPi (Pi 1.6.1 #12446): wl-copy receives --type text/plain so clipboard managers never discard code snippets.
+	if !slices.Equal(f.run.args[0], []string{"--type", "text/plain"}) || f.run.input[0] == nil || *f.run.input[0] != "hello" || f.run.timeouts[0] != 5*time.Second {
 		t.Fatalf("wl-copy options = args %q, input %v, timeouts %v", f.run.args, f.run.input, f.run.timeouts)
 	}
 }

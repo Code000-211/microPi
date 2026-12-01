@@ -45,7 +45,7 @@ func ParseSessionEntries(content string) []FileEntry {
 // Ports packages/coding-agent/src/core/session-manager.ts (loadEntriesFromFile).
 // LoadEntriesFromFile skips malformed and JSON-falsy lines and requires a session header before accepting records.
 func LoadEntriesFromFile(path string) ([]FileEntry, error) {
-	records, unterminated, err := readSessionFileEntries(path)
+	records, unterminated, _, err := readSessionFileEntries(path)
 	if err != nil {
 		return nil, err
 	}
@@ -101,19 +101,20 @@ func truthySessionLine(line []byte) bool {
 	}
 }
 
-func readSessionFileEntries(path string) ([]FileEntry, bool, error) {
+func readSessionFileEntries(path string) ([]FileEntry, bool, bool, error) {
 	// loadEntriesFromFile returns no entries unless existsSync(path), which is false for any stat failure (a missing
 	// file, or a parent that is a file); a path that exists but cannot be opened fails.
 	if _, err := os.Stat(path); err != nil {
-		return []FileEntry{}, false, nil
+		return []FileEntry{}, false, false, nil
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, false, nodeerrno.FromPathError(err)
+		return nil, false, false, nodeerrno.FromPathError(err)
 	}
 	defer func() { _ = file.Close() }()
 	reader := &sessionTailReader{Reader: file}
 	records := []FileEntry{}
+	damaged := false
 	err = forEachJSONLLine(reader, func(line []byte) error {
 		// readFileSync(path, "utf8") replaces each maximal invalid subpart with one U+FFFD before the lines are split.
 		if !utf8.Valid(line) {
@@ -121,6 +122,11 @@ func readSessionFileEntries(path string) ([]FileEntry, bool, error) {
 		}
 		if truthySessionLine(line) {
 			records = append(records, sessionentry.DecodeFileEntry(bytes.Clone(line)))
+		} else if len(records) > 0 {
+			trimmed := bytes.Trim(line, " \t\r\n")
+			if len(trimmed) > 0 && !jsonvalid.Valid(trimmed) {
+				damaged = true
+			}
 		}
 		return nil
 	})
@@ -129,15 +135,15 @@ func readSessionFileEntries(path string) ([]FileEntry, bool, error) {
 		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 			err = nodeerrno.FromPathError(pathErr)
 		}
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if len(records) == 0 {
-		return records, false, nil
+		return records, false, false, nil
 	}
 	if _, valid := records[0].(SessionHeader); !valid {
-		return []FileEntry{}, false, nil
+		return []FileEntry{}, false, false, nil
 	}
-	return records, reader.read && reader.last != '\n', nil
+	return records, reader.read && reader.last != '\n', damaged, nil
 }
 
 // EnsureSessionDir creates a persisted session's directory as Pi's SessionManager constructor does: it skips any path
@@ -304,14 +310,22 @@ func loadPersistedSession(path string) (session *Session, empty bool, err error)
 		// The records of the file are indexed by where their lines lie, and only a snapshot that no other program can change keeps those places
 		// true. Without one the session holds what it loaded, as Pi does: its entries are read into memory, the bodies the context does not need
 		// packed into the session's compressed blocks.
-		records, err := LoadEntriesFromFile(path)
+		records, unterminated, damaged, err := readSessionFileEntries(path)
 		if err != nil {
 			return nil, false, err
+		}
+		if unterminated {
+			if _, err := appendSessionLine(path, nil); err != nil {
+				return nil, false, err
+			}
 		}
 		if len(records) == 0 {
 			return nil, true, nil
 		}
 		session, err = restoreSessionEntries(path, records, false)
+		if err == nil && damaged && session != nil && session.repairDamagedParentsLocked() > 0 {
+			session.setBranchLocked()
+		}
 		return session, false, err
 	}
 	return session, false, err
@@ -365,9 +379,17 @@ func streamSessionFileBatched(path string, batching lineBatching) (*Session, err
 	reader := &sessionTailReader{Reader: source}
 	var s *Session
 	var restoreErr error
+	damaged := false
 	index := func(line []byte, off int64, prepared *preparedLine) error {
 		if prepared == nil {
-			return s.indexLine(line, off)
+			inv, err := s.indexLine(line, off)
+			if inv {
+				damaged = true
+			}
+			return err
+		}
+		if prepared.invalidJSON {
+			damaged = true
 		}
 		return s.applyIndexLine(prepared, line, off)
 	}
@@ -380,6 +402,12 @@ func streamSessionFileBatched(path string, batching lineBatching) (*Session, err
 			return nil
 		}
 		if !truthySessionLine(line) {
+			if s != nil {
+				trimmed := bytes.Trim(line, " \t\r\n")
+				if len(trimmed) > 0 && !jsonvalid.Valid(trimmed) {
+					damaged = true
+				}
+			}
 			return nil
 		}
 		if s == nil {
@@ -437,6 +465,10 @@ func streamSessionFileBatched(path string, batching lineBatching) (*Session, err
 		// Detach the leaf from the field the lines wrote it to: the session keeps no pointer into itself.
 		leaf := *s.leafID
 		s.leafID = &leaf
+	}
+	if damaged {
+		// µPi (Pi-Bolt #343): bridge entries whose parentId was lost in a damaged line.
+		s.repairDamagedParentsLocked()
 	}
 	s.hasConversation = s.stats.stats.UserMessages > 0 || s.stats.stats.AssistantMessages > 0
 	s.path, s.flushed, s.backing, s.snapshot, kept = path, true, path, snapshot, true
@@ -603,19 +635,20 @@ func (b *lineBatch) reset() {
 
 // indexLine adds the record of one line after the header as newSessionFromEntries adds a decoded record. A message or custom message is not
 // kept decoded; setBranchLocked reads back the ones the active context needs. The leaf is the id of the line before it.
-func (s *Session) indexLine(line []byte, off int64) error {
+func (s *Session) indexLine(line []byte, off int64) (bool, error) {
 	previous := ""
 	if s.leafID != nil {
 		previous = *s.leafID
 	}
 	prepared := prepareIndexLineAfter(line, previous)
-	return s.applyIndexLine(&prepared, line, off)
+	return prepared.invalidJSON, s.applyIndexLine(&prepared, line, off)
 }
 
 // preparedLine is the part of indexing one line that depends on that line alone (prepareIndexLine), so lines may be prepared in any order
 // and on any goroutine. applyIndexLine adds it to the index; lines are applied in file order.
 type preparedLine struct {
-	state preparedLineState
+	state       preparedLineState
+	invalidJSON bool
 	// base is a message's base members, and slot its slot without a cold part.
 	base SessionEntryBase
 	slot pendingSlot
@@ -645,7 +678,7 @@ func prepareIndexLine(line []byte) preparedLine { return prepareIndexLineAfter(l
 func prepareIndexLineAfter(line []byte, previous string) preparedLine {
 	if !jsonvalid.Valid(line) {
 		// JSON.parse throws on the line, so the load skips it.
-		return preparedLine{}
+		return preparedLine{invalidJSON: len(bytes.Trim(line, " \t\r\n")) > 0}
 	}
 	probe, ok := walkIndexProbeAfter(line, previous)
 	var err error

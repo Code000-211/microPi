@@ -582,13 +582,28 @@ var sessionLinePool = sync.Pool{New: func() any { return new([]byte) }}
 // appendSessionLine appends a single JSONL record, creating the file if it does not exist (a resumed session always already exists), and
 // returns the file offset after the record, -1 when it is unknown.
 func appendSessionLine(path string, raw []byte) (int64, error) {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return -1, sessionPersistenceError(err, "open", path)
 	}
 	defer func() { _ = f.Close() }()
+	// µPi (Pi-Bolt #343): if a previous write crashed or hit ENOSPC mid-line without a trailing
+	// newline, start the new entry on a fresh line so it never fuses with the damaged fragment.
+	needsLeadingNewline := false
+	if len(raw) > 0 {
+		if info, statErr := f.Stat(); statErr == nil && info.Size() > 0 {
+			var last [1]byte
+			if n, readErr := f.ReadAt(last[:], info.Size()-1); readErr == nil && n == 1 && last[0] != '\n' {
+				needsLeadingNewline = true
+			}
+		}
+	}
 	bufPtr := sessionLinePool.Get().(*[]byte)
-	line := append(append((*bufPtr)[:0], raw...), '\n')
+	line := (*bufPtr)[:0]
+	if needsLeadingNewline {
+		line = append(line, '\n')
+	}
+	line = append(append(line, raw...), '\n')
 	_, writeErr := f.Write(line)
 	if cap(line) <= 256<<10 {
 		*bufPtr = line[:0]

@@ -164,6 +164,10 @@ func EstimateTokens(message agent.AgentMessage) int {
 		case agent.RoleCustom:
 			return ceilQuarter(customContentChars(message.Custom["content"]))
 		case agent.RoleBashExecution:
+			// µPi (Pi 1.7.0 #12513): !! commands are never sent to the model and must not inflate context estimates.
+			if excluded, _ := message.Custom["excludeFromContext"].(bool); excluded {
+				return 0
+			}
 			command, _ := message.Custom["command"].(string)
 			output, _ := message.Custom["output"].(string)
 			return ceilQuarter(jsLength(command) + jsLength(output))

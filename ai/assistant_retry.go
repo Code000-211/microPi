@@ -45,18 +45,28 @@ var retryableProviderErrorPattern = buildProviderErrorPattern([]string{
 	"currently experiencing high demand",
 	"model is at capacity",
 	"energy.?hold",
+	// µPi (Pi 1.6.1 / a00a5048d): request waited past provider queue admission ceiling.
+	"admission ceiling",
 	"rate.?limit",
 	"too many requests",
+	// µPi (Pi main 84975815 / #12574): formatBedrockError uses this prefix for ThrottlingException ("Too many tokens").
+	"^throttling error:",
+	// µPi (Pi 1.6.1 / #12240): OpenAI 429 slow_down (Codex) and Alibaba Qwen throttle wording.
+	"rate increased too quickly",
 	// Status codes must not be part of a longer word or number, e.g. a request id or byte count (#11057, Pi 6e491cfa).
-	// Pi spells it (?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9]); RE2 has no lookaround, so the neighbours are matched, which a boolean test cannot tell apart.
-	"(?:^|[^a-z0-9])(?:429|500|502|503|504|520|524)(?:[^a-z0-9]|$)",
+	// µPi (Pi 1.6.1 / fb62c069b): 525 is Cloudflare's origin TLS handshake failure during restarts.
+	"(?:^|[^a-z0-9])(?:429|500|502|503|504|520|524|525)(?:[^a-z0-9]|$)",
 	// Also matches "The service is temporarily unavailable" (#10965, utils/retry.ts).
 	"service.?(?:is.?)?(?:temporarily.?)?unavailable",
+	// µPi (Pi 1.6.1 / #12227): gateway "The provider is temporarily unavailable. Retry shortly."
+	"provider.?(?:is.?)?temporarily.?unavailable",
 	"server.?error",
 	"internal.?error",
 	// Wrapper/provider text for transient upstream failures: "Provider returned error" (#2264) and gateway wording such as
 	// "The upstream provider returned an error" (#10842, utils/retry.ts).
 	"provider.?returned.?(?:an.?)?error",
+	// µPi (Pi 1.6.1 / a00a5048d): Anthropic mid-stream internal error event (and gateways using its format).
+	`"type"` + jsSpaceClass + `*:` + jsSpaceClass + `*"api_error"`,
 	"exceeded request buffer limit while retrying upstream",
 	// Gateway failure relaying the upstream response stream, sent as an OpenAI Responses response.failed event without an error code (#10920, Pi 7efebff1).
 	"unable to forward upstream",
@@ -104,10 +114,18 @@ var retryableProviderErrorPattern = buildProviderErrorPattern([]string{
 	"stream ended before message_stop",
 	"stream ended before a terminal response event",
 	"http2 request did not get a response",
+	// µPi (Pi 1.6.1 / a00a5048d): OpenRouter mid-stream finish_reason error and empty/incomplete responses.
+	"provider finish_reason: error",
+	"returned an empty response",
+	"stopped before completing the response",
 	// Codex CLI mid-stream disconnect, relayed by proxies that wrap the Codex CLI, e.g. "stream disconnected before completion: stream closed before response.completed" (#11057, Pi 29057ece).
 	"stream disconnected before completion",
 	// Magpie gateway relaying a dropped upstream Anthropic stream, for example "Claude Code's stream from Anthropic was cut short after the reply had begun" (#11879, Pi 566344046).
 	"cut short after the reply had begun",
+	// µPi (Pi 1.6.1 / #12227): gateway mid-stream SSE error frames without a status code.
+	"ended the response before it was complete",
+	"connection to the provider was reset",
+	"reported a failure while generating the response",
 	// Node ERR_HTTP2_STREAM_CANCEL: the HTTP/2 session died before the request was sent, for example after the Bedrock SDK's 5-minute session timeout (utils/retry.ts, #10379).
 	"pending stream has been canceled",
 	// Provider-requested retry delay cap failures flow through the outer policy.
@@ -116,6 +134,8 @@ var retryableProviderErrorPattern = buildProviderErrorPattern([]string{
 	"you can retry your request",
 	"try your request again",
 	"please retry your request",
+	// µPi (Pi 1.6.1 / a00a5048d): transient provider ask-again wording.
+	"repeat the request later",
 	// gRPC based providers.
 	"ResourceExhausted",
 	// Sign in with ChatGPT: usage or user data temporarily unavailable. Usage failures can arrive mid-stream without an HTTP 503 in the message (utils/retry.ts).

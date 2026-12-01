@@ -1,0 +1,2960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Interactive demo and plain-English guide to microPi (upi) and microPi-Desktop: why the harness matters, side-by-side turn comparisons, 7 core advantages, subagents, workflows, and real benchmarks." />
+  <title>microPi (upi) — Interactive Demo &amp; Feature Guide</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+
+    body[data-theme="dark"] {
+      --mp-bg: #0b0f17;
+      --mp-surface: #121824;
+      --mp-surface-2: #182030;
+      --mp-surface-hover: #1e283b;
+      --mp-term-bg: #080b11;
+      --mp-term-bar: #101622;
+      --mp-border: rgba(148, 163, 184, 0.16);
+      --mp-border-strong: rgba(148, 163, 184, 0.28);
+      --mp-ink: #f1f5f9;
+      --mp-ink-2: #94a3b8;
+      --mp-ink-3: #64748b;
+
+      --mp-blue: #4f8cff;
+      --mp-blue-strong: #2563eb;
+      --mp-blue-soft: rgba(79, 140, 255, 0.14);
+      --mp-blue-border: rgba(79, 140, 255, 0.34);
+
+      --mp-emerald: #2dd48f;
+      --mp-emerald-strong: #10b981;
+      --mp-emerald-soft: rgba(45, 212, 143, 0.13);
+      --mp-emerald-border: rgba(45, 212, 143, 0.34);
+
+      --mp-cyan: #22d3ee;
+      --mp-cyan-soft: rgba(34, 211, 238, 0.12);
+      --mp-cyan-border: rgba(34, 211, 238, 0.32);
+
+      --mp-amber: #f5a623;
+      --mp-amber-soft: rgba(245, 166, 35, 0.14);
+      --mp-amber-border: rgba(245, 166, 35, 0.34);
+
+      --mp-coral: #f45d63;
+      --mp-coral-soft: rgba(244, 93, 99, 0.14);
+      --mp-coral-border: rgba(244, 93, 99, 0.36);
+
+      --mp-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+      --mp-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.24);
+      --mp-wash-a: rgba(59, 130, 246, 0.18);
+      --mp-wash-b: rgba(16, 185, 129, 0.12);
+      --mp-wash-c: rgba(6, 182, 212, 0.10);
+      --mp-on-accent: #ffffff;
+    }
+
+    body[data-theme="light"] {
+      --mp-bg: #f3f6fb;
+      --mp-surface: #ffffff;
+      --mp-surface-2: #f1f5f9;
+      --mp-surface-hover: #e7eef7;
+      --mp-term-bg: #0e1420;
+      --mp-term-bar: #161f30;
+      --mp-border: rgba(15, 23, 42, 0.10);
+      --mp-border-strong: rgba(15, 23, 42, 0.18);
+      --mp-ink: #0f172a;
+      --mp-ink-2: #475569;
+      --mp-ink-3: #64748b;
+
+      --mp-blue: #2563eb;
+      --mp-blue-strong: #1d4ed8;
+      --mp-blue-soft: rgba(37, 99, 235, 0.10);
+      --mp-blue-border: rgba(37, 99, 235, 0.28);
+
+      --mp-emerald: #059669;
+      --mp-emerald-strong: #047857;
+      --mp-emerald-soft: rgba(5, 150, 105, 0.10);
+      --mp-emerald-border: rgba(5, 150, 105, 0.28);
+
+      --mp-cyan: #0891b2;
+      --mp-cyan-soft: rgba(8, 145, 178, 0.10);
+      --mp-cyan-border: rgba(8, 145, 178, 0.28);
+
+      --mp-amber: #d97706;
+      --mp-amber-soft: rgba(217, 119, 6, 0.11);
+      --mp-amber-border: rgba(217, 119, 6, 0.28);
+
+      --mp-coral: #dc2626;
+      --mp-coral-soft: rgba(220, 38, 38, 0.10);
+      --mp-coral-border: rgba(220, 38, 38, 0.28);
+
+      --mp-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      --mp-shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.05);
+      --mp-wash-a: rgba(37, 99, 235, 0.11);
+      --mp-wash-b: rgba(16, 185, 129, 0.09);
+      --mp-wash-c: rgba(8, 145, 178, 0.07);
+      --mp-on-accent: #ffffff;
+    }
+
+    body {
+      background-color: var(--mp-bg);
+      background-image:
+        radial-gradient(ellipse 75% 420px at 14% -40px, var(--mp-wash-a), transparent 72%),
+        radial-gradient(ellipse 60% 360px at 88% 10px, var(--mp-wash-b), transparent 70%),
+        radial-gradient(ellipse 50% 340px at 50% 100%, var(--mp-wash-c), transparent 75%);
+      color: var(--mp-ink);
+    }
+
+    .mono {
+      font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', Menlo, Consolas, ui-monospace, monospace;
+    }
+
+    .page {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 16px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    @media (min-width: 768px) {
+      .page { padding: 28px 28px 56px; gap: 24px; }
+    }
+
+    /* Top Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #2563eb 0%, #0891b2 55%, #10b981 100%);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.04em;
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.34);
+      flex: none;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+      color: var(--mp-ink);
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--mp-ink-2);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--mp-border);
+      background: var(--mp-surface);
+      color: var(--mp-ink);
+      cursor: pointer;
+      transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+      font-family: inherit;
+    }
+
+    .btn:hover {
+      background: var(--mp-surface-hover);
+      border-color: var(--mp-border-strong);
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+      border-color: rgba(59, 130, 246, 0.5);
+      color: #ffffff;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.32);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
+      border-color: rgba(59, 130, 246, 0.75);
+    }
+
+    .btn-emerald {
+      background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+      border-color: rgba(16, 185, 129, 0.5);
+      color: #ffffff;
+      box-shadow: 0 4px 14px rgba(16, 185, 129, 0.28);
+    }
+
+    .btn-emerald:hover {
+      background: linear-gradient(135deg, #047857 0%, #059669 100%);
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--mp-surface);
+      border: 1px solid var(--mp-border);
+      border-radius: 18px;
+      padding: 22px;
+      box-shadow: var(--mp-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: linear-gradient(90deg, #2563eb 0%, #06b6d4 50%, #10b981 100%);
+    }
+
+    @media (min-width: 768px) {
+      .hero { padding: 28px 30px 24px; }
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+      align-items: center;
+    }
+
+    @media (min-width: 920px) {
+      .hero-grid { grid-template-columns: 1.3fr 1fr; gap: 28px; }
+    }
+
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(22px, 3vw, 31px);
+      line-height: 1.18;
+      letter-spacing: -0.03em;
+      font-weight: 800;
+      color: var(--mp-ink);
+    }
+
+    .hero-lead {
+      margin: 0;
+      font-size: 14px;
+      color: var(--mp-ink-2);
+      max-width: 640px;
+    }
+
+    .hero-lead strong {
+      color: var(--mp-ink);
+    }
+
+    .hero-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .primer-strip {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+      padding-top: 14px;
+      border-top: 1px solid var(--mp-border);
+    }
+
+    @media (min-width: 768px) {
+      .primer-strip { grid-template-columns: repeat(3, 1fr); }
+    }
+
+    .primer-card {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 11px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .primer-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--mp-ink);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .primer-desc {
+      font-size: 12px;
+      color: var(--mp-ink-2);
+      line-height: 1.45;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .tag-blue { background: var(--mp-blue-soft); color: var(--mp-blue); }
+    .tag-emerald { background: var(--mp-emerald-soft); color: var(--mp-emerald); }
+    .tag-cyan { background: var(--mp-cyan-soft); color: var(--mp-cyan); }
+    .tag-amber { background: var(--mp-amber-soft); color: var(--mp-amber); }
+    .tag-coral { background: var(--mp-coral-soft); color: var(--mp-coral); }
+
+    /* KPI Tiles */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .kpi-tile {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .kpi-tile::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 3px;
+    }
+
+    .kpi-tile[data-accent="blue"]::after { background: var(--mp-blue); }
+    .kpi-tile[data-accent="emerald"]::after { background: var(--mp-emerald); }
+    .kpi-tile[data-accent="cyan"]::after { background: var(--mp-cyan); }
+    .kpi-tile[data-accent="amber"]::after { background: var(--mp-amber); }
+
+    .kpi-num {
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+
+    .kpi-tile[data-accent="blue"] .kpi-num { color: var(--mp-blue); }
+    .kpi-tile[data-accent="emerald"] .kpi-num { color: var(--mp-emerald); }
+    .kpi-tile[data-accent="cyan"] .kpi-num { color: var(--mp-cyan); }
+    .kpi-tile[data-accent="amber"] .kpi-num { color: var(--mp-amber); }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mp-ink);
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--mp-ink-2);
+    }
+
+    /* Navigation Tabs */
+    .nav-strip {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-top: 16px;
+      border-top: 1px solid var(--mp-border);
+      scrollbar-width: thin;
+      scrollbar-color: var(--mp-border-strong) transparent;
+    }
+
+    .nav-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 13px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid var(--mp-border);
+      background: var(--mp-surface-2);
+      color: var(--mp-ink-2);
+      cursor: pointer;
+      transition: all 140ms ease;
+      font-family: inherit;
+    }
+
+    .nav-tab:hover {
+      color: var(--mp-ink);
+      background: var(--mp-surface-hover);
+    }
+
+    .nav-tab[aria-selected="true"] {
+      background: linear-gradient(135deg, #2563eb 0%, #0891b2 100%);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 5px 16px rgba(37, 99, 235, 0.30);
+    }
+
+    .nav-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(148, 163, 184, 0.18);
+    }
+
+    .nav-tab[aria-selected="true"] .nav-num {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
+    /* Panels & Surfaces */
+    .panel {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      animation: panelIn 200ms ease-out;
+    }
+
+    .panel.hidden {
+      display: none;
+    }
+
+    @keyframes panelIn {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .card {
+      background: var(--mp-surface);
+      border: 1px solid var(--mp-border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: var(--mp-shadow-sm);
+    }
+
+    @media (min-width: 768px) {
+      .card { padding: 24px; }
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+
+    .section-head h2 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--mp-ink);
+    }
+
+    .section-head p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--mp-ink-2);
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill {
+      padding: 7px 13px;
+      border-radius: 9px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--mp-border);
+      background: var(--mp-surface-2);
+      color: var(--mp-ink-2);
+      cursor: pointer;
+      transition: all 130ms ease;
+      font-family: inherit;
+    }
+
+    .pill:hover {
+      color: var(--mp-ink);
+      background: var(--mp-surface-hover);
+    }
+
+    .pill[data-active="true"] {
+      background: var(--mp-blue);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
+    }
+
+    /* Callouts & Explainers */
+    .callout {
+      border-radius: 12px;
+      padding: 13px 15px;
+      font-size: 13px;
+      line-height: 1.5;
+      border-left: 4px solid var(--mp-blue);
+      background: var(--mp-blue-soft);
+      color: var(--mp-ink);
+    }
+
+    .callout-emerald {
+      border-left-color: var(--mp-emerald);
+      background: var(--mp-emerald-soft);
+    }
+
+    .callout-amber {
+      border-left-color: var(--mp-amber);
+      background: var(--mp-amber-soft);
+    }
+
+    .callout-coral {
+      border-left-color: var(--mp-coral);
+      background: var(--mp-coral-soft);
+    }
+
+    .callout-cyan {
+      border-left-color: var(--mp-cyan);
+      background: var(--mp-cyan-soft);
+    }
+
+    .explain-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 768px) {
+      .explain-grid { grid-template-columns: repeat(3, 1fr); }
+    }
+
+    .explain-box {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 11px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .explain-label {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .explain-text {
+      font-size: 12.5px;
+      color: var(--mp-ink-2);
+      line-height: 1.5;
+    }
+
+    .explain-text strong {
+      color: var(--mp-ink);
+    }
+
+    /* Mechanism Steps */
+    .mech-list {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 720px) {
+      .mech-list { grid-template-columns: repeat(3, 1fr); }
+    }
+
+    .mech-step {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 11px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .mech-num {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--mp-blue);
+    }
+
+    /* Terminal Windows */
+    .race-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 900px) {
+      .race-grid { grid-template-columns: 1fr 1fr; }
+    }
+
+    .term-window {
+      background: var(--mp-term-bg);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      color: #e2e8f0;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.25);
+    }
+
+    .term-header {
+      background: var(--mp-term-bar);
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .term-header-std {
+      background: linear-gradient(90deg, rgba(244, 93, 99, 0.16) 0%, var(--mp-term-bar) 55%);
+    }
+
+    .term-header-upi {
+      background: linear-gradient(90deg, rgba(16, 185, 129, 0.18) 0%, rgba(37, 99, 235, 0.14) 45%, var(--mp-term-bar) 85%);
+    }
+
+    .term-dots {
+      display: inline-flex;
+      gap: 6px;
+      margin-right: 8px;
+    }
+
+    .term-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .term-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+    }
+
+    .term-sub {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .term-metrics {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+
+    .term-progress-wrap {
+      padding: 10px 14px 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .progress-track {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .fill-coral { background: linear-gradient(90deg, #f59e0b 0%, #f45d63 100%); }
+    .fill-emerald { background: linear-gradient(90deg, #2563eb 0%, #06b6d4 50%, #10b981 100%); }
+
+    .term-body {
+      padding: 12px 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-height: 295px;
+    }
+
+    .trace-item {
+      background: rgba(255, 255, 255, 0.035);
+      border-left: 3px solid #64748b;
+      border-radius: 0 9px 9px 0;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      animation: stepSlide 200ms ease-out;
+    }
+
+    @keyframes stepSlide {
+      from { opacity: 0; transform: translateX(-6px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+
+    .trace-item[data-tone="ok"] { border-left-color: #2dd48f; background: rgba(45, 212, 143, 0.07); }
+    .trace-item[data-tone="primary"] { border-left-color: #4f8cff; background: rgba(79, 140, 255, 0.09); }
+    .trace-item[data-tone="warn"] { border-left-color: #f5a623; background: rgba(245, 166, 35, 0.08); }
+    .trace-item[data-tone="err"] { border-left-color: #f45d63; background: rgba(244, 93, 99, 0.10); }
+
+    .trace-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .trace-cmd { color: #f8fafc; }
+    .trace-item[data-tone="ok"] .trace-cmd { color: #6ee7b7; }
+    .trace-item[data-tone="primary"] .trace-cmd { color: #93c5fd; }
+    .trace-item[data-tone="warn"] .trace-cmd { color: #fcd34d; }
+    .trace-item[data-tone="err"] .trace-cmd { color: #fca5a5; }
+
+    .trace-cost {
+      color: #cbd5e1;
+      background: rgba(15, 23, 42, 0.65);
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 12px;
+      flex: none;
+    }
+
+    .trace-feat {
+      display: inline-block;
+      align-self: flex-start;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 5px;
+      background: rgba(79, 140, 255, 0.18);
+      color: #93c5fd;
+    }
+
+    .trace-desc {
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    .victory-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: linear-gradient(90deg, rgba(16, 185, 129, 0.18), rgba(37, 99, 235, 0.14));
+      border: 1px solid var(--mp-emerald-border);
+      color: var(--mp-ink);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .victory-banner.show {
+      display: flex;
+      animation: panelIn 220ms ease-out;
+    }
+
+    /* Tab 2: Pillars Layout */
+    .pillars-layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+
+    @media (min-width: 900px) {
+      .pillars-layout { grid-template-columns: 320px 1fr; align-items: start; }
+    }
+
+    .pillar-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .pillar-btn {
+      width: 100%;
+      text-align: left;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--mp-border);
+      background: var(--mp-surface-2);
+      color: var(--mp-ink);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: all 140ms ease;
+      font-family: inherit;
+    }
+
+    .pillar-btn:hover {
+      background: var(--mp-surface-hover);
+      transform: translateX(2px);
+    }
+
+    .pillar-btn[data-active="true"] {
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
+    }
+
+    .pillar-btn[data-active="true"][data-color="blue"] { background: linear-gradient(135deg, #2563eb, #3b82f6); }
+    .pillar-btn[data-active="true"][data-color="emerald"] { background: linear-gradient(135deg, #059669, #10b981); }
+    .pillar-btn[data-active="true"][data-color="orange"] { background: linear-gradient(135deg, #ea580c, #f97316); }
+    .pillar-btn[data-active="true"][data-color="cyan"] { background: linear-gradient(135deg, #0891b2, #06b6d4); }
+    .pillar-btn[data-active="true"][data-color="amber"] { background: linear-gradient(135deg, #d97706, #f59e0b); }
+    .pillar-btn[data-active="true"][data-color="teal"] { background: linear-gradient(135deg, #0f766e, #14b8a6); }
+    .pillar-btn[data-active="true"][data-color="sky"] { background: linear-gradient(135deg, #0284c7, #38bdf8); }
+
+    .pillar-badge {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--mp-ink-2);
+      flex: none;
+    }
+
+    .pillar-btn[data-active="true"] .pillar-badge {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    @media (min-width: 680px) {
+      .two-col { grid-template-columns: 1fr 1fr; }
+    }
+
+    .three-col {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    @media (min-width: 720px) {
+      .three-col { grid-template-columns: repeat(3, 1fr); }
+    }
+
+    .four-col {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    @media (min-width: 680px) {
+      .four-col { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    @media (min-width: 980px) {
+      .four-col { grid-template-columns: repeat(4, 1fr); }
+    }
+
+    .code-box {
+      background: var(--mp-term-bg);
+      color: #e2e8f0;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+    }
+
+    .code-box-head {
+      background: var(--mp-term-bar);
+      padding: 8px 14px;
+      font-size: 12px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .code-box pre {
+      margin: 0;
+      padding: 14px;
+      font-size: 12px;
+      line-height: 1.65;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .syn-cmd { color: #67e8f9; font-weight: 600; }
+    .syn-ok { color: #4ade80; font-weight: 600; }
+    .syn-err { color: #f87171; font-weight: 600; }
+    .syn-warn { color: #fbbf24; font-weight: 600; }
+    .syn-blue { color: #60a5fa; font-weight: 600; }
+    .syn-muted { color: #94a3b8; }
+
+    /* Context Visualizer Bar */
+    .mem-bar {
+      height: 28px;
+      border-radius: 10px;
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      overflow: hidden;
+      display: flex;
+      width: 100%;
+    }
+
+    .mem-seg {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      transition: width 260ms ease;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
+    .mem-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--mp-ink-2);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      height: 8px;
+      accent-color: var(--mp-blue);
+      cursor: pointer;
+    }
+
+    /* Quick Command Cheatsheet */
+    .cheat-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
+    @media (min-width: 720px) {
+      .cheat-grid { grid-template-columns: repeat(5, 1fr); }
+    }
+
+    .cheat-tile {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 10px;
+      padding: 10px 11px;
+      cursor: pointer;
+      text-align: left;
+      transition: all 130ms ease;
+      font-family: inherit;
+      color: var(--mp-ink);
+    }
+
+    .cheat-tile:hover {
+      background: var(--mp-surface-hover);
+      border-color: var(--mp-blue-border);
+    }
+
+    .cheat-tile[data-active="true"] {
+      background: var(--mp-blue-soft);
+      border-color: var(--mp-blue);
+    }
+
+    /* Tab 3: Hub & Workflows */
+    .hub-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 860px) {
+      .hub-grid { grid-template-columns: 360px 1fr; }
+    }
+
+    .hub-node {
+      width: 100%;
+      text-align: left;
+      padding: 11px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--mp-border);
+      background: var(--mp-surface-2);
+      color: var(--mp-ink);
+      cursor: pointer;
+      transition: all 130ms ease;
+      font-family: inherit;
+    }
+
+    .hub-node:hover {
+      background: var(--mp-surface-hover);
+    }
+
+    .hub-node[data-selected="true"] {
+      background: var(--mp-blue-soft);
+      border-color: var(--mp-blue);
+    }
+
+    .hub-node.child {
+      margin-left: 22px;
+      width: calc(100% - 22px);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex: none;
+    }
+
+    .dot-pulse {
+      animation: pulseDot 1.5s ease-in-out infinite;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .text-input {
+      flex: 1;
+      min-width: 200px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--mp-border-strong);
+      background: var(--mp-surface);
+      color: var(--mp-ink);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .text-input:focus {
+      border-color: var(--mp-blue);
+      box-shadow: 0 0 0 3px var(--mp-blue-soft);
+    }
+
+    /* Benchmarks */
+    .bench-row {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .bench-bar-row {
+      display: grid;
+      grid-template-columns: 78px 1fr 125px;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    .bench-track {
+      height: 12px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+    }
+
+    .bench-fill-base {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f59e0b 0%, #f45d63 100%);
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .bench-fill-upi {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb 0%, #06b6d4 55%, #10b981 100%);
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid var(--mp-border);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 680px;
+      font-size: 13px;
+    }
+
+    thead th {
+      text-align: left;
+      padding: 12px 14px;
+      background: var(--mp-surface-2);
+      color: var(--mp-ink-2);
+      font-size: 12px;
+      font-weight: 700;
+      border-bottom: 1px solid var(--mp-border);
+    }
+
+    thead th.col-upi {
+      background: var(--mp-emerald-soft);
+      color: var(--mp-emerald);
+    }
+
+    tbody td {
+      padding: 12px 14px;
+      vertical-align: top;
+      border-bottom: 1px solid var(--mp-border);
+      color: var(--mp-ink-2);
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody td:first-child {
+      font-weight: 700;
+      color: var(--mp-ink);
+    }
+
+    tbody td.col-upi {
+      background: rgba(16, 185, 129, 0.055);
+      color: var(--mp-ink);
+      font-weight: 600;
+    }
+
+    .subcard {
+      background: var(--mp-surface-2);
+      border: 1px solid var(--mp-border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+
+    .arch-wrap {
+      overflow-x: auto;
+      background: var(--mp-term-bg);
+      border-radius: 14px;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      padding: 16px;
+    }
+  </style>
+</head>
+<body data-theme="dark">
+  <div class="page">
+
+    <!-- Top Brand & Theme Controls -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-mark mono">&#x00B5;Pi</div>
+        <div>
+          <div class="brand-title">microPi &amp; microPi-Desktop</div>
+          <div class="brand-sub">Interactive Guide · Plain-English explanations &amp; measured benchmarks</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a href="https://github.com/Code000-211/microPi" target="_blank" rel="noopener noreferrer" class="btn btn-sm" style="text-decoration:none;">GitHub: microPi</a>
+        <a href="https://github.com/Code000-211/microPi-Desktop" target="_blank" rel="noopener noreferrer" class="btn btn-sm" style="text-decoration:none;">Desktop</a>
+        <button type="button" id="theme-toggle" class="btn btn-sm" aria-label="Toggle color theme">
+          <svg id="theme-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <span id="theme-label">Light Mode</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Hero Card -->
+    <header class="hero">
+      <div class="hero-grid">
+        <div>
+          <h1>The LLM takes 95% of the time — yet microPi cuts the wait in half.</h1>
+          <p class="hero-lead">
+            Most coding agents are thin wrappers around an LLM API. <strong>microPi (&#x00B5;Pi)</strong> re-engineers
+            the <strong>harness</strong> itself (the local program that feeds context, runs tools, checks compilers, and manages subagents)
+            so the exact same model wastes fewer turns, stops sleeping on builds, and pays less for context.
+          </p>
+          <div class="hero-tags">
+            <span class="tag tag-blue mono">1 Static Go Binary (upi)</span>
+            <span class="tag tag-emerald mono">10 Language Checkers</span>
+            <span class="tag tag-cyan mono">Unified Subagent Hub</span>
+            <span class="tag tag-amber mono">Zero-Electron Desktop</span>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-tile" data-accent="blue">
+            <div class="kpi-num mono">12–18&#x00D7;</div>
+            <div class="kpi-label">Faster startup</div>
+            <div class="kpi-sub">~15 ms vs. ~284 ms (Node)</div>
+          </div>
+          <div class="kpi-tile" data-accent="emerald">
+            <div class="kpi-num mono">0.04 ms</div>
+            <div class="kpi-label">project_search</div>
+            <div class="kpi-sub">83% Top-1 vs. 55% grep</div>
+          </div>
+          <div class="kpi-tile" data-accent="cyan">
+            <div class="kpi-num mono">-60%</div>
+            <div class="kpi-label">Request size</div>
+            <div class="kpi-sub">237 KB vs. 590 KB (100 turns)</div>
+          </div>
+          <div class="kpi-tile" data-accent="amber">
+            <div class="kpi-num mono">0 s</div>
+            <div class="kpi-label">Compaction stall</div>
+            <div class="kpi-sub">Pre-built from prompt cache</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 30-Second Primer -->
+      <div class="primer-strip">
+        <div class="primer-card">
+          <div class="primer-title">
+            <span class="tag tag-blue mono" style="padding:2px 6px;">1</span> What is a "Harness"?
+          </div>
+          <div class="primer-desc">
+            The LLM is the brain; the <strong>harness</strong> is its hands and short-term memory. It executes <code class="mono">read</code>, <code class="mono">edit</code>, and <code class="mono">bash</code>, decides what errors the model sees, and manages context length.
+          </div>
+        </div>
+        <div class="primer-card">
+          <div class="primer-title">
+            <span class="tag tag-emerald mono" style="padding:2px 6px;">2</span> Why does it save real time?
+          </div>
+          <div class="primer-desc">
+            Every extra turn costs another LLM call (~1–10 s). By catching compile errors after edits, finding definitions first, and waking on build exit, microPi removes whole rounds of trial-and-error.
+          </div>
+        </div>
+        <div class="primer-card">
+          <div class="primer-title">
+            <span class="tag tag-cyan mono" style="padding:2px 6px;">3</span> What is microPi built on?
+          </div>
+          <div class="primer-desc">
+            <strong>PiG</strong> (Pi rewritten in Go) compiled into one static executable (<code class="mono">upi</code>) plus an optional zero-Electron desktop workbench (<code class="mono">microPi-Desktop</code>) sharing the same Go engine.
+          </div>
+        </div>
+      </div>
+
+      <nav class="nav-strip" aria-label="Demo sections">
+        <button type="button" class="nav-tab" data-tab="race" aria-selected="true">
+          <span class="nav-num">1</span> Live Race
+        </button>
+        <button type="button" class="nav-tab" data-tab="pillars" aria-selected="false">
+          <span class="nav-num">2</span> 7 Core Advantages
+        </button>
+        <button type="button" class="nav-tab" data-tab="workflows" aria-selected="false">
+          <span class="nav-num">3</span> Subagents &amp; Workflows
+        </button>
+        <button type="button" class="nav-tab" data-tab="benchmarks" aria-selected="false">
+          <span class="nav-num">4</span> Real Benchmarks
+        </button>
+        <button type="button" class="nav-tab" data-tab="compare" aria-selected="false">
+          <span class="nav-num">5</span> Architecture &amp; Compare
+        </button>
+      </nav>
+    </header>
+
+    <!-- =================================================================== -->
+    <!-- TAB 1: LIVE RACE                                                    -->
+    <!-- =================================================================== -->
+    <section id="panel-race" class="panel">
+      <div class="card" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h2>Side-by-Side Live Race: Same Model, Different Harness</h2>
+            <p>Each scenario below comes from real session telemetry. Step through both traces to see <em>why</em> standard agents waste turns and <em>which</em> microPi mechanism removes each bottleneck.</p>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <button type="button" id="race-play" class="btn btn-primary">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <span id="race-play-label">Play</span>
+            </button>
+            <button type="button" id="race-step" class="btn">Step +1</button>
+            <button type="button" id="race-reset" class="btn">Reset</button>
+          </div>
+        </div>
+
+        <div id="race-scenarios" class="pill-row"></div>
+
+        <!-- 3-part Scenario Explainer -->
+        <div id="race-explainer" class="explain-grid"></div>
+
+        <div id="race-victory" class="victory-banner"></div>
+
+        <div class="race-grid">
+          <!-- Standard Agent Terminal -->
+          <div class="term-window">
+            <div class="term-header term-header-std">
+              <div>
+                <div class="term-title">
+                  <span class="term-dots">
+                    <span class="term-dot" style="background:#f45d63;"></span>
+                    <span class="term-dot" style="background:#f5a623;"></span>
+                    <span class="term-dot" style="background:#475569;"></span>
+                  </span>
+                  Stock Pi / Typical Coding Agent
+                </div>
+                <div class="term-sub">Node.js · synchronous tools · no background checks</div>
+              </div>
+              <div class="term-metrics mono">
+                <div id="std-turns" style="color:#fca5a5;font-weight:700;">0 / 7</div>
+                <div id="std-metric" style="color:#94a3b8;">0 s</div>
+              </div>
+            </div>
+            <div class="term-progress-wrap">
+              <div style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;">
+                <span>Progress</span>
+                <span id="std-pct" class="mono">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="std-bar" class="progress-fill fill-coral" style="width:0%;"></div>
+              </div>
+            </div>
+            <div id="std-steps" class="term-body"></div>
+          </div>
+
+          <!-- microPi Terminal -->
+          <div class="term-window">
+            <div class="term-header term-header-upi">
+              <div>
+                <div class="term-title">
+                  <span class="term-dots">
+                    <span class="term-dot" style="background:#2dd48f;"></span>
+                    <span class="term-dot" style="background:#4f8cff;"></span>
+                    <span class="term-dot" style="background:#22d3ee;"></span>
+                  </span>
+                  microPi (upi)
+                </div>
+                <div class="term-sub">Go harness · Early Start · Background Checks · Hub</div>
+              </div>
+              <div class="term-metrics mono">
+                <div id="upi-turns" style="color:#6ee7b7;font-weight:700;">0 / 4</div>
+                <div id="upi-metric" style="color:#94a3b8;">0 s</div>
+              </div>
+            </div>
+            <div class="term-progress-wrap">
+              <div style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;">
+                <span>Progress</span>
+                <span id="upi-pct" class="mono">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="upi-bar" class="progress-fill fill-emerald" style="width:0%;"></div>
+              </div>
+            </div>
+            <div id="upi-steps" class="term-body"></div>
+          </div>
+        </div>
+
+        <div id="race-takeaway" class="callout callout-emerald"></div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: 7 CORE ADVANTAGES EXPLAINED + CONTEXT VISUALIZER             -->
+    <!-- =================================================================== -->
+    <section id="panel-pillars" class="panel hidden">
+      <div class="pillars-layout">
+        <div class="card" style="padding:16px;">
+          <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--mp-ink-2);margin-bottom:10px;padding:0 4px;">
+            7 built-in advantages (all active by default)
+          </div>
+          <div id="pillar-list" class="pillar-nav"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:18px;min-width:0;">
+          <div id="pillar-detail" class="card" style="display:flex;flex-direction:column;gap:16px;"></div>
+
+          <!-- Context Hygiene Visual Bar Simulator -->
+          <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-head" style="margin-bottom:0;">
+              <div>
+                <h2>How Context Hygiene &amp; Compaction-Ahead Actually Work</h2>
+                <p>
+                  <strong>What is compaction?</strong> Because LLMs resend the entire conversation every turn, long sessions get slow and expensive.
+                  Compaction summarizes older turns into a shorter recap — normally freezing the agent for 14–95 s and breaking the provider's <strong>prompt cache</strong> (discounted reuse of identical prompt prefixes).
+                  Drag the slider below to see how microPi avoids both problems:
+                </p>
+              </div>
+              <span id="ctx-token-label" class="tag tag-blue mono" style="font-size:14px;padding:6px 12px;">64,000 tokens</span>
+            </div>
+
+            <input id="ctx-slider" type="range" min="8000" max="160000" step="4000" value="64000" aria-label="Current session size in tokens" />
+
+            <div class="mono" style="display:flex;justify-content:space-between;font-size:12px;color:var(--mp-ink-2);">
+              <span>8k Start</span>
+              <span>40k Pruning starts</span>
+              <span>108k BG Summary</span>
+              <span>128k Seamless Swap</span>
+            </div>
+
+            <div id="ctx-bar" class="mem-bar"></div>
+
+            <div class="mem-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:#2563eb;"></span>System &amp; recent turns</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#10b981;"></span>Pinned user task (verbatim)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#06b6d4;"></span>Pruned tool outputs</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#f59e0b;"></span>Background summary (cached prefix)</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:rgba(148,163,184,0.28);"></span>Saved payload</span>
+            </div>
+
+            <div id="ctx-status-cards" class="three-col"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: SUBAGENTS, UNIFIED HUB & WORKFLOWS                           -->
+    <!-- =================================================================== -->
+    <section id="panel-workflows" class="panel hidden">
+      <div class="card" style="display:flex;flex-direction:column;gap:18px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h2>Native Subagents, Unified Hub &amp; Built-In Workflows</h2>
+            <p>
+              Most agent frameworks rely on fragile prompt tricks ("please don't edit files yet") or fire-and-forget subprocesses.
+              microPi builds subagents (<code class="mono">builtin:subagents</code>) and workflows (<code class="mono">builtin:workflows</code>) directly in Go with hard harness hooks, persistent artifacts, and one shared Hub.
+            </p>
+          </div>
+          <span class="tag tag-emerald mono">Native Go · Hard Harness Guards</span>
+        </div>
+
+        <!-- When to Use What Quick Selector -->
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--mp-ink-2);">
+            When to use which workflow (click any card to explain &amp; try it live)
+          </div>
+          <div id="wf-cheatsheet" class="cheat-grid"></div>
+        </div>
+
+        <div id="wf-pills" class="pill-row"></div>
+        <div id="wf-stage" style="display:flex;flex-direction:column;gap:16px;"></div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 4: BENCHMARKS                                                   -->
+    <!-- =================================================================== -->
+    <section id="panel-benchmarks" class="panel hidden">
+      <div class="card" style="display:flex;flex-direction:column;gap:18px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h2>Measured Numbers — What Each Benchmark Means in Practice</h2>
+            <p>Every claim in microPi has a reproducible measurement (or explicitly states it has none). Amber/Coral = Baseline (Stock Pi 1.3/1.4 or grep); Blue/Emerald = microPi.</p>
+          </div>
+          <div id="bench-tabs" class="pill-row"></div>
+        </div>
+
+        <div id="bench-explain" class="explain-grid"></div>
+        <div id="bench-content" style="display:flex;flex-direction:column;gap:12px;"></div>
+
+        <div class="subcard">
+          <div style="font-size:13px;font-weight:700;margin-bottom:6px;color:var(--mp-ink);">Honest Limits &amp; Caveats</div>
+          <ul style="margin:0;padding-left:18px;font-size:12px;color:var(--mp-ink-2);display:flex;flex-direction:column;gap:5px;">
+            <li><strong>TypeScript extensions:</strong> Existing Pi TypeScript extensions still work via a Node 22 sidecar, but loading 10 TS extensions puts startup back near Stock Pi (~511 ms vs. 477 ms). That is why microPi's core features, subagents, and workflows are native Go.</li>
+            <li><strong>Very large repositories (&gt;64 MB of text):</strong> In-process <code class="mono">grep</code> keeps up to 64 MB cached in RAM (2–8 ms). Above 64 MB, external <code class="mono">rg</code> is faster. <code class="mono">project_search</code> remains 0.03–0.05 ms regardless via its memory-mapped index.</li>
+            <li><strong>Measurement provenance:</strong> Harness cost measured with Buffon (commit <code class="mono">1e37f70</code>, Pi 1.3.0 vs. microPi 0.2, identical scripted model, 4–6 rounds + warm-up). Real task completion measured with <code class="mono">harnessbench</code> on microPi 0.1 (14 projects x 10 runs; 0.2 uses the same prompt and turn logic with lower harness cost).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 5: COMPARISON & ARCHITECTURE                                    -->
+    <!-- =================================================================== -->
+    <section id="panel-compare" class="panel hidden">
+      <!-- Architecture Diagram -->
+      <div class="card" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h2>One Static Go Engine for Terminal, SSH, and Desktop (No Electron)</h2>
+            <p>Instead of maintaining separate CLI and desktop runtimes, both <code class="mono">upi</code> and <code class="mono">microPi-Desktop</code> import the exact same Go <code class="mono">coding.Session</code> engine in-process.</p>
+          </div>
+          <span class="tag tag-cyan mono">CGO_ENABLED=0 · Native Blink Speed</span>
+        </div>
+
+        <div class="arch-wrap">
+          <svg viewBox="0 0 900 285" style="width:100%;min-width:680px;height:auto;display:block;" role="img" aria-label="Architecture diagram of microPi and microPi-Desktop">
+            <defs>
+              <linearGradient id="g-core" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#1e3a8a" stop-opacity="0.55"/>
+                <stop offset="100%" stop-color="#0f172a" stop-opacity="0.95"/>
+              </linearGradient>
+              <linearGradient id="g-desk" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#065f46" stop-opacity="0.55"/>
+                <stop offset="100%" stop-color="#0f172a" stop-opacity="0.95"/>
+              </linearGradient>
+              <linearGradient id="g-remote" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#155e75" stop-opacity="0.55"/>
+                <stop offset="100%" stop-color="#0f172a" stop-opacity="0.95"/>
+              </linearGradient>
+            </defs>
+
+            <!-- Core Engine -->
+            <rect x="18" y="64" width="286" height="172" rx="14" fill="url(#g-core)" stroke="#4f8cff" stroke-width="2"/>
+            <rect x="34" y="80" width="98" height="22" rx="6" fill="#2563eb"/>
+            <text x="45" y="95" fill="#ffffff" font-size="12" font-weight="700">GO HARNESS</text>
+            <text x="34" y="124" fill="#f8fafc" font-size="15" font-weight="800">microPi Core (PiG)</text>
+            <text x="34" y="148" fill="#cbd5e1" font-size="12">• Early Tool Start &amp; Read-Only Bash</text>
+            <text x="34" y="168" fill="#cbd5e1" font-size="12">• Background Checks (10 langs + ISA)</text>
+            <text x="34" y="188" fill="#cbd5e1" font-size="12">• Compaction-Ahead &amp; Tool Pruning</text>
+            <text x="34" y="208" fill="#cbd5e1" font-size="12">• docsearch mmap index (0.04 ms)</text>
+            <text x="34" y="228" fill="#6ee7b7" font-size="12" font-weight="600">• Unified Hub + builtin:subagents/workflows</text>
+
+            <!-- Connectors -->
+            <path d="M 304 115 C 335 115, 335 58, 366 58" fill="none" stroke="#60a5fa" stroke-width="2.2"/>
+            <path d="M 304 150 L 366 150" fill="none" stroke="#2dd48f" stroke-width="2.5"/>
+            <path d="M 304 195 C 335 195, 335 244, 366 244" fill="none" stroke="#22d3ee" stroke-width="2.2"/>
+
+            <!-- Terminal Client -->
+            <rect x="366" y="16" width="234" height="84" rx="12" fill="#121824" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="382" y="42" fill="#93c5fd" font-size="14" font-weight="700">upi (Terminal TUI &amp; -p)</text>
+            <text x="382" y="64" fill="#e2e8f0" font-size="12">~15 ms start · 53 MiB RAM</text>
+            <text x="382" y="84" fill="#94a3b8" font-size="12">alt+j Hub · native AskQuestions TUI</text>
+
+            <!-- Desktop Daemon -->
+            <rect x="366" y="110" width="234" height="86" rx="12" fill="#121824" stroke="#2dd48f" stroke-width="1.8"/>
+            <text x="382" y="136" fill="#6ee7b7" font-size="14" font-weight="700">upi-daemon (In-Process)</text>
+            <text x="382" y="158" fill="#e2e8f0" font-size="12">REST / WebSocket · Linux PTY</text>
+            <text x="382" y="178" fill="#94a3b8" font-size="12">Embedded React UI inside binary</text>
+
+            <!-- Remote SSH -->
+            <rect x="366" y="210" width="234" height="60" rx="12" fill="url(#g-remote)" stroke="#22d3ee" stroke-width="1.5"/>
+            <text x="382" y="235" fill="#67e8f9" font-size="13" font-weight="700">/remote host:folder (SSH)</text>
+            <text x="382" y="255" fill="#cbd5e1" font-size="12">ControlMaster + Desktop auto-tunnel</text>
+
+            <!-- Connector Daemon -> Window -->
+            <path d="M 600 153 L 656 153" fill="none" stroke="#2dd48f" stroke-width="2.5"/>
+            <polygon points="656,153 647,148 647,158" fill="#2dd48f"/>
+
+            <!-- Desktop App Window -->
+            <rect x="656" y="64" width="226" height="172" rx="14" fill="url(#g-desk)" stroke="#2dd48f" stroke-width="2"/>
+            <rect x="672" y="80" width="120" height="22" rx="6" fill="#059669"/>
+            <text x="682" y="95" fill="#ffffff" font-size="12" font-weight="700">ZERO ELECTRON</text>
+            <text x="672" y="124" fill="#f8fafc" font-size="15" font-weight="800">upi-desktop</text>
+            <text x="672" y="148" fill="#e2e8f0" font-size="12">System Chromium/Chrome --app</text>
+            <text x="672" y="168" fill="#cbd5e1" font-size="12">• Hub Tree &amp; Live Transcripts</text>
+            <text x="672" y="188" fill="#cbd5e1" font-size="12">• Plan / Goal / Teamwork Tab</text>
+            <text x="672" y="208" fill="#cbd5e1" font-size="12">• AskQuestions &amp; Deep Toggle</text>
+            <text x="672" y="228" fill="#6ee7b7" font-size="12" font-weight="600">• 1-Click Remote GPU Servers</text>
+          </svg>
+        </div>
+
+        <!-- 3-Part Architecture Explainer -->
+        <div class="explain-grid">
+          <div class="explain-box">
+            <div class="explain-label" style="color:var(--mp-blue);">1. Terminal First (upi)</div>
+            <div class="explain-text">
+              Use <code class="mono">upi</code> directly in any shell or CI pipeline (<code class="mono">upi -p</code>). Starts in ~15 ms, uses ~53 MiB RAM, and gives full access to the Hub (<code class="mono">alt+j</code>), interactive questions, and <code class="mono">/remote</code> SSH.
+            </div>
+          </div>
+          <div class="explain-box">
+            <div class="explain-label" style="color:var(--mp-emerald);">2. Zero-Electron Desktop</div>
+            <div class="explain-text">
+              <code class="mono">upi-daemon</code> embeds the entire React UI inside one static Go binary and opens a lightweight isolated window in your existing Chrome/Chromium/Brave (<code class="mono">--app</code>) — native GPU speed with zero bundled browser bloat.
+            </div>
+          </div>
+          <div class="explain-box">
+            <div class="explain-label" style="color:var(--mp-cyan);">3. Drop-In Pi Compatibility</div>
+            <div class="explain-text">
+              Uses Pi's exact config, session, skill, and model formats under <code class="mono">~/.micropi/agent</code> so it installs cleanly alongside Pi — or set <code class="mono">MICROPI_USE_PI_DIRS=1</code> to share Pi's folders directly.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Comparison Matrix -->
+      <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h2>Direct Comparison: Stock Pi vs. Typical Agents vs. microPi</h2>
+            <p>Filter by topic to compare concrete behavior rather than vague feature checklists.</p>
+          </div>
+          <div id="matrix-filters" class="pill-row"></div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:20%;">Capability</th>
+                <th style="width:25%;">Stock Pi (Node.js)</th>
+                <th style="width:25%;">Typical CLI Agents</th>
+                <th class="col-upi" style="width:30%;">microPi + Desktop</th>
+              </tr>
+            </thead>
+            <tbody id="matrix-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Quick Install -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="section-head" style="margin-bottom:0;">
+          <div>
+            <h2>Try It in 10 Seconds</h2>
+            <p>Downloads the prebuilt static binary, verifies <code class="mono">SHA256SUMS</code>, and installs <code class="mono">upi</code> — no Node or Python runtime required.</p>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>Linux &amp; macOS (single static binary)</span>
+              <button type="button" class="btn btn-sm copy-btn" data-copy="curl -fsSL https://raw.githubusercontent.com/Code000-211/microPi/PiG/install.sh | sh">Copy</button>
+            </div>
+            <pre class="mono"><span class="syn-cmd">curl</span> -fsSL https://raw.githubusercontent.com/Code000-211/microPi/PiG/install.sh | <span class="syn-ok">sh</span></pre>
+          </div>
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>Windows (PowerShell)</span>
+              <button type="button" class="btn btn-sm copy-btn" data-copy="powershell -c &quot;irm https://raw.githubusercontent.com/Code000-211/microPi/PiG/install.ps1 | iex&quot;">Copy</button>
+            </div>
+            <pre class="mono"><span class="syn-cmd">powershell</span> -c <span class="syn-ok">"irm https://raw.githubusercontent.com/Code000-211/microPi/PiG/install.ps1 | iex"</span></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ---------------------------------------------------------------------
+      // THEME SYNC + MANUAL TOGGLE
+      // ---------------------------------------------------------------------
+      const themeToggleBtn = document.getElementById('theme-toggle');
+      const themeLabel = document.getElementById('theme-label');
+
+      function applyTheme(mode) {
+        document.body.setAttribute('data-theme', mode);
+        themeLabel.textContent = mode === 'dark' ? 'Light Mode' : 'Dark Mode';
+      }
+
+      let savedTheme = '';
+      try { savedTheme = localStorage.getItem('micropi-demo-theme') || ''; } catch (_) {}
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        applyTheme(savedTheme);
+      } else if (document.documentElement.classList.contains('light')) {
+        applyTheme('light');
+      } else {
+        applyTheme('dark');
+      }
+
+      window.addEventListener('themechange', () => {
+        applyTheme(document.documentElement.classList.contains('light') ? 'light' : 'dark');
+      });
+
+      themeToggleBtn.addEventListener('click', () => {
+        const cur = document.body.getAttribute('data-theme') || 'dark';
+        const next = cur === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        try { localStorage.setItem('micropi-demo-theme', next); } catch (_) {}
+      });
+
+      // ---------------------------------------------------------------------
+      // NAVIGATION TABS
+      // ---------------------------------------------------------------------
+      const navTabs = Array.from(document.querySelectorAll('.nav-tab'));
+      const panels = Array.from(document.querySelectorAll('.panel'));
+
+      function switchTab(id) {
+        navTabs.forEach((t) => t.setAttribute('aria-selected', t.dataset.tab === id ? 'true' : 'false'));
+        panels.forEach((p) => p.classList.toggle('hidden', p.id !== 'panel-' + id));
+      }
+
+      navTabs.forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+      // ---------------------------------------------------------------------
+      // TAB 1: LIVE RACE SIMULATOR
+      // ---------------------------------------------------------------------
+      const raceScenarios = [
+        {
+          id: 'bugfix',
+          title: 'Bugfix with Type Error',
+          bottleneck: 'Standard agents start blind (spending turns listing files and grepping call sites) and never know an edit broke compilation until they run a separate build turn.',
+          mechanism: 'microPi puts the project layout in the prompt, starts read-only lookups while the LLM is still streaming, ranks code definitions first, and runs the language compiler in the background after every edit.',
+          impact: '3 turns instead of 7 turns (4 full LLM round-trips eliminated) — using the exact same model.',
+          victory: 'microPi finishes in 3 turns — Stock Pi needs 7 turns (4 full LLM round-trips saved).',
+          takeaway: 'Key insight: You rarely wait on Go vs. Node CPU speed here — you save time because microPi eliminates 4 unnecessary model round-trips by feeding the right file and the new compiler error immediately.',
+          std: [
+            { tag: 'Turn 1', label: 'ls / find_files', detail: 'Agent does not know the project tree yet and spends a full turn listing directories.', cost: '1.1 s', tone: 'muted' },
+            { tag: 'Turn 2', label: 'grep "parseConfig"', detail: 'Text search returns 18 call sites; the real definition is buried near the bottom.', cost: '2.4 s', tone: 'muted' },
+            { tag: 'Turn 3', label: 'read config.go', detail: 'Finally reads the right file on turn 3.', cost: '3.6 s', tone: 'muted' },
+            { tag: 'Turn 4', label: 'edit config.go', detail: 'Changes function signature — has no idea caller.go just stopped compiling.', cost: '5.5 s', tone: 'warn' },
+            { tag: 'Turn 5', label: 'bash: go test ./...', detail: 'ERROR: caller.go:42: not enough arguments in call to parseConfig.', cost: '8.9 s', tone: 'err' },
+            { tag: 'Turn 6', label: 'edit caller.go', detail: 'Fixes the broken call site a full turn later.', cost: '10.8 s', tone: 'muted' },
+            { tag: 'Turn 7', label: 'bash: go test ./...', detail: 'Tests pass. Finished after 7 turns.', cost: '13.4 s', tone: 'ok' }
+          ],
+          upi: [
+            { tag: 'Start', feat: 'Project Snapshot + Early Tool Start', label: '<project> in prompt + speculative search', detail: 'File list is already in the system prompt. project_search starts executing as soon as its arguments stream — before the LLM even finishes its message (0.04 ms).', cost: '0.02 s', tone: 'primary' },
+            { tag: 'Turn 1', feat: 'docsearch (83% Top-1)', label: 'project_search + read config.go', detail: 'Definition ranks #1 immediately, skipping ls and blind grep turns.', cost: '1.2 s', tone: 'ok' },
+            { tag: 'Turn 2', feat: 'Background Compiler Check', label: 'edit config.go -> [new diagnostic]', detail: 'edit returns at once while go build + go vet run in the background. Only the NEW error at caller.go:42 is injected before turn 3.', cost: '3.4 s', tone: 'primary' },
+            { tag: 'Turn 3', feat: 'Ordered Tool Batching', label: 'edit caller.go + go test (1 response)', detail: 'Edit and test execute sequentially inside a single response. Tests pass in 3 turns total.', cost: '5.8 s', tone: 'ok' }
+          ]
+        },
+        {
+          id: 'build',
+          title: 'Long Build (cargo test)',
+          bottleneck: 'Across real sessions, models waited for long builds with "sleep 295; tail build.log" — 97 sleep calls wasted 3.2 hours. Worse, synchronous timeouts kill builds mid-compile.',
+          mechanism: 'Commands still running at 120 s (or at their timeout) move automatically into the background Hub as bg1 instead of being killed. Fixed sleeps >120 s are rejected, and job completion wakes the agent instantly.',
+          impact: 'Zero wasted sleep minutes and zero killed builds — the model resumes the exact second the compiler finishes.',
+          victory: '0 seconds of sleep waste and zero timeout kills: Hub wakes microPi at exactly 140 s.',
+          takeaway: 'Key insight: Instead of guessing how long a build will take with sleep, the harness turns long commands into event-driven background jobs with live visibility under alt+j.',
+          std: [
+            { tag: 'Turn 1', label: 'bash: cargo build --release', detail: 'Runs synchronously. At 120 s the command timeout fires and kills the compiler!', cost: '120 s', tone: 'err' },
+            { tag: 'Turn 2', label: 'bash: cargo build > build.log &', detail: 'Model improvises a background shell redirect with no completion event.', cost: '122 s', tone: 'warn' },
+            { tag: 'Turn 3', label: 'bash: sleep 295; tail build.log', detail: 'Build actually finishes at 140 s, yet the agent blindly sleeps all 295 s!', cost: '417 s', tone: 'err' },
+            { tag: 'Turn 4', label: 'Inspect result', detail: 'Nearly 5 minutes wasted on blind polling.', cost: '420 s', tone: 'warn' }
+          ],
+          upi: [
+            { tag: 'Turn 1', feat: 'Auto-Backgrounding', label: 'bash: cargo build --release -> bg1', detail: 'At 120 s (or immediately via background:true), the command transitions cleanly into Hub job bg1 without killing it.', cost: '0.1 s', tone: 'primary' },
+            { tag: 'Hub Live', feat: 'Sleep Guard + wait Tool', label: 'Work in parallel or call wait', detail: 'Status line shows "● 1 job running (alt+j)" with live log tail. Any sleep >120 s is blocked and redirected to wait.', cost: '120 s', tone: 'ok' },
+            { tag: 'Turn 2', feat: 'Event-Driven Hub Wakeup', label: 'Exact wakeup at 140 s (exit 0)', detail: 'The instant bg1 exits, the Hub wakes the agent with exit code + last 2 KB (plus first 40 lines on long logs so the first error is never lost).', cost: '140 s', tone: 'ok' }
+          ]
+        },
+        {
+          id: 'edit-trap',
+          title: 'Edit After grep/cat (21% Trap)',
+          bottleneck: 'Read-before-edit guards prevent overwriting unseen files — but in real Pi sessions they rejected 21% of valid edits (49 of 232, 3.7 s median each) when the model saw the code via grep or cat.',
+          mechanism: 'microPi applies an edit directly when oldText matches the file exactly once (and fetches pre-edit diagnostics automatically). Indentation drift uses seek_sequence, misses show the 20 closest lines, and sed -i is checked too.',
+          impact: '2 turns instead of 5 turns — no pointless Refused -> Read -> Retry loops or unchecked bash hacks.',
+          victory: '2 turns instead of 5 turns — no pointless Refused -> Read -> Retry ping-pong.',
+          takeaway: 'Key insight: Safety does not require rejecting unambiguous edits. Exact-unique matching keeps safety intact while cutting 1 in 5 edit round-trips.',
+          std: [
+            { tag: 'Turn 1', label: 'bash: rg -n "timeout" server.go', detail: 'Model already sees the exact lines it wants to change via ripgrep.', cost: '1.3 s', tone: 'muted' },
+            { tag: 'Turn 2', label: 'edit server.go', detail: 'REFUSED: "File has not been read yet" — despite an exact unique match!', cost: '5.0 s', tone: 'err' },
+            { tag: 'Turn 3', label: 'read server.go', detail: 'Wasted mandatory turn just to satisfy the read guard.', cost: '6.8 s', tone: 'warn' },
+            { tag: 'Turn 4', label: 'edit server.go (tab vs. space)', detail: 'ERROR: "oldText not found" — no hint showing which line actually differs.', cost: '10.1 s', tone: 'err' },
+            { tag: 'Turn 5', label: 'edit server.go (2nd attempt)', detail: 'Finally applies — or model falls back to sed -i bypassing all checks.', cost: '13.6 s', tone: 'ok' }
+          ],
+          upi: [
+            { tag: 'Turn 1', feat: 'Smart Read Tracking', label: 'bash: rg -n "timeout" server.go', detail: 'Model sees the relevant lines (and any full unclipped cat automatically counts as reading the file).', cost: '1.1 s', tone: 'muted' },
+            { tag: 'Turn 2', feat: 'Direct Unique Edit + seek_sequence', label: 'edit server.go -> Applied directly', detail: 'Exact unique match applies on the first try. Whitespace drift re-indents via seek_sequence; true misses return the 20 closest lines with line numbers.', cost: '2.9 s', tone: 'ok' },
+            { tag: 'Bonus', feat: 'Bash File-Write Interception', label: 'Even bash: sed -i gets checked', detail: 'Single-file edits via sed -i, perl -i, or heredocs automatically return changed lines and trigger background compiler checks.', cost: '3.1 s', tone: 'primary' }
+          ]
+        },
+        {
+          id: 'compaction',
+          title: '100-Turn Session & Compaction',
+          bottleneck: 'Long sessions resend 590 KB of old tool output every turn. When the context fills up, standard agents stall for 14–95 s, pay 54k uncached tokens, and forget ~83% of task rules.',
+          mechanism: 'toolResultPruning shortens old outputs in 8-step blocks (preserving prompt cache), compaction-ahead builds the summary in the background off the cached prefix, and original user instructions stay verbatim.',
+          impact: '60% smaller payloads (237 KB), 6.4x fewer new compaction tokens (8.4k), and 0 s stall.',
+          victory: '60% smaller requests (237 KB), 6.4x fewer compaction tokens (8.4k), and 0 s stall.',
+          takeaway: 'Key insight: Long sessions stay fast, cheap, and faithful to your original requirements — verified by an automated prompt-prefix CI test.',
+          std: [
+            { tag: 'Turn 60', label: 'Request payload: 590 KB', detail: 'Huge test logs and grep dumps from 60 turns ago get resent on every turn.', cost: '590 KB', tone: 'warn' },
+            { tag: 'Turn 95', label: 'Threshold hit — STALL', detail: 'Agent freezes completely for 14 to 95 seconds to write a compaction summary.', cost: '60 s stall', tone: 'err' },
+            { tag: 'Compaction', label: 'Cache miss: 54k new input tokens', detail: 'A separate summarizer prompt cannot reuse the session prompt cache.', cost: '54k tokens', tone: 'err' },
+            { tag: 'Turn 96', label: 'Constraints forgotten', detail: 'Only ~17% of original task constraints survive a typical summary (arXiv 2608.11242).', cost: 'Drift', tone: 'err' }
+          ],
+          upi: [
+            { tag: 'At 40k', feat: '8-Step Tool Result Pruning', label: 'Old outputs -> one-line notes', detail: 'Results older than the latest 8 (>2,000 chars) shrink in blocks of 8, keeping the provider prompt cache hot for 7 turns in a row.', cost: '237 KB', tone: 'ok' },
+            { tag: 'At 108k', feat: 'Compaction-Ahead (Cached Prefix)', label: 'Summary runs in background', detail: 'Starts 15% below the 128k cap as a continuation of the cached session prefix — costing 8.4k instead of 54k new tokens while the agent keeps working.', cost: '8.4k tokens', tone: 'primary' },
+            { tag: 'At 128k', feat: 'Zero-Stall Swap + Verbatim Pinning', label: 'Instant swap + original task kept', detail: '0 s pause! Up to 16,000 chars of your original user messages stay word-for-word next to the summary.', cost: '0 s stall', tone: 'ok' }
+          ]
+        }
+      ];
+
+      let activeRaceIdx = 0;
+      let raceTick = 2;
+      let raceTimer = null;
+
+      const raceScenariosEl = document.getElementById('race-scenarios');
+      const raceExplainerEl = document.getElementById('race-explainer');
+      const raceVictoryEl = document.getElementById('race-victory');
+      const raceTakeawayEl = document.getElementById('race-takeaway');
+      const stdStepsEl = document.getElementById('std-steps');
+      const upiStepsEl = document.getElementById('upi-steps');
+      const stdTurnsEl = document.getElementById('std-turns');
+      const upiTurnsEl = document.getElementById('upi-turns');
+      const stdMetricEl = document.getElementById('std-metric');
+      const upiMetricEl = document.getElementById('upi-metric');
+      const stdPctEl = document.getElementById('std-pct');
+      const upiPctEl = document.getElementById('upi-pct');
+      const stdBarEl = document.getElementById('std-bar');
+      const upiBarEl = document.getElementById('upi-bar');
+      const racePlayBtn = document.getElementById('race-play');
+      const racePlayLabel = document.getElementById('race-play-label');
+
+      function stopRace() {
+        if (raceTimer !== null) {
+          clearInterval(raceTimer);
+          raceTimer = null;
+        }
+        racePlayLabel.textContent = 'Play';
+      }
+
+      function renderRaceButtons() {
+        raceScenariosEl.innerHTML = '';
+        raceScenarios.forEach((sc, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pill';
+          btn.dataset.active = idx === activeRaceIdx ? 'true' : 'false';
+          btn.textContent = sc.title;
+          btn.addEventListener('click', () => {
+            stopRace();
+            activeRaceIdx = idx;
+            raceTick = 2;
+            renderRaceButtons();
+            renderRace();
+          });
+          raceScenariosEl.appendChild(btn);
+        });
+      }
+
+      function renderTraceList(el, steps, count) {
+        if (count === 0) {
+          el.innerHTML = '<div style="color:#64748b;font-size:12px;padding:18px 4px;">Click "Play" or "Step +1" to race both harnesses side by side.</div>';
+          return;
+        }
+        el.innerHTML = steps.slice(0, count).map((s) =>
+          '<div class="trace-item" data-tone="' + s.tone + '">' +
+            '<div class="trace-top mono">' +
+              '<span class="trace-cmd">' + escapeHtml(s.tag + ' · ' + s.label) + '</span>' +
+              '<span class="trace-cost">' + escapeHtml(s.cost) + '</span>' +
+            '</div>' +
+            (s.feat ? '<span class="trace-feat mono">' + escapeHtml(s.feat) + '</span>' : '') +
+            '<div class="trace-desc">' + escapeHtml(s.detail) + '</div>' +
+          '</div>'
+        ).join('');
+      }
+
+      function renderRace() {
+        const sc = raceScenarios[activeRaceIdx];
+        raceExplainerEl.innerHTML =
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-coral);">The Hidden Bottleneck</div>' +
+            '<div class="explain-text">' + escapeHtml(sc.bottleneck) + '</div>' +
+          '</div>' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-blue);">What microPi Changes</div>' +
+            '<div class="explain-text">' + escapeHtml(sc.mechanism) + '</div>' +
+          '</div>' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-emerald);">Real-World Impact</div>' +
+            '<div class="explain-text">' + escapeHtml(sc.impact) + '</div>' +
+          '</div>';
+        raceTakeawayEl.textContent = sc.takeaway;
+
+        const stdC = Math.min(raceTick, sc.std.length);
+        const upiC = Math.min(raceTick, sc.upi.length);
+        renderTraceList(stdStepsEl, sc.std, stdC);
+        renderTraceList(upiStepsEl, sc.upi, upiC);
+
+        const stdPct = Math.round((stdC / sc.std.length) * 100);
+        const upiPct = Math.round((upiC / sc.upi.length) * 100);
+
+        stdPctEl.textContent = stdPct + '%';
+        upiPctEl.textContent = upiPct + '%';
+        stdBarEl.style.width = stdPct + '%';
+        upiBarEl.style.width = upiPct + '%';
+
+        stdTurnsEl.textContent = stdC + ' / ' + sc.std.length + ' steps';
+        upiTurnsEl.textContent = upiC + ' / ' + sc.upi.length + ' steps' + (upiC === sc.upi.length ? ' · DONE' : '');
+        stdMetricEl.textContent = stdC > 0 ? sc.std[stdC - 1].cost : '0';
+        upiMetricEl.textContent = upiC > 0 ? sc.upi[upiC - 1].cost : '0';
+
+        if (upiC === sc.upi.length) {
+          raceVictoryEl.classList.add('show');
+          raceVictoryEl.innerHTML =
+            '<span>' + escapeHtml(sc.victory) + '</span>' +
+            '<span class="tag tag-emerald mono">microPi finished</span>';
+        } else {
+          raceVictoryEl.classList.remove('show');
+        }
+      }
+
+      racePlayBtn.addEventListener('click', () => {
+        const sc = raceScenarios[activeRaceIdx];
+        const maxSteps = Math.max(sc.std.length, sc.upi.length);
+        if (raceTimer !== null) {
+          stopRace();
+          return;
+        }
+        if (raceTick >= maxSteps) raceTick = 0;
+        racePlayLabel.textContent = 'Pause';
+        raceTimer = setInterval(() => {
+          raceTick++;
+          renderRace();
+          if (raceTick >= maxSteps) stopRace();
+        }, 900);
+      });
+
+      document.getElementById('race-step').addEventListener('click', () => {
+        stopRace();
+        const sc = raceScenarios[activeRaceIdx];
+        if (raceTick < Math.max(sc.std.length, sc.upi.length)) {
+          raceTick++;
+          renderRace();
+        }
+      });
+
+      document.getElementById('race-reset').addEventListener('click', () => {
+        stopRace();
+        raceTick = 0;
+        renderRace();
+      });
+
+      // ---------------------------------------------------------------------
+      // TAB 2: 7 CORE ADVANTAGES EXPLAINED
+      // ---------------------------------------------------------------------
+      const pillars = [
+        {
+          color: 'blue', badge: '15 ms start', title: 'Single Static Go Binary vs. Node.js',
+          what: 'A single self-contained executable (upi) compiled from Go (CGO_ENABLED=0) with zero runtime dependencies — no Node.js, npm, or Python environment needed.',
+          problem: 'Node-based agents take ~245–284 ms just to boot, idle at 120–140 MiB RAM, and slow to a crawl when streaming large file writes (a 200 KB write takes 29 s and 581 MiB peak RAM).',
+          solution: 'Built on PiG (Pi in Go), microPi starts in ~15 ms, uses 53–58 MiB RAM, spends 4–7x less CPU per turn, and streams the same 200 KB write in 131 ms (220x faster).',
+          steps: [
+            { title: 'Zero install friction', text: 'One curl command drops a single verified binary into ~/.local/bin/upi.' },
+            { title: 'In-process features', text: 'Checks, docsearch, Hub, subagents, and workflows run in the same Go binary — no sidecar IPC latency.' },
+            { title: 'Instant TUI feel', text: 'First TUI frame renders in 18 ms (vs. 268 ms); first streamed answer line appears in 0.4–0.6 ms.' }
+          ],
+          why: 'Keeping core mechanics inside one native binary removes per-turn overhead and lets you invoke upi inside git hooks, scripts, and remote SSH boxes effortlessly.',
+          traceTitle: 'Buffon benchmark (Pi 1.3.0 vs. upi 0.2)',
+          traceHtml:
+            '<span class="syn-cmd">$ time upi -p "ping"</span>\n' +
+            '<span class="syn-ok">wall: 15 ms</span>  <span class="syn-muted">|</span>  <span class="syn-blue">RSS: 53 MiB</span>  <span class="syn-muted">(Pi 1.3.0: 284 ms / 123 MiB)</span>\n\n' +
+            '<span class="syn-muted"># 200 KB write call, streamed 16 chars at a time:</span>\n' +
+            '<span class="syn-err">Pi 1.3.0 (Node):  29,000 ms  |  581 MiB peak</span>\n' +
+            '<span class="syn-ok">upi 0.2  (Go):       131 ms  |   61 MiB peak   (220x faster)</span>'
+        },
+        {
+          color: 'emerald', badge: '10 languages', title: 'Background Compiler Checks After Every Edit',
+          what: 'Automatic, non-blocking type/syntax checking (and project linters) wired directly into edit, write, and mutating bash commands across 10 languages plus AMD RDNA4 GPU ISA.',
+          problem: 'Normally an agent only discovers it broke compilation when it later decides to run a build — often after writing more broken code on top. Running a full LSP like rust-analyzer eats gigabytes of RAM and stalls.',
+          solution: 'microPi captures pre-existing errors in the background when a file is read, runs the fastest native compiler after every edit, and injects ONLY the newly introduced errors before the next model turn.',
+          steps: [
+            { title: '1. Baseline on read', text: 'Reading a file records existing compiler errors in the background (matched by file/kind/message, not fragile line numbers).' },
+            { title: '2. Non-blocking check', text: 'edit returns instantly while go build/vet, cargo check, tsc, clang, ty, etc. run in an isolated process group.' },
+            { title: '3. Diff-filtered feedback', text: 'Only brand-new errors reach the model before its next request; project linters (clippy, ruff, Biome) report once before finish.' }
+          ],
+          why: 'On Moebius (443 Rust files), microPi reported an introduced type error in 3 s; rust-analyzer reported nothing after 84 s while consuming 3.2 GB RAM.',
+          traceTitle: 'Live flow: Background checks (Go, Rust, TS, C/C++/HIP, Python, Shell, Luau, JSON/TOML/YAML)',
+          traceHtml:
+            '<span class="syn-blue">1. read auth.go</span>        <span class="syn-muted">-> pre-edit baseline captured asynchronously</span>\n' +
+            '<span class="syn-cmd">2. edit auth.go</span>        <span class="syn-muted">-> returns immediately (never blocks the turn)</span>\n' +
+            '<span class="syn-ok">3. go build + go vet</span>   <span class="syn-muted">-> superseded automatically if another edit arrives</span>\n' +
+            '<span class="syn-err">4. [new diagnostic]</span>    <span class="syn-warn">caller.go:42: undefined: tokenExpiry</span>\n' +
+            '<span class="syn-muted">   (3 pre-existing errors in legacy.go stayed hidden — zero noise)</span>'
+        },
+        {
+          color: 'orange', badge: '-21% refusals', title: 'Smarter Edits, Early Tool Start & Recovery',
+          what: 'Four harness upgrades that stop wasted turns caused by strict read guards, whitespace mismatches, sequential streaming waits, and cut-off outputs.',
+          problem: 'In real sessions, read-before-edit guards refused 21% of edits on files seen via grep/cat; whitespace drift broke patches; read-only tools waited idle until the LLM finished streaming; and max-output cutoffs ended runs.',
+          solution: 'Exact unique edits apply immediately, indentation mismatches auto-align via seek_sequence, read-only tools start while the model is still streaming, and cut-off answers automatically resume.',
+          steps: [
+            { title: 'Smart Edit Matching', text: 'Unique matches apply directly; whitespace drift re-indents via seek_sequence; true misses return the 20 closest lines with line numbers; sed -i gets diffs + checks.' },
+            { title: 'Early Tool Start', text: 'read, ls, grep, find, project_search, and proven read-only bash (git status/diff, cat, rg) start running the moment their arguments finish streaming.' },
+            { title: 'Cut-Off Recovery', text: 'If a response hits the model output token limit mid-answer, microPi tells the model and continues automatically (stepping thinking down 1 level, up to 3x).' }
+          ],
+          why: 'Eliminates the most frustrating mechanical failure modes in coding agents without weakening file safety.',
+          traceTitle: 'What happens on an edit mismatch or streaming tool call',
+          traceHtml:
+            '<span class="syn-cmd">[streaming] read("coding/session.go")</span>  <span class="syn-ok">-> started BEFORE LLM finishes message</span>\n' +
+            '<span class="syn-blue">[edit] oldText has 2 spaces instead of tab</span> <span class="syn-ok">-> seek_sequence re-indents &amp; applies</span>\n' +
+            '<span class="syn-warn">[edit miss]</span> <span class="syn-muted">-> returns 20 closest lines + first differing line (no extra read turn)</span>\n' +
+            '<span class="syn-cmd">[bash] sed -i "s/foo/bar/" app.go</span>      <span class="syn-ok">-> diff shown + background check started</span>'
+        },
+        {
+          color: 'cyan', badge: '0.04 ms', title: 'project_search (docsearch) + In-Process Cache',
+          what: 'A built-in local code and documentation search engine using BM25 ranking + a symbol reference graph stored in a memory-mapped (mmap) index — zero LLM or embedding API calls.',
+          problem: 'Plain text grep treats a comment, a test assertion, and a function definition identically — putting the actual definition first only 55% of the time (and doc answers in Top 3 only 40%).',
+          solution: 'docsearch splits code at real definitions (Go, Rust, C/C++/HIP, Python, TS/JS, Shell) and ranks definitions plus docs in 0.03–0.05 ms on 27,000 files, hitting 83% Top-1 / 97% Top-3.',
+          steps: [
+            { title: 'Definition-first ranking', text: 'Understands code structure and cross-references so searching a symbol lands on its declaration first.' },
+            { title: 'Sub-millisecond mmap index', text: 'Built once in ~/.cache/docsearch and memory-mapped by every future upi process; edited files become searchable within 1 second.' },
+            { title: 'In-process grep/find cache', text: 'Optional built-in grep/find cache up to 64 MB in RAM (find glob in 1.4 ms vs. 16 ms fd) and auto-invalidate after every bash command.' }
+          ],
+          why: 'Landing on the right definition on turn 1 saves 1–3 exploratory search turns and keeps noisy grep dumps out of your context window.',
+          traceTitle: 'docsearch vs. grep (60 doc questions + 60 function lookups)',
+          traceHtml:
+            '<span class="syn-cmd">project_search("SessionManager")</span>\n' +
+            '<span class="syn-ok">  #1 coding/session.go:44       type SessionManager struct ...  (0.04 ms)</span>\n' +
+            '<span class="syn-blue">  #2 coding/session_bind.go:18  func (s *Session) Bind(...)</span>\n\n' +
+            '<span class="syn-muted">Hit rate:</span>  <span class="syn-warn">grep 55% Top-1</span>  ->  <span class="syn-ok">project_search 83% Top-1 / 97% Top-3</span>'
+        },
+        {
+          color: 'amber', badge: 'alt+j Hub', title: 'Unified Hub & wait Instead of sleep Polling',
+          what: 'One shared background orchestration hub for both long-running shell commands (bg1, bg2...) and hierarchical subagents (sub1, sub2...) — accessible in TUI (alt+j) and Desktop (Hub tab).',
+          problem: 'Synchronous command timeouts kill long builds mid-way, forcing models into blind "sleep 295; tail build.log" loops (3.2 h wasted in real sessions). Meanwhile, bash jobs and subagents are usually disconnected.',
+          solution: 'Any command still running at 120 s moves cleanly to the background instead of dying. Finished jobs and subagents wake the parent automatically, and you can inspect live output or steer any agent directly.',
+          steps: [
+            { title: 'Auto-background, never kill', text: 'Commands reaching 120 s (or timeout) continue as bg jobs; only explicit background:true commands respect kill timeouts.' },
+            { title: 'Smart wait + Sleep Guard', text: 'wait blocks only until a job ends (and nudges the model to do other work if nothing finishes); sleeps >120 s are rejected.' },
+            { title: 'One Hub for Jobs + Agents', text: 'Press alt+j in upi (or open the Hub tab in Desktop) to inspect live logs/transcripts, steer an agent (m), or stop it cleanly (x).' }
+          ],
+          why: 'Replaces brittle polling hacks with an event-driven architecture where builds and parallel agents wake the session at the exact moment results are ready.',
+          traceTitle: 'Unified Hub view (TUI alt+j & Desktop Hub tab)',
+          traceHtml:
+            '<span class="syn-blue">Hub</span>  <span class="syn-ok">2 running</span> · <span class="syn-warn">1 idle</span> · <span class="syn-muted">1 ended</span>\n' +
+            '<span class="syn-warn">› ● bg1</span>    running   1m 42s   <span class="syn-cmd">cargo test --workspace</span>\n' +
+            '<span class="syn-ok">  ● sub1</span>   idle      2m 15s   [orchestrator] Feature Rollout\n' +
+            '<span class="syn-blue">    └ ● sub2</span> running 0m 54s   [implementer]  worktree/wt-sub2\n' +
+            '<span class="syn-muted">Enter: live output/transcript · m: steer/message · x: stop</span>'
+        },
+        {
+          color: 'teal', badge: '-60% size', title: 'Prompt-Cache-Safe Context Hygiene',
+          what: 'Three coordinated context optimizations — 128k cap, 8-step tool-result pruning, and background compaction-ahead — engineered specifically so the LLM provider prompt cache stays warm.',
+          problem: 'Large 1M context windows let sessions silently balloon to hundreds of KB per turn. Standard compaction then freezes the agent for 14–95 s, pays 54k uncached input tokens, and drops ~83% of task constraints.',
+          solution: 'microPi prunes old tool outputs in 8-turn blocks (60% smaller requests), pre-builds compaction summaries in the background off the cached prefix (8.4k vs. 54k tokens), and pins your original task word-for-word.',
+          steps: [
+            { title: '8-Step Pruning (at 40k)', text: 'Shortens old tool outputs (>2,000 chars) in steps of 8 so the prompt prefix stays byte-identical for 7 turns at a time.' },
+            { title: 'Compaction-Ahead (at 108k)', text: 'Starts summarizing 15% below the 128k cap in the background as a continuation of the cached prefix — 0 s stall when swapped.' },
+            { title: 'Verbatim Task Pinning', text: 'Preserves up to 16,000 chars of your original user instructions word-for-word alongside the summary, guarded by a CI prefix test.' }
+          ],
+          why: 'Cuts latency and token bills dramatically on long coding sessions while stopping the model from forgetting your constraints after compaction.',
+          traceTitle: '100-Turn Resumed Session (measured)',
+          traceHtml:
+            '<span class="syn-warn">Stock Pi request:</span>  590 KB  <span class="syn-muted">|</span>  Compaction: <span class="syn-err">14–95 s stall · 54k new tokens</span>\n' +
+            '<span class="syn-ok">microPi request:</span>   237 KB  <span class="syn-muted">|</span>  Compaction: <span class="syn-ok">0 s stall     · 8.4k new tokens</span>\n' +
+            '<span class="syn-blue">Task pinning:</span>      Original user prompts preserved verbatim up to 16,000 chars'
+        },
+        {
+          color: 'sky', badge: 'SSH Native', title: 'Native SSH Remote & Zero-Electron Desktop',
+          what: 'First-class remote execution over SSH (/remote host:folder in CLI, or 1-click remote daemon auto-tunnels in microPi-Desktop) with all harness smarts preserved.',
+          problem: 'Typical remote plugins swap out tools for bare SSH wrappers — breaking prompt caches, losing edit matching and background jobs, and leaving orphan processes behind on abort.',
+          solution: 'upi keeps one persistent SSH ControlMaster connection and identical tool schemas; microPi-Desktop starts upi-daemon on any ~/.ssh/config host and opens an automatic loopback tunnel.',
+          steps: [
+            { title: 'Single SSH ControlMaster', text: 'One login per host; every remote command runs in its own process group so aborting cleans up the remote machine too.' },
+            { title: 'Warm prompt cache', text: 'Tool declarations stay identical when switching to /remote — no cache reset mid-session.' },
+            { title: 'Desktop GPU workflow', text: 'Copy static upi-daemon to a Linux/GPU server, pick "ssh: host" in microPi-Desktop, and work with full Hub/PTY/UI locally.' }
+          ],
+          why: 'Makes coding on remote Linux or GPU boxes feel indistinguishable from working on your local laptop.',
+          traceTitle: 'CLI & Desktop Remote Workflow',
+          traceHtml:
+            '<span class="syn-cmd">/remote gpu-box:~/projects/radiance</span>\n' +
+            '<span class="syn-ok">⇄ gpu-box:/home/dev/projects/radiance</span>  <span class="syn-muted">(single SSH ControlMaster)</span>\n' +
+            '<span class="syn-blue">• Tool schemas unchanged</span> -> prompt cache stays 100% warm\n' +
+            '<span class="syn-blue">• Desktop:</span> picking "ssh: gpu-box" launches remote upi-daemon + loopback tunnel'
+        }
+      ];
+
+      let activePillarIdx = 0;
+      const pillarListEl = document.getElementById('pillar-list');
+      const pillarDetailEl = document.getElementById('pillar-detail');
+
+      function renderPillars() {
+        pillarListEl.innerHTML = '';
+        pillars.forEach((p, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pillar-btn';
+          btn.dataset.active = idx === activePillarIdx ? 'true' : 'false';
+          btn.dataset.color = p.color;
+          btn.innerHTML =
+            '<span style="font-size:13px;font-weight:600;line-height:1.3;">' + escapeHtml(p.title) + '</span>' +
+            '<span class="pillar-badge mono">' + escapeHtml(p.badge) + '</span>';
+          btn.addEventListener('click', () => {
+            activePillarIdx = idx;
+            renderPillars();
+          });
+          pillarListEl.appendChild(btn);
+        });
+
+        const p = pillars[activePillarIdx];
+        pillarDetailEl.innerHTML =
+          '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--mp-border);">' +
+            '<h3 style="margin:0;font-size:18px;font-weight:800;letter-spacing:-0.02em;color:var(--mp-ink);">' + escapeHtml(p.title) + '</h3>' +
+            '<span class="tag tag-blue mono">' + escapeHtml(p.badge) + '</span>' +
+          '</div>' +
+          '<div class="callout callout-cyan">' +
+            '<strong>What it is:</strong> ' + escapeHtml(p.what) +
+          '</div>' +
+          '<div class="two-col">' +
+            '<div class="callout callout-coral">' +
+              '<div style="font-weight:700;margin-bottom:4px;color:var(--mp-coral);">Why Standard Agents Struggle</div>' +
+              '<div>' + escapeHtml(p.problem) + '</div>' +
+            '</div>' +
+            '<div class="callout callout-emerald">' +
+              '<div style="font-weight:700;margin-bottom:4px;color:var(--mp-emerald);">What microPi Does Instead</div>' +
+              '<div>' + escapeHtml(p.solution) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:8px;">' +
+            '<div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--mp-ink-2);">How it works under the hood</div>' +
+            '<div class="mech-list">' +
+              p.steps.map((st) =>
+                '<div class="mech-step">' +
+                  '<div class="mech-num">' + escapeHtml(st.title) + '</div>' +
+                  '<div style="font-size:12px;color:var(--mp-ink-2);line-height:1.45;">' + escapeHtml(st.text) + '</div>' +
+                '</div>'
+              ).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="code-box">' +
+            '<div class="code-box-head mono"><span>' + escapeHtml(p.traceTitle) + '</span><span>upi 0.2</span></div>' +
+            '<pre class="mono">' + p.traceHtml + '</pre>' +
+          '</div>' +
+          '<div class="callout">' +
+            '<strong>Why this is necessary (not optional bloat):</strong> ' + escapeHtml(p.why) +
+          '</div>';
+      }
+
+      // Context Bar Visualizer
+      const ctxSlider = document.getElementById('ctx-slider');
+      const ctxTokenLabel = document.getElementById('ctx-token-label');
+      const ctxBar = document.getElementById('ctx-bar');
+      const ctxStatusCards = document.getElementById('ctx-status-cards');
+
+      function renderContextSim() {
+        const tokens = parseInt(ctxSlider.value, 10);
+        ctxTokenLabel.textContent = tokens.toLocaleString('en-US') + ' tokens';
+
+        const pruning = tokens >= 40000;
+        const preComp = tokens >= 108000 && tokens < 128000;
+        const compacted = tokens >= 128000;
+
+        let segActive, segPinned, segPruned, segBg, segSaved;
+        if (compacted) {
+          segActive = 20; segPinned = 14; segPruned = 6; segBg = 0; segSaved = 60;
+        } else if (preComp) {
+          segActive = 32; segPinned = 12; segPruned = 14; segBg = 12; segSaved = 30;
+        } else if (pruning) {
+          segActive = 36; segPinned = 10; segPruned = 18; segBg = 0; segSaved = 36;
+        } else {
+          const fill = Math.max(12, Math.round((tokens / 40000) * 58));
+          segActive = Math.round(fill * 0.78);
+          segPinned = fill - segActive;
+          segPruned = 0; segBg = 0; segSaved = 100 - fill;
+        }
+
+        ctxBar.innerHTML =
+          '<div class="mem-seg" style="width:' + segActive + '%;background:linear-gradient(90deg,#2563eb,#3b82f6);">' + (segActive >= 14 ? segActive + '%' : '') + '</div>' +
+          '<div class="mem-seg" style="width:' + segPinned + '%;background:#10b981;">' + (segPinned >= 10 ? 'Task' : '') + '</div>' +
+          '<div class="mem-seg" style="width:' + segPruned + '%;background:#06b6d4;">' + (segPruned >= 12 ? 'Pruned' : '') + '</div>' +
+          '<div class="mem-seg" style="width:' + segBg + '%;background:#f59e0b;">' + (segBg >= 10 ? 'BG' : '') + '</div>' +
+          '<div class="mem-seg" style="width:' + segSaved + '%;background:rgba(148,163,184,0.22);color:var(--mp-ink-2);">' + (segSaved >= 18 ? (pruning || compacted ? 'Saved' : 'Free') : '') + '</div>';
+
+        const stdKb = Math.round((tokens / 1000) * 5.9);
+        const upiKb = compacted ? 85 : (pruning ? Math.round(stdKb * 0.4) : stdKb);
+
+        const cards = [
+          {
+            title: 'toolResultPruning (at 40k)',
+            tag: pruning ? 'ACTIVE (8-step blocks)' : 'Standby (< 40k)',
+            cls: pruning ? 'tag-cyan' : 'tag-blue',
+            desc: pruning
+              ? 'Old outputs (>2,000 chars) shrink to one-line notes. Payload: ~' + upiKb + ' KB vs. ~' + stdKb + ' KB while keeping the prompt cache hot.'
+              : 'Below 40k tokens the full history stays untouched with zero overhead.'
+          },
+          {
+            title: 'Compaction-Ahead (at 108k)',
+            tag: compacted ? 'SWAPPED IN (0 s)' : (preComp ? 'RUNNING IN BACKGROUND' : 'Waiting for 108k'),
+            cls: compacted ? 'tag-emerald' : (preComp ? 'tag-amber' : 'tag-blue'),
+            desc: compacted
+              ? 'Pre-built summary swapped in immediately at 128k — zero 14–95 s freeze.'
+              : (preComp
+                ? 'Builds summary asynchronously off the cached prefix (~8.4k vs. 54k new input tokens).'
+                : 'Triggers automatically 15% below the 128k compaction cap.')
+          },
+          {
+            title: 'Task Pinning (Verbatim)',
+            tag: compacted ? 'Preserved word for word' : 'Active in history',
+            cls: 'tag-emerald',
+            desc: compacted
+              ? 'Up to 16,000 chars of your original user messages remain verbatim alongside the summary.'
+              : 'Prevents constraint drift across multi-hour coding sessions.'
+          }
+        ];
+
+        ctxStatusCards.innerHTML = cards.map((c) =>
+          '<div class="subcard" style="display:flex;flex-direction:column;gap:7px;">' +
+            '<div style="font-size:13px;font-weight:700;color:var(--mp-ink);">' + c.title + '</div>' +
+            '<div><span class="tag ' + c.cls + ' mono">' + c.tag + '</span></div>' +
+            '<div style="font-size:12px;color:var(--mp-ink-2);line-height:1.45;">' + c.desc + '</div>' +
+          '</div>'
+        ).join('');
+      }
+      ctxSlider.addEventListener('input', renderContextSim);
+
+      // ---------------------------------------------------------------------
+      // TAB 3: SUBAGENTS, HUB & WORKFLOWS (EXPLAIN + PLAYGROUND)
+      // ---------------------------------------------------------------------
+      const wfCheatCards = [
+        { id: 'grill', cmd: '/grill-me', when: 'Specs are fuzzy — interview me first with structured options.' },
+        { id: 'plan', cmd: '/plan', when: 'Risky refactor — analyze read-only and wait for my approval.' },
+        { id: 'goal', cmd: '/goal', when: 'Clear target — keep looping until tests + verifier pass.' },
+        { id: 'teamwork', cmd: '/teamwork', when: 'Large multi-part build — split across parallel worktrees.' },
+        { id: 'deep', cmd: '/deep', when: 'Hard architecture/bug — max thinking + independent critic.' }
+      ];
+
+      const wfModes = [
+        { id: 'hub', label: 'Unified Hub & Subagents' },
+        { id: 'grill', label: '/grill-me & ask_question' },
+        { id: 'plan', label: '/plan (Read-Only + Gate)' },
+        { id: 'goal', label: '/goal (Autonomous + Verifier)' },
+        { id: 'teamwork', label: '/teamwork (3-Tier + Worktrees)' },
+        { id: 'deep', label: '/deep (Max Thinking + Challenger)' }
+      ];
+
+      const wfExplanations = {
+        hub: {
+          what: 'A persistent subagent runtime built directly onto microPi\'s background job Hub. Subagents run as idle-capable actors (8 built-in roles plus custom agents/*.md), persist their own JSONL transcripts, and communicate via an asynchronous Hub mailbox.',
+          why: 'Most CLI agents spawn one-shot sub-processes you cannot steer, cannot reuse for follow-ups, and cannot see alongside running builds. Re-spawning from scratch burns context every time.',
+          how: 'Every subagent appears in the same Hub tree (TUI alt+j and Desktop Hub tab) alongside bash jobs. Send a message (m) to steer a running agent or wake an idle one, or isolate writes in a git worktree.',
+          trigger: 'Tools: invoke_subagent, send_message, manage_subagents, define_subagent · UI: alt+j (TUI) or Hub tab (Desktop)'
+        },
+        grill: {
+          what: 'An interactive design interview powered by the native ask_question UI primitive (single/multi-select, recommended defaults, write-in answers, and step navigation in both TUI and Desktop).',
+          why: 'When requirements are ambiguous, coding agents either guess silently and build the wrong thing, or dump 10 unstructured questions in plain text that are tedious to answer.',
+          how: 'Typing /grill-me switches the session into interview mode where the agent resolves open design decisions via structured clickable cards before writing a single line of code.',
+          trigger: 'Command: /grill-me <topic> · Also reused automatically by /plan approval gates and /teamwork merge conflicts'
+        },
+        plan: {
+          what: 'A strict read-only planning mode that produces persisted session artifacts (plan.md + plan.json under ~/.micropi/agent/artifacts/<session-id>/) and pauses at an Approval Gate.',
+          why: 'Prompt-only "plan modes" in other tools frequently leak edits or mutating bash commands when the model gets eager. And plans buried in chat scroll away after compaction.',
+          how: 'microPi enforces read-only mode at the harness level inside OnToolCall: edit, write, mutating bash commands, and write-capable subagents are hard-blocked until you approve the plan.',
+          trigger: 'Command: /plan <task> · Approve in TUI dialog or Desktop Workflow tab ("Approve & Start")'
+        },
+        goal: {
+          what: 'An autonomous continuation loop for well-defined engineering objectives: the agent works across rounds until real verification commands AND an independent verifier subagent confirm every criterion.',
+          why: 'Agents routinely stop early ("I implemented the fix, you can run tests now") or claim success after checking only a happy path — especially after context compaction.',
+          how: 'The goal artifact (goal.json) stays pinned across compaction. OnAgentBeforeSettle intercepts premature stops, goal_complete runs your verify commands + a fresh verifier subagent, and configurable guardrails cap rounds, duration, and cost.',
+          trigger: 'Command: /goal <objective> · Guardrails configurable in Settings (maxRounds, maxDurationMin, maxCostUSD)'
+        },
+        teamwork: {
+          what: 'A 3-tier multi-agent topology: Root Sentinel (read-only user liaison) -> Orchestrator (task board manager) -> parallel Workers coding in isolated git worktrees.',
+          why: 'If the main agent writes code directly while managing workers, your chat locks up and parallel agents overwrite each other\'s edits in the same working tree.',
+          how: 'The Sentinel blocks its own file writes so you can always talk to it. A Watchdog monitors stalls (45s check / 5m recovery), workers update shared team-board.json, and team_merge_worktree squash-merges cleanly — rolling back and escalating via ask_question on conflicts.',
+          trigger: 'Command: /teamwork <project> · Live board in Desktop Workflow tab & agent tree in Hub tab'
+        },
+        deep: {
+          what: 'Deliberative deep-reasoning mode that elevates the model to maximum thinking effort and automatically runs an independent challenger subagent critique before returning the final answer.',
+          why: 'On subtle concurrency bugs or architecture trade-offs, a single generation pass easily anchors on its first assumption and misses edge cases.',
+          how: 'Toggling /deep (or the Desktop Deep chip) saves your current thinking level, switches to max, lets the model draft, runs a fresh challenger critic inside OnAgentBeforeSettle to attack flaws, then restores your thinking level afterwards.',
+          trigger: 'Command: /deep [prompt] · Desktop: Deep toggle chip right next to Thinking in the chat bar'
+        }
+      };
+
+      let activeWf = 'hub';
+
+      const hubNodes = [
+        {
+          id: 'bg1', kind: 'bash', parent: null, status: 'running', role: 'cargo test --workspace', elapsed: '1m 42s',
+          transcript: [
+            { cls: 'syn-cmd', text: '$ cargo test --workspace' },
+            { cls: 'syn-muted', text: 'Compiling micropi-core v0.2.1' },
+            { cls: 'syn-ok', text: 'test index::bm25_ranking ... ok' },
+            { cls: 'syn-ok', text: 'test checks::diff_filter ... ok' },
+            { cls: 'syn-warn', text: '(running in background — Hub wakes session on exit)' }
+          ]
+        },
+        {
+          id: 'sub1', kind: 'subagent', parent: null, status: 'idle', role: 'orchestrator · Feature Rollout', elapsed: '2m 15s',
+          transcript: [
+            { cls: 'syn-blue', text: '[role] orchestrator | tier=strong | workspace=inherit' },
+            { cls: 'syn-cmd', text: '[tool] team_task_create -> created T1, T2 in team-board.json' },
+            { cls: 'syn-ok', text: '[hub] status: idle (auto-wakes on message or child report)' }
+          ]
+        },
+        {
+          id: 'sub2', kind: 'subagent', parent: 'sub1', status: 'running', role: 'implementer · API Endpoints', elapsed: '0m 54s',
+          transcript: [
+            { cls: 'syn-blue', text: '[worktree] .micropi/worktrees/sub2 (branch wt/sub2)' },
+            { cls: 'syn-cmd', text: '[tool] edit internal/daemon/server.go (+42 lines)' },
+            { cls: 'syn-ok', text: '[bg-check] go vet: 0 new errors' },
+            { cls: 'syn-muted', text: '[assistant] Adding race tests in daemon_test.go...' }
+          ]
+        },
+        {
+          id: 'sub3', kind: 'subagent', parent: 'sub1', status: 'idle', role: 'verifier · Independent Audit', elapsed: '0m 28s',
+          transcript: [
+            { cls: 'syn-blue', text: '[role] verifier | fresh context | read-only + test runner' },
+            { cls: 'syn-cmd', text: '[tool] bash: go test -race ./coding/workflows/...' },
+            { cls: 'syn-ok', text: '[result] 5/5 race tests passed. Zero PiG parity regressions.' }
+          ]
+        }
+      ];
+      let selectedHubId = 'sub2';
+
+      let grillChoice = 'Option A: Integrated Workbench (Hub + Workflow Tab)';
+      let grillWriteIn = '';
+      let grillSubmitted = false;
+
+      const planGuardTests = [
+        { tool: 'read', arg: 'coding/session.go', allowed: true, reason: 'Allowed: Read access for architecture analysis.' },
+        { tool: 'project_search', arg: '"WorkflowController"', allowed: true, reason: 'Allowed: Read-only docsearch lookup (0.04 ms).' },
+        { tool: 'bash', arg: 'git diff --stat', allowed: true, reason: 'Allowed: Passed read-only bash classification.' },
+        { tool: 'edit', arg: 'coding/session.go', allowed: false, reason: 'BLOCKED by OnToolCall: Mutating tools are hard-blocked during /plan.' },
+        { tool: 'bash', arg: 'sed -i "s/a/b/" file.go', allowed: false, reason: 'BLOCKED: Mutating bash command rejected in strict read-only /plan mode.' },
+        { tool: 'invoke_subagent', arg: 'type_name="research"', allowed: true, reason: 'Allowed: Read-only research subagent may explore in parallel.' },
+        { tool: 'invoke_subagent', arg: 'type_name="implementer"', allowed: false, reason: 'BLOCKED: Write-capable subagents stay locked until the Approval Gate passes.' }
+      ];
+      let lastPlanIdx = 3;
+      let planApproved = false;
+
+      let goalRound = 1;
+      const goalRounds = [
+        {
+          round: 1, phase: 'Implementation', pct: 35, cost: '$0.04',
+          note: 'The agent writes code and attempts to finish without running verification.',
+          hook: '[OnAgentBeforeSettle] Intercepted -> "goal_complete was not called. Keep going and verify!"',
+          hookTone: 'syn-warn'
+        },
+        {
+          round: 2, phase: 'Verify Commands', pct: 68, cost: '$0.07',
+          note: 'Agent calls goal_complete. microPi automatically executes all verification commands (go test -race) -> 1 test fails.',
+          hook: '[goal_complete] Rejected -> test failure fed back; agent fixes the edge case.',
+          hookTone: 'syn-err'
+        },
+        {
+          round: 3, phase: 'Independent Verifier', pct: 100, cost: '$0.10',
+          note: 'All verification commands pass! microPi also launches a fresh independent verifier subagent to audit every criterion in goal.json.',
+          hook: '[verifier] PASS -> Goal verified and complete (guardrails: 3/20 rounds, $0.10/$5.00).',
+          hookTone: 'syn-ok'
+        }
+      ];
+
+      const teamTasks = [
+        { id: 'T1', title: 'Unified Hub API & Mailbox', owner: 'sub2 (wt/sub2)', state: 'merged' },
+        { id: 'T2', title: 'Desktop Hub Tree & Transcripts', owner: 'sub4 (wt/sub4)', state: 'in_progress' },
+        { id: 'T3', title: 'End-to-End Race Tests', owner: 'sub5 (wt/sub5)', state: 'conflict' }
+      ];
+      let teamConflictResolved = false;
+
+      let deepStep = 0;
+      const deepSteps = [
+        { title: '1. Thinking Elevation', badge: 'Thinking -> max', color: 'tag-blue', desc: 'microPi elevates thinking to max and injects a structured multi-pass reasoning guide.' },
+        { title: '2. Initial Draft', badge: 'Draft complete', color: 'tag-cyan', desc: 'The main model builds a thorough architecture proposal covering edge cases.' },
+        { title: '3. Challenger Pass', badge: 'Subagent: challenger', color: 'tag-amber', desc: 'Before settling, an independent challenger subagent critiques assumptions, race conditions, and gaps.' },
+        { title: '4. Final Answer & Reset', badge: 'Thinking restored', color: 'tag-emerald', desc: 'The model incorporates the critique and microPi automatically restores your prior thinking level.' }
+      ];
+
+      const wfCheatEl = document.getElementById('wf-cheatsheet');
+      const wfPillsEl = document.getElementById('wf-pills');
+      const wfStageEl = document.getElementById('wf-stage');
+
+      function renderWfNav() {
+        wfCheatEl.innerHTML = '';
+        wfCheatCards.forEach((c) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'cheat-tile';
+          btn.dataset.active = c.id === activeWf ? 'true' : 'false';
+          btn.innerHTML =
+            '<div class="mono" style="font-size:12px;font-weight:700;color:var(--mp-blue);margin-bottom:4px;">' + c.cmd + '</div>' +
+            '<div style="font-size:12px;color:var(--mp-ink-2);line-height:1.4;">' + c.when + '</div>';
+          btn.addEventListener('click', () => {
+            activeWf = c.id;
+            renderWfNav();
+            renderWfStage();
+          });
+          wfCheatEl.appendChild(btn);
+        });
+
+        wfPillsEl.innerHTML = '';
+        wfModes.forEach((m) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pill';
+          btn.dataset.active = m.id === activeWf ? 'true' : 'false';
+          btn.textContent = m.label;
+          btn.addEventListener('click', () => {
+            activeWf = m.id;
+            renderWfNav();
+            renderWfStage();
+          });
+          wfPillsEl.appendChild(btn);
+        });
+      }
+
+      function wfExplainHeader(modeId) {
+        const ex = wfExplanations[modeId];
+        return '<div class="explain-grid">' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-cyan);">What It Does</div>' +
+            '<div class="explain-text">' + escapeHtml(ex.what) + '</div>' +
+          '</div>' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-coral);">Why Standard Agents Fail Here</div>' +
+            '<div class="explain-text">' + escapeHtml(ex.why) + '</div>' +
+          '</div>' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-emerald);">How microPi Enforces It</div>' +
+            '<div class="explain-text">' + escapeHtml(ex.how) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:var(--mp-surface-2);border:1px solid var(--mp-border);font-size:12px;">' +
+          '<span class="mono" style="color:var(--mp-ink-2);">' + escapeHtml(ex.trigger) + '</span>' +
+          '<span class="tag tag-blue mono" style="padding:2px 8px;">Interactive Demo Below</span>' +
+        '</div>';
+      }
+
+      function renderWfStage() {
+        const headerHtml = wfExplainHeader(activeWf);
+
+        if (activeWf === 'hub') {
+          const sel = hubNodes.find((n) => n.id === selectedHubId) || hubNodes[0];
+          wfStageEl.innerHTML = headerHtml +
+            '<div class="hub-grid">' +
+              '<div style="display:flex;flex-direction:column;gap:8px;">' +
+                '<div style="font-size:12px;font-weight:700;color:var(--mp-ink-2);text-transform:uppercase;letter-spacing:0.04em;">Active Jobs &amp; Subagent Tree (click any node)</div>' +
+                hubNodes.map((n) => {
+                  const dotStyle = n.status === 'running'
+                    ? 'background:var(--mp-blue);'
+                    : 'background:var(--mp-emerald);';
+                  const badgeCls = n.kind === 'bash' ? 'tag-amber' : (n.status === 'running' ? 'tag-blue' : 'tag-emerald');
+                  return '<button type="button" data-hub="' + n.id + '" class="hub-node ' + (n.parent ? 'child' : '') + '" data-selected="' + (n.id === sel.id ? 'true' : 'false') + '">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+                      '<span class="mono" style="font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:7px;">' +
+                        (n.parent ? '<span style="color:var(--mp-ink-3);">└</span>' : '') +
+                        '<span class="dot ' + (n.status === 'running' ? 'dot-pulse' : '') + '" style="' + dotStyle + '"></span>' +
+                        n.id +
+                      '</span>' +
+                      '<span class="tag ' + badgeCls + ' mono" style="padding:2px 7px;">' + n.status + ' · ' + n.elapsed + '</span>' +
+                    '</div>' +
+                    '<div style="font-size:12px;color:var(--mp-ink-2);margin-top:5px;">' + escapeHtml(n.role) + '</div>' +
+                  '</button>';
+                }).join('') +
+              '</div>' +
+              '<div class="code-box" style="display:flex;flex-direction:column;">' +
+                '<div class="code-box-head mono">' +
+                  '<span style="color:#f8fafc;font-weight:700;">Live Inspector: ' + sel.id + ' — ' + escapeHtml(sel.role) + '</span>' +
+                  '<span style="color:#6ee7b7;">' + sel.status + '</span>' +
+                '</div>' +
+                '<pre class="mono" style="flex:1;min-height:175px;">' +
+                  sel.transcript.map((l) => '<span class="' + l.cls + '">' + escapeHtml(l.text) + '</span>').join('\n') +
+                '</pre>' +
+                (sel.kind === 'subagent'
+                  ? '<form id="hub-form" style="padding:12px 14px;background:var(--mp-term-bar);border-top:1px solid rgba(148,163,184,0.12);" class="input-row">' +
+                      '<input id="hub-input" type="text" class="text-input" placeholder="Send direct Hub message / steer to ' + sel.id + ' (try waking an idle agent)..." />' +
+                      '<button type="submit" class="btn btn-primary btn-sm">Send (m)</button>' +
+                    '</form>'
+                  : '<div style="padding:10px 14px;background:var(--mp-term-bar);border-top:1px solid rgba(148,163,184,0.12);font-size:12px;color:#94a3b8;">Bash job in its own process group. Exit code and last 2 KB wake the session automatically.</div>') +
+              '</div>' +
+            '</div>';
+
+          wfStageEl.querySelectorAll('[data-hub]').forEach((b) => {
+            b.addEventListener('click', () => { selectedHubId = b.dataset.hub; renderWfStage(); });
+          });
+          const f = document.getElementById('hub-form');
+          if (f) {
+            f.addEventListener('submit', (e) => {
+              e.preventDefault();
+              const v = document.getElementById('hub-input').value.trim();
+              if (!v) return;
+              sel.transcript.push({ cls: 'syn-warn', text: '[hub-mailbox <- user] ' + v });
+              if (sel.status === 'idle') {
+                sel.status = 'running';
+                sel.transcript.push({ cls: 'syn-ok', text: '[hub] Idle subagent woken up automatically!' });
+              } else {
+                sel.transcript.push({ cls: 'syn-blue', text: '[hub] Delivered as live steer to running turn.' });
+              }
+              renderWfStage();
+            });
+          }
+          return;
+        }
+
+        if (activeWf === 'grill') {
+          const opts = [
+            { label: 'Option A: Integrated Workbench (Hub + Workflow Tab)', rec: true, desc: 'Subagents, live transcripts, and workflows right inside the existing right panel next to chat.' },
+            { label: 'Option B: Separate Full-Screen Dashboard', rec: false, desc: 'Dedicated team monitoring route separated from the main conversation.' },
+            { label: 'Option C: Minimal Status Bar', rec: false, desc: 'Compact single-line status readout without a detail inspector.' }
+          ];
+          const payload = JSON.stringify({
+            tool: 'ask_question',
+            answer: { selected: grillWriteIn ? [] : [grillChoice], writeIn: grillWriteIn || undefined }
+          }, null, 2);
+
+          wfStageEl.innerHTML = headerHtml +
+            '<div class="two-col" style="align-items:start;">' +
+              '<div class="subcard" style="display:flex;flex-direction:column;gap:12px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+                  '<span class="tag tag-blue mono">ask_question · Step 1/1</span>' +
+                  '<span style="font-size:12px;color:var(--mp-ink-2);">Native in TUI &amp; Desktop</span>' +
+                '</div>' +
+                '<div style="font-size:15px;font-weight:700;color:var(--mp-ink);">Which UI layout do you prefer for subagents and workflows?</div>' +
+                '<div style="display:flex;flex-direction:column;gap:8px;">' +
+                  opts.map((o) => {
+                    const active = !grillWriteIn && grillChoice === o.label;
+                    return '<button type="button" data-gopt="' + escapeHtml(o.label) + '" class="hub-node" data-selected="' + (active ? 'true' : 'false') + '">' +
+                      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;font-weight:700;">' +
+                        '<span>' + escapeHtml(o.label) + '</span>' +
+                        (o.rec ? '<span class="tag tag-emerald mono" style="padding:2px 7px;">Recommended</span>' : '') +
+                      '</div>' +
+                      '<div style="font-size:12px;color:var(--mp-ink-2);margin-top:4px;">' + escapeHtml(o.desc) + '</div>' +
+                    '</button>';
+                  }).join('') +
+                '</div>' +
+                '<input id="grill-writein" type="text" class="text-input" value="' + escapeHtml(grillWriteIn) + '" placeholder="Or type a custom answer (write-in)..." />' +
+                '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+                  '<button type="button" id="grill-send" class="btn btn-primary btn-sm">Submit answer</button>' +
+                  '<span style="font-size:12px;color:' + (grillSubmitted ? 'var(--mp-emerald)' : 'var(--mp-ink-2)') + ';font-weight:' + (grillSubmitted ? '700' : '400') + ';">' +
+                    (grillSubmitted ? 'Delivered structurally — zero guessing or chat ping-pong.' : 'Select an option or enter custom text.') +
+                  '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="code-box">' +
+                '<div class="code-box-head mono"><span>Structured payload received by the model</span><span>JSON</span></div>' +
+                '<pre class="mono"><span class="syn-blue">' + escapeHtml(payload) + '</span></pre>' +
+              '</div>' +
+            '</div>';
+
+          wfStageEl.querySelectorAll('[data-gopt]').forEach((b) => {
+            b.addEventListener('click', () => { grillChoice = b.dataset.gopt; grillWriteIn = ''; grillSubmitted = false; renderWfStage(); });
+          });
+          document.getElementById('grill-writein').addEventListener('input', (e) => {
+            grillWriteIn = e.target.value;
+            grillSubmitted = false;
+            renderWfStage();
+            const inp = document.getElementById('grill-writein');
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          });
+          document.getElementById('grill-send').addEventListener('click', () => { grillSubmitted = true; renderWfStage(); });
+          return;
+        }
+
+        if (activeWf === 'plan') {
+          const cur = planGuardTests[lastPlanIdx];
+          const allowedNow = planApproved || cur.allowed;
+          wfStageEl.innerHTML = headerHtml +
+            '<div class="two-col" style="align-items:start;">' +
+              '<div style="display:flex;flex-direction:column;gap:12px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<span style="font-size:13px;font-weight:700;">Test the OnToolCall Read-Only Guard live:</span>' +
+                  '<span class="tag ' + (planApproved ? 'tag-emerald' : 'tag-amber') + ' mono">' + (planApproved ? 'APPROVED' : 'READ-ONLY ACTIVE') + '</span>' +
+                '</div>' +
+                '<div class="pill-row">' +
+                  planGuardTests.map((t, i) =>
+                    '<button type="button" data-pidx="' + i + '" class="pill mono" data-active="' + (i === lastPlanIdx ? 'true' : 'false') + '">' +
+                      escapeHtml(t.tool + '(' + t.arg + ')') +
+                    '</button>'
+                  ).join('') +
+                '</div>' +
+                '<div class="code-box">' +
+                  '<div class="code-box-head mono"><span>Harness Hook Decision</span><span>' + (allowedNow ? 'ALLOW' : 'BLOCK') + '</span></div>' +
+                  '<pre class="mono">' +
+                    '<span class="syn-cmd">call: ' + escapeHtml(cur.tool + '(' + cur.arg + ')') + '</span>\n' +
+                    '<span class="' + (allowedNow ? 'syn-ok' : 'syn-err') + '">verdict: ' + (planApproved ? 'ALLOWED (after Approval Gate)' : (cur.allowed ? 'ALLOWED' : 'BLOCKED')) + '</span>\n' +
+                    '<span class="syn-muted">' + escapeHtml(planApproved ? 'File edits and implementer subagents are now unlocked.' : cur.reason) + '</span>' +
+                  '</pre>' +
+                '</div>' +
+              '</div>' +
+              '<div class="subcard" style="display:flex;flex-direction:column;gap:12px;">' +
+                '<div class="mono" style="font-size:12px;color:var(--mp-cyan);font-weight:600;">~/.micropi/agent/artifacts/&lt;session&gt;/plan.md</div>' +
+                '<div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">' +
+                  '<div><span class="tag tag-emerald mono" style="margin-right:8px;">DONE</span> Architecture &amp; data-flow audit</div>' +
+                  '<div><span class="tag tag-emerald mono" style="margin-right:8px;">DONE</span> Interfaces &amp; test strategy defined</div>' +
+                  '<div><span class="tag ' + (planApproved ? 'tag-emerald' : 'tag-amber') + ' mono" style="margin-right:8px;">' + (planApproved ? 'OPEN' : 'LOCK') + '</span> Begin implementation</div>' +
+                '</div>' +
+                '<button type="button" id="plan-gate" class="btn ' + (planApproved ? '' : 'btn-emerald') + '">' +
+                  (planApproved ? 'Return to Read-Only Plan Mode' : 'Approval Gate: Approve &amp; Start Plan') +
+                '</button>' +
+              '</div>' +
+            '</div>';
+
+          wfStageEl.querySelectorAll('[data-pidx]').forEach((b) => {
+            b.addEventListener('click', () => { lastPlanIdx = parseInt(b.dataset.pidx, 10); renderWfStage(); });
+          });
+          document.getElementById('plan-gate').addEventListener('click', () => { planApproved = !planApproved; renderWfStage(); });
+          return;
+        }
+
+        if (activeWf === 'goal') {
+          const g = goalRounds[goalRound - 1];
+          wfStageEl.innerHTML = headerHtml +
+            '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">' +
+              '<div style="font-size:13px;color:var(--mp-ink-2);">Click through the 3 rounds to watch how the harness prevents premature completion:</div>' +
+              '<div class="pill-row">' +
+                [1, 2, 3].map((r) =>
+                  '<button type="button" data-gr="' + r + '" class="pill mono" data-active="' + (r === goalRound ? 'true' : 'false') + '">Round ' + r + '</button>'
+                ).join('') +
+              '</div>' +
+            '</div>' +
+            '<div class="three-col">' +
+              '<div class="subcard">' +
+                '<div style="font-size:12px;color:var(--mp-ink-2);">Current Phase</div>' +
+                '<div style="font-size:16px;font-weight:800;color:var(--mp-blue);margin-top:4px;">' + g.phase + ' (' + g.round + '/20)</div>' +
+              '</div>' +
+              '<div class="subcard">' +
+                '<div style="font-size:12px;color:var(--mp-ink-2);">Guardrail Budget</div>' +
+                '<div class="mono" style="font-size:16px;font-weight:800;color:var(--mp-cyan);margin-top:4px;">' + g.cost + ' / $5.00</div>' +
+              '</div>' +
+              '<div class="subcard">' +
+                '<div style="font-size:12px;color:var(--mp-ink-2);">Completion Gate</div>' +
+                '<div class="mono" style="font-size:16px;font-weight:800;color:' + (goalRound === 3 ? 'var(--mp-emerald)' : 'var(--mp-amber)') + ';margin-top:4px;">' + (goalRound === 3 ? 'VERIFIED' : 'OPEN') + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="progress-track" style="height:10px;"><div class="progress-fill fill-emerald" style="width:' + g.pct + '%;"></div></div>' +
+            '<div class="code-box">' +
+              '<div class="code-box-head mono"><span>goal.json (pinned across compaction)</span><span>Round ' + g.round + '</span></div>' +
+              '<pre class="mono"><span class="syn-muted">' + escapeHtml(g.note) + '</span>\n<span class="' + g.hookTone + '">' + escapeHtml(g.hook) + '</span></pre>' +
+            '</div>';
+
+          wfStageEl.querySelectorAll('[data-gr]').forEach((b) => {
+            b.addEventListener('click', () => { goalRound = parseInt(b.dataset.gr, 10); renderWfStage(); });
+          });
+          return;
+        }
+
+        if (activeWf === 'teamwork') {
+          wfStageEl.innerHTML = headerHtml +
+            '<div class="three-col">' +
+              '<div class="callout">' +
+                '<div class="mono" style="font-weight:700;color:var(--mp-blue);margin-bottom:4px;">Tier 1 · Sentinel (Root)</div>' +
+                '<div style="font-size:12px;">Read-only liaison that always stays free to answer you. Runs a Watchdog (45s check / 5m stall recovery).</div>' +
+              '</div>' +
+              '<div class="callout callout-cyan">' +
+                '<div class="mono" style="font-weight:700;color:var(--mp-cyan);margin-bottom:4px;">Tier 2 · Orchestrator</div>' +
+                '<div style="font-size:12px;">Owns team-board.json, dispatches parallel workers, and runs squash merges via team_merge_worktree.</div>' +
+              '</div>' +
+              '<div class="callout callout-emerald">' +
+                '<div class="mono" style="font-weight:700;color:var(--mp-emerald);margin-bottom:4px;">Tier 3 · Worktree Workers</div>' +
+                '<div style="font-size:12px;">Code in isolated git worktrees so parallel edits never collide. Merge conflicts roll back cleanly and ask you.</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="subcard" style="display:flex;flex-direction:column;gap:10px;">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">' +
+                '<span class="mono" style="font-size:13px;font-weight:700;">team-board.json (Shared Task Board)</span>' +
+                '<button type="button" id="team-resolve" class="btn btn-sm ' + (teamConflictResolved ? '' : 'btn-emerald') + '">' +
+                  (teamConflictResolved ? 'Re-simulate conflict' : 'Resolve T3 conflict via ask_question') +
+                '</button>' +
+              '</div>' +
+              teamTasks.map((t) => {
+                const st = (t.id === 'T3' && teamConflictResolved) ? 'merged' : t.state;
+                const cls = st === 'merged' ? 'tag-emerald' : (st === 'conflict' ? 'tag-coral' : 'tag-blue');
+                const txt = st === 'merged' ? 'squash-merged' : (st === 'conflict' ? 'conflict -> worktree preserved' : 'in progress');
+                return '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:9px;background:var(--mp-surface);border:1px solid var(--mp-border);">' +
+                  '<div style="font-size:13px;"><strong class="mono">' + t.id + '</strong> · ' + escapeHtml(t.title) + ' <span class="mono" style="font-size:12px;color:var(--mp-ink-2);">(' + t.owner + ')</span></div>' +
+                  '<span class="tag ' + cls + ' mono">' + txt + '</span>' +
+                '</div>';
+              }).join('') +
+            '</div>';
+
+          document.getElementById('team-resolve').addEventListener('click', () => {
+            teamConflictResolved = !teamConflictResolved;
+            renderWfStage();
+          });
+          return;
+        }
+
+        if (activeWf === 'deep') {
+          wfStageEl.innerHTML = headerHtml +
+            '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">' +
+              '<div style="font-size:13px;color:var(--mp-ink-2);">Step through the 4-stage deep reasoning pipeline:</div>' +
+              '<button type="button" id="deep-next" class="btn btn-primary btn-sm">Next Step (' + (deepStep + 1) + '/4)</button>' +
+            '</div>' +
+            '<div class="four-col">' +
+              deepSteps.map((s, idx) => {
+                const active = idx === deepStep;
+                const done = idx < deepStep;
+                return '<div class="subcard" style="display:flex;flex-direction:column;gap:8px;opacity:' + (active || done ? '1' : '0.58') + ';border-color:' + (active ? 'var(--mp-blue)' : (done ? 'var(--mp-emerald)' : 'var(--mp-border)')) + ';">' +
+                  '<div style="font-size:13px;font-weight:700;">' + s.title + '</div>' +
+                  '<div><span class="tag ' + s.color + ' mono">' + s.badge + '</span></div>' +
+                  '<div style="font-size:12px;color:var(--mp-ink-2);line-height:1.45;">' + s.desc + '</div>' +
+                '</div>';
+              }).join('') +
+            '</div>';
+
+          document.getElementById('deep-next').addEventListener('click', () => {
+            deepStep = (deepStep + 1) % deepSteps.length;
+            renderWfStage();
+          });
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // TAB 4: BENCHMARKS EXPLAINED
+      // ---------------------------------------------------------------------
+      const benchCategories = [
+        {
+          id: 'latency',
+          label: 'Start & Latency',
+          what: 'Measures how fast the harness boots, renders the TUI, and turns around tool calls using a scripted mock model (isolating pure harness cost).',
+          why: 'Slow startup and sluggish TUI rendering make quick CLI prompts, scripting, and interactive editing feel heavy.',
+          takeaway: '12–18x faster startup (15 ms vs. 284 ms) and 12–49x snappier TUI streaming.',
+          rows: [
+            { name: '-p: One prompt, one reply (wall time)', note: 'Quick one-shot CLI invocation without interactive UI.', base: 284, upi: 15, baseLabel: '284 ms', upiLabel: '15 ms', factor: '18x faster' },
+            { name: 'RPC: Ready to accept first prompt', note: 'Cold start when embedded inside an IDE or desktop daemon.', base: 245, upi: 21, baseLabel: '245 ms', upiLabel: '21 ms', factor: '12x faster' },
+            { name: 'TUI: First frame on screen', note: 'Time until the interactive terminal UI is usable.', base: 268, upi: 18, baseLabel: '268 ms', upiLabel: '18 ms', factor: '15x faster' },
+            { name: 'TUI: Key press to reply visible', note: 'Responsiveness between hitting Enter and rendering output.', base: 54, upi: 4.5, baseLabel: '54 ms', upiLabel: '4.5 ms', factor: '12x faster' },
+            { name: '8 tool-call rounds (-p wall time)', note: 'Harness overhead across a multi-step tool loop.', base: 333, upi: 31, baseLabel: '333 ms', upiLabel: '31 ms', factor: '11x faster' },
+            { name: 'Resume 100-turn session (ready)', note: 'Loading and parsing a long JSONL session from disk.', base: 241, upi: 44, baseLabel: '241 ms', upiLabel: '44 ms', factor: '5.5x faster' }
+          ]
+        },
+        {
+          id: 'resources',
+          label: 'CPU & Memory',
+          what: 'Measures peak RAM and CPU spent parsing streamed JSON tool calls, diffs, and long session histories.',
+          why: 'Running several parallel subagents or streaming a large generated file quickly compounds memory and CPU spikes in JS runtimes.',
+          takeaway: '220x faster on a 200 KB streamed write (131 ms vs. 29 s) with 9.6x lower peak RAM (61 MiB vs. 581 MiB).',
+          rows: [
+            { name: '200 KB write call (16 chars per chunk)', note: 'Generating or rewriting a large file via streamed tool arguments.', base: 29000, upi: 131, baseLabel: '29,000 ms', upiLabel: '131 ms', factor: '220x faster' },
+            { name: 'Peak memory during 200 KB write call', note: 'Avoids GC spikes and OOM pressure when writing large files.', base: 581, upi: 61, baseLabel: '581 MiB', upiLabel: '61 MiB', factor: '9.6x less RAM' },
+            { name: 'CPU per turn (8 tool-call rounds)', note: 'Directly scales when multiple subagents run concurrently.', base: 9.7, upi: 1.3, baseLabel: '9.7 ms', upiLabel: '1.3 ms', factor: '7x less CPU' },
+            { name: 'Resume 100-turn: CPU of 1st turn', note: 'Preparing the prompt payload on a long resumed session.', base: 50, upi: 6, baseLabel: '50 ms', upiLabel: '6 ms', factor: '8x less CPU' },
+            { name: 'Peak memory (RPC / TUI)', note: 'Baseline footprint per open session.', base: 140, upi: 58, baseLabel: '140 MiB', upiLabel: '58 MiB', factor: '2.4x less RAM' }
+          ]
+        },
+        {
+          id: 'search_ctx',
+          label: 'Context & Search',
+          what: 'Measures request size on resumed 100-turn sessions, new input tokens per compaction, and search hit rates on 60 doc questions + 60 function names.',
+          why: 'Smaller requests lower latency and token spend; higher Top-1 search accuracy directly cuts exploratory turns.',
+          takeaway: '60% smaller requests (237 KB), 6.4x cheaper compactions (8.4k vs. 54k), and 83% Top-1 definitions.',
+          rows: [
+            { name: '100-turn session: request size (lower = better)', note: 'Same 100 turns sent, with stale tool outputs shortened via pruning.', base: 590, upi: 237, baseLabel: '590 KB', upiLabel: '237 KB', factor: '-60% payload' },
+            { name: 'Manual compaction: new input tokens (lower = better)', note: 'Asking for the summary off the cached session prefix instead of cold.', base: 54, upi: 8.4, baseLabel: '54k tokens', upiLabel: '8.4k tokens', factor: '6.4x cheaper' },
+            { name: 'Function definition ranked #1 (higher = better)', note: 'docsearch BM25 + symbol graph vs. grep on the rarest query term.', base: 55, upi: 83, baseLabel: '55% grep', upiLabel: '83% docsearch', factor: '+28 pts' },
+            { name: 'Function definition in Top 3 (higher = better)', note: 'Near-certainty of finding the declaration on the first search.', base: 77, upi: 97, baseLabel: '77% grep', upiLabel: '97% docsearch', factor: '+20 pts' },
+            { name: 'Doc answer in Top 3 (higher = better)', note: 'Finding architecture/spec answers in project documentation.', base: 40, upi: 83, baseLabel: '40% grep', upiLabel: '83% docsearch', factor: '+43 pts' }
+          ]
+        },
+        {
+          id: 'tasks',
+          label: 'Real Projects (harnessbench)',
+          what: 'End-to-end timed coding tasks across 14 real Python, C, Rust, and TypeScript projects judged by hidden test suites (10 runs per task = 140 runs/model).',
+          why: 'Proves that harness improvements actually reduce real wall-clock time, turn count, and API spend when real LLMs solve real bugs.',
+          takeaway: '26 of 28 model/task pairs faster, 15–16% lower total wall time (ratio 0.846), 1 fewer median turn, and 17–26% lower cost.',
+          rows: [
+            { name: 'glm-5.3-flash · Total time (140 runs)', note: 'Solved 138/140 vs. 140/140; median turns dropped from 6 to 5.', base: 2215, upi: 1883, baseLabel: '2,215 s (6 turns)', upiLabel: '1,883 s (5 turns)', factor: '-15% time · -1 turn' },
+            { name: 'glm-5.3-flash · API cost (140 runs)', note: 'Fewer turns and smaller prompts directly reduce token bills.', base: 0.23, upi: 0.17, baseLabel: '$0.23', upiLabel: '$0.17', factor: '-26% cost' },
+            { name: 'deepseek-v4.1-flash · Total time (140 runs)', note: 'Identical 137/140 solve rate; median turns dropped from 5 to 4.', base: 1745, upi: 1466, baseLabel: '1,745 s (5 turns)', upiLabel: '1,466 s (4 turns)', factor: '-16% time · -1 turn' },
+            { name: 'deepseek-v4.1-flash · API cost (140 runs)', note: 'Consistent cost drop across a second independent model family.', base: 0.30, upi: 0.25, baseLabel: '$0.30', upiLabel: '$0.25', factor: '-17% cost' }
+          ]
+        }
+      ];
+      let activeBenchId = 'latency';
+
+      const benchTabsEl = document.getElementById('bench-tabs');
+      const benchExplainEl = document.getElementById('bench-explain');
+      const benchContentEl = document.getElementById('bench-content');
+
+      function renderBenchmarks() {
+        benchTabsEl.innerHTML = '';
+        benchCategories.forEach((cat) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pill';
+          btn.dataset.active = cat.id === activeBenchId ? 'true' : 'false';
+          btn.textContent = cat.label;
+          btn.addEventListener('click', () => { activeBenchId = cat.id; renderBenchmarks(); });
+          benchTabsEl.appendChild(btn);
+        });
+
+        const cur = benchCategories.find((c) => c.id === activeBenchId);
+        benchExplainEl.innerHTML =
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-blue);">What Is Measured</div>' +
+            '<div class="explain-text">' + escapeHtml(cur.what) + '</div>' +
+          '</div>' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-amber);">Why It Matters Daily</div>' +
+            '<div class="explain-text">' + escapeHtml(cur.why) + '</div>' +
+          '</div>' +
+          '<div class="explain-box">' +
+            '<div class="explain-label" style="color:var(--mp-emerald);">Key Takeaway</div>' +
+            '<div class="explain-text">' + escapeHtml(cur.takeaway) + '</div>' +
+          '</div>';
+
+        benchContentEl.innerHTML = cur.rows.map((r) => {
+          const maxV = Math.max(r.base, r.upi);
+          const bPct = Math.max(5, Math.round((r.base / maxV) * 100));
+          const uPct = Math.max(5, Math.round((r.upi / maxV) * 100));
+          return '<div class="bench-row">' +
+            '<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">' +
+              '<div>' +
+                '<div style="font-size:13px;font-weight:700;color:var(--mp-ink);">' + r.name + '</div>' +
+                '<div style="font-size:12px;color:var(--mp-ink-2);margin-top:2px;">' + r.note + '</div>' +
+              '</div>' +
+              '<span class="tag tag-emerald mono">' + r.factor + '</span>' +
+            '</div>' +
+            '<div class="bench-bar-row mono">' +
+              '<span style="color:var(--mp-ink-2);">Baseline</span>' +
+              '<div class="bench-track"><div class="bench-fill-base" style="width:' + bPct + '%;"></div></div>' +
+              '<span style="text-align:right;color:var(--mp-ink-2);">' + r.baseLabel + '</span>' +
+            '</div>' +
+            '<div class="bench-bar-row mono">' +
+              '<span style="color:var(--mp-blue);font-weight:700;">microPi</span>' +
+              '<div class="bench-track"><div class="bench-fill-upi" style="width:' + uPct + '%;"></div></div>' +
+              '<span style="text-align:right;color:var(--mp-ink);font-weight:700;">' + r.upiLabel + '</span>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+
+      // ---------------------------------------------------------------------
+      // TAB 5: COMPARISON MATRIX
+      // ---------------------------------------------------------------------
+      const matrixRows = [
+        { cat: 'speed', area: 'Runtime & Startup', pi: 'Node.js (~245–284 ms start, 123–140 MiB)', generic: 'Node/Python/Electron (often 300–1500 ms)', upi: '1 static Go binary (~15 ms start, 53–58 MiB)' },
+        { cat: 'speed', area: 'Post-Edit Compiler Checks', pi: 'Only visible at the next manual build', generic: 'Manual runs or heavyweight LSP', upi: 'Automatic in background (10 langs + RDNA4), NEW errors only' },
+        { cat: 'speed', area: 'Code Search', pi: 'grep / bash rg', generic: 'rg or paid cloud embeddings', upi: 'Local project_search (0.04 ms, 83% Top-1) + in-process cache' },
+        { cat: 'speed', area: 'Long Builds & Tests', pi: 'Synchronous; sleep polling or timeout kills', generic: 'Frequent timeout kills or blocked chat', upi: 'Auto-background (>120 s), wait tool, Hub wakeup, sleep guard' },
+        { cat: 'context', area: 'Context & Compaction', pi: 'Synchronous stall (14–95 s), full tool logs', generic: 'Hard truncation or late, expensive compaction', upi: '8-step pruning (-60%), background compaction off cache (0 s stall)' },
+        { cat: 'context', area: 'Edit Reliability', pi: '21% refused edits after cat/grep', generic: 'Fragile diffs or full-file rewrites', upi: 'Direct unique edits, seek_sequence, closest-lines hint, sed -i checked' },
+        { cat: 'workflows', area: 'Subagents & Hub', pi: 'No native subagent hub in core', generic: 'One-shot subprocesses without mailbox', upi: 'Unified Hub (bash + subagent tree), idle actor loop, live steer, git worktrees' },
+        { cat: 'workflows', area: 'Built-In Workflows', pi: 'Manual prompting / third-party extensions', generic: 'Soft prompt-only plan modes', upi: '/grill-me, strict /plan (OnToolCall guard), /goal + verifier, 3-tier /teamwork, /deep' },
+        { cat: 'remote', area: 'Remote SSH & Desktop', pi: 'TUI only; remote plugins lose features', generic: 'Heavy Electron IDEs or CLI-only tools', upi: 'Native /remote SSH + zero-Electron microPi-Desktop (upi-daemon + Chromium --app)' }
+      ];
+      const matrixFilters = [
+        { id: 'all', label: 'All' },
+        { id: 'speed', label: 'Speed & Checks' },
+        { id: 'context', label: 'Context & Edits' },
+        { id: 'workflows', label: 'Subagents & Workflows' },
+        { id: 'remote', label: 'Remote & Desktop' }
+      ];
+      let activeMatrix = 'all';
+
+      const matrixFiltersEl = document.getElementById('matrix-filters');
+      const matrixBodyEl = document.getElementById('matrix-body');
+
+      function renderMatrix() {
+        matrixFiltersEl.innerHTML = '';
+        matrixFilters.forEach((f) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pill';
+          btn.dataset.active = f.id === activeMatrix ? 'true' : 'false';
+          btn.textContent = f.label;
+          btn.addEventListener('click', () => { activeMatrix = f.id; renderMatrix(); });
+          matrixFiltersEl.appendChild(btn);
+        });
+
+        const rows = activeMatrix === 'all' ? matrixRows : matrixRows.filter((r) => r.cat === activeMatrix);
+        matrixBodyEl.innerHTML = rows.map((r) =>
+          '<tr>' +
+            '<td>' + r.area + '</td>' +
+            '<td>' + r.pi + '</td>' +
+            '<td>' + r.generic + '</td>' +
+            '<td class="col-upi">' + r.upi + '</td>' +
+          '</tr>'
+        ).join('');
+      }
+
+      // Copy buttons
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(btn.dataset.copy).then(() => {
+              const prev = btn.textContent;
+              btn.textContent = 'Copied';
+              setTimeout(() => { btn.textContent = prev; }, 1400);
+            });
+          }
+        });
+      });
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      // Boot all tabs
+      renderRaceButtons();
+      renderRace();
+      renderPillars();
+      renderContextSim();
+      renderWfNav();
+      renderWfStage();
+      renderBenchmarks();
+      renderMatrix();
+    })();
+  </script>
+</body>
+</html>

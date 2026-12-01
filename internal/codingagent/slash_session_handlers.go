@@ -656,8 +656,13 @@ func settingsConfig(sc *SlashContext) (SettingsConfig, error) {
 	if sc.CurrentTuiMode != nil {
 		tuiMode = tui.TuiMode(sc.CurrentTuiMode())
 	}
+	compactionMaxContextTokens, err := sm.GetCompactionMaxContextTokens(current)
+	if err != nil {
+		return SettingsConfig{}, err
+	}
 	return SettingsConfig{
 		AutoCompact:                sm.GetCompactionEnabled(),
+		CompactionMaxContextTokens: compactionMaxContextTokens,
 		DefaultModel:               defaultModel,
 		CurrentModel:               current,
 		AvailableDefaultModels:     available,
@@ -752,6 +757,11 @@ func settingsHandlerTUI(sc *SlashContext, config SettingsConfig) error {
 		selector = NewSettingsSelectorComponent(config, SettingsCallbacks{
 			OnAutoCompactChange: func(enabled bool) {
 				applied("autocompact", boolSettingValue(enabled), sm.SetCompactionEnabled(enabled))
+			},
+			OnCompactionMaxContextTokensChange: func(tokens int) {
+				if applied("compaction-limit", formatCompactionLimit(tokens), sm.SetCompactionMaxContextTokens(tokens)) {
+					showStatusOrAppend(sc, "Compaction limit: "+formatCompactionLimit(tokens))
+				}
 			},
 			OnShowImagesChange: func(enabled bool) {
 				applied("show-images", boolSettingValue(enabled), sm.SetShowImages(enabled))

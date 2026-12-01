@@ -76,3 +76,71 @@ func TestCompactionMaxContextTokensSetting(t *testing.T) {
 		t.Fatalf("written settings %s (%v)", raw, err)
 	}
 }
+
+// µPi: guards SettingsManager compaction token setters and the /settings "compaction-limit" row,
+// including 0 ("model window" = no cap), custom values, and persistence across reloads.
+func TestSetCompactionTokenSettersAndSettingsRow(t *testing.T) {
+	dir := t.TempDir()
+	sm := NewSettingsManager(dir, dir)
+
+	if err := sm.SetCompactionMaxContextTokens(250_000); err != nil {
+		t.Fatalf("SetCompactionMaxContextTokens(250000): %v", err)
+	}
+	if got, err := sm.GetCompactionMaxContextTokens(); err != nil || got != 250_000 {
+		t.Fatalf("GetCompactionMaxContextTokens() = %d, %v; want 250000", got, err)
+	}
+	// Custom value stays in the /settings cycle list and formats cleanly.
+	rows, _ := settingsRowsFor(t, sm)
+	row, ok := rows["compaction-limit"]
+	if !ok {
+		t.Fatal("missing compaction-limit row in /settings")
+	}
+	if row.CurrentValue != "250k" {
+		t.Fatalf("compaction-limit CurrentValue = %q, want 250k", row.CurrentValue)
+	}
+
+	// Setting 0 removes the cap ("model window") without writing invalid maxContextTokens: 0.
+	if err := sm.SetCompactionMaxContextTokens(0); err != nil {
+		t.Fatalf("SetCompactionMaxContextTokens(0): %v", err)
+	}
+	reloaded := NewSettingsManager(dir, dir)
+	if got, err := reloaded.GetCompactionMaxContextTokens(); err != nil || got != 0 {
+		t.Fatalf("reloaded GetCompactionMaxContextTokens() = %d, %v; want 0", got, err)
+	}
+	rows, _ = settingsRowsFor(t, reloaded)
+	if got := rows["compaction-limit"].CurrentValue; got != "model window" {
+		t.Fatalf("reloaded compaction-limit CurrentValue = %q, want %q", got, "model window")
+	}
+
+	// Setting a positive limit again restores the cap even though reserveTokens is present.
+	if err := reloaded.SetCompactionMaxContextTokens(96_000); err != nil {
+		t.Fatalf("SetCompactionMaxContextTokens(96000): %v", err)
+	}
+	if err := reloaded.SetCompactionReserveTokens(12_000); err != nil {
+		t.Fatalf("SetCompactionReserveTokens(12000): %v", err)
+	}
+	if err := reloaded.SetCompactionKeepRecentTokens(15_000); err != nil {
+		t.Fatalf("SetCompactionKeepRecentTokens(15000): %v", err)
+	}
+	final := NewSettingsManager(dir, dir)
+	if got, err := final.GetCompactionMaxContextTokens(); err != nil || got != 96_000 {
+		t.Fatalf("final maxContextTokens = %d, %v; want 96000", got, err)
+	}
+	cfg, err := final.GetCompactionSettings()
+	if err != nil {
+		t.Fatalf("final GetCompactionSettings: %v", err)
+	}
+	if cfg.ReserveTokens != 12_000 || cfg.KeepRecentTokens != 15_000 {
+		t.Fatalf("final compaction settings = %+v, want reserve=12000 keepRecent=15000", cfg)
+	}
+
+	if err := final.SetCompactionMaxContextTokens(-1); err == nil {
+		t.Fatal("expected error for negative maxContextTokens")
+	}
+	if err := final.SetCompactionReserveTokens(-1); err == nil {
+		t.Fatal("expected error for negative reserveTokens")
+	}
+	if err := final.SetCompactionKeepRecentTokens(-1); err == nil {
+		t.Fatal("expected error for negative keepRecentTokens")
+	}
+}

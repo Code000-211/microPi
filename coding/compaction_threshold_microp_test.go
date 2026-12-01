@@ -131,3 +131,33 @@ func TestMaxContextTokensCapsTheThresholdNotTheWindow(t *testing.T) {
 		})
 	}
 }
+
+// µPi: guards Session.CompactionThreshold and live Session.ReloadSettings updates when
+// compaction.maxContextTokens or compaction.enabled changes on disk (e.g. from Desktop Settings).
+func TestCompactionThresholdUpdatesOnReloadSettings(t *testing.T) {
+	s := thresholdSession(t, `{}`, 200_000)
+	if got := s.CompactionThreshold(); got != 128_000 {
+		t.Fatalf("default CompactionThreshold() = %d, want 128000", got)
+	}
+	if err := s.SettingsManager().SetCompactionMaxContextTokens(64_000); err != nil {
+		t.Fatalf("SetCompactionMaxContextTokens(64000): %v", err)
+	}
+	s.ReloadSettings()
+	if got := s.CompactionThreshold(); got != 64_000 {
+		t.Fatalf("after 64k limit CompactionThreshold() = %d, want 64000", got)
+	}
+	if err := s.SettingsManager().SetCompactionMaxContextTokens(0); err != nil {
+		t.Fatalf("SetCompactionMaxContextTokens(0): %v", err)
+	}
+	s.ReloadSettings()
+	if got := s.CompactionThreshold(); got != 200_000-16_384 {
+		t.Fatalf("after model-window limit CompactionThreshold() = %d, want %d", got, 200_000-16_384)
+	}
+	if err := s.SettingsManager().SetCompactionEnabled(false); err != nil {
+		t.Fatalf("SetCompactionEnabled(false): %v", err)
+	}
+	s.ReloadSettings()
+	if got := s.CompactionThreshold(); got != 0 {
+		t.Fatalf("when compaction disabled CompactionThreshold() = %d, want 0", got)
+	}
+}

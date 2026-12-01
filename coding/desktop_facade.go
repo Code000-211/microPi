@@ -15,6 +15,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	icodingagent "github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/checks"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/compaction"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
 	"github.com/MichaelKinsy/PiG/internal/docsearch"
 )
@@ -372,6 +373,28 @@ func (s *Session) ChecksSnapshot() ChecksSnapshot {
 		return ChecksSnapshot{Diagnostics: []CheckDiagnostic{}}
 	}
 	return checksSnapshotFrom(s.backgroundChecks.Snapshot())
+}
+
+// CompactionThreshold returns the effective context token limit at which automatic
+// compaction triggers for the active model, or 0 when auto-compaction is disabled
+// or no model context window is known.
+func (s *Session) CompactionThreshold() int {
+	if s == nil {
+		return 0
+	}
+	model := s.limitsModel()
+	if model == nil || model.Capabilities.ContextWindow <= 0 {
+		return 0
+	}
+	settings, err := s.compactionSettings()
+	if err != nil || !settings.Enabled {
+		return 0
+	}
+	threshold := compaction.GetCompactionThreshold(model.Capabilities.ContextWindow, settings)
+	if threshold <= 0 {
+		return 0
+	}
+	return threshold
 }
 
 // SubscribeChecks registers a listener for background checks state and diagnostic updates.

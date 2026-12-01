@@ -273,6 +273,9 @@ func (s *Session) ReloadSettings() {
 		previous = defaultTools()
 	}
 	settings.Reload()
+	// µPi: reloaded compaction settings invalidate any pending compaction-ahead summary and re-arm threshold compaction.
+	s.compactionAhead.Cancel()
+	s.thresholdCompactionFailed.Store(false)
 	// upstream: agent-session.ts:3596 syncQueueModesFromSettings
 	s.agent.SetSteeringMode(agent.QueueMode(settings.GetSteeringMode()))
 	s.agent.SetFollowUpMode(agent.QueueMode(settings.GetFollowUpMode()))

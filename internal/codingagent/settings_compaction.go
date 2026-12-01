@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/internal/jsnumber"
@@ -308,4 +311,56 @@ func mergeCompactionNumber(current **float64, extra map[string]json.RawMessage, 
 		*current = nil
 		extra[key] = bytes.Clone(raw)
 	}
+}
+
+// µPi: preset choices for the /settings "Compaction limit" row (compaction.maxContextTokens).
+// 0 means no cap (compact at model contextWindow - reserveTokens).
+const compactionLimitModelWindowLabel = "model window"
+
+var compactionLimitPresets = []int{32_000, 64_000, 96_000, 128_000, 200_000, 256_000, 400_000, 512_000, 1_000_000}
+
+func formatCompactionLimit(tokens int) string {
+	if tokens <= 0 {
+		return compactionLimitModelWindowLabel
+	}
+	if tokens%1_000_000 == 0 {
+		return strconv.Itoa(tokens/1_000_000) + "M"
+	}
+	if tokens%1_000 == 0 {
+		return strconv.Itoa(tokens/1_000) + "k"
+	}
+	return strconv.Itoa(tokens)
+}
+
+func compactionLimitValues(current int) []string {
+	counts := slices.Clone(compactionLimitPresets)
+	if current > 0 && !slices.Contains(counts, current) {
+		counts = append(counts, current)
+		slices.Sort(counts)
+	}
+	values := make([]string, 0, len(counts)+1)
+	for _, n := range counts {
+		values = append(values, formatCompactionLimit(n))
+	}
+	return append(values, compactionLimitModelWindowLabel)
+}
+
+func parseCompactionLimit(value string) (int, bool) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == compactionLimitModelWindowLabel {
+		return 0, true
+	}
+	mult := 1
+	if strings.HasSuffix(trimmed, "M") || strings.HasSuffix(trimmed, "m") {
+		mult = 1_000_000
+		trimmed = strings.TrimSpace(trimmed[:len(trimmed)-1])
+	} else if strings.HasSuffix(trimmed, "k") || strings.HasSuffix(trimmed, "K") {
+		mult = 1_000
+		trimmed = strings.TrimSpace(trimmed[:len(trimmed)-1])
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n * mult, true
 }

@@ -14,45 +14,47 @@ import (
 
 // SettingsConfig is upstream's SettingsConfig: the values the selector shows.
 type SettingsConfig struct {
-	AutoCompact             bool
-	DefaultModel            string
-	CurrentModel            *ai.Model
-	AvailableDefaultModels  []*ai.Model
-	ShowImages              bool
-	ImageWidthCells         int
-	AutoResizeImages        bool
-	BlockImages             bool
-	EnableSkillCommands     bool
-	SteeringMode            string
-	FollowUpMode            string
-	Transport               string
-	HttpIdleTimeoutMs       int
-	CacheWarmingMode        CacheWarmingMode
-	ThinkingLevel           string
-	AvailableThinkingLevels []string
-	ModelThinkingLevels     map[string]string
-	CurrentTheme            string
-	TerminalTheme           tui.TerminalTheme
-	AvailableThemes         []string
-	HideThinkingBlock       bool
-	MermaidRenderingMode    MermaidRenderingMode
-	ShowCacheMissNotices    bool
-	CollapseChangelog       bool
-	EnableInstallTelemetry  bool
-	DoubleEscapeAction      string
-	TreeFilterMode          string
-	ShowHardwareCursor      bool
-	EditorPaddingX          int
-	OutputPad               OutputPad
-	AutocompleteMaxVisible  int
-	QuietStartup            QuietStartup
-	DefaultProjectTrust     string
-	ClearOnShrink           bool
-	ShowTerminalProgress    bool
-	TuiMode                 string
-	FullscreenExitOutput    FullscreenExitOutput
-	FullscreenScrollbar     string
-	FullscreenCopyOnSelect  bool
+	AutoCompact bool
+	// µPi: CompactionMaxContextTokens is compaction.maxContextTokens (0 = model window, no cap).
+	CompactionMaxContextTokens int
+	DefaultModel               string
+	CurrentModel               *ai.Model
+	AvailableDefaultModels     []*ai.Model
+	ShowImages                 bool
+	ImageWidthCells            int
+	AutoResizeImages           bool
+	BlockImages                bool
+	EnableSkillCommands        bool
+	SteeringMode               string
+	FollowUpMode               string
+	Transport                  string
+	HttpIdleTimeoutMs          int
+	CacheWarmingMode           CacheWarmingMode
+	ThinkingLevel              string
+	AvailableThinkingLevels    []string
+	ModelThinkingLevels        map[string]string
+	CurrentTheme               string
+	TerminalTheme              tui.TerminalTheme
+	AvailableThemes            []string
+	HideThinkingBlock          bool
+	MermaidRenderingMode       MermaidRenderingMode
+	ShowCacheMissNotices       bool
+	CollapseChangelog          bool
+	EnableInstallTelemetry     bool
+	DoubleEscapeAction         string
+	TreeFilterMode             string
+	ShowHardwareCursor         bool
+	EditorPaddingX             int
+	OutputPad                  OutputPad
+	AutocompleteMaxVisible     int
+	QuietStartup               QuietStartup
+	DefaultProjectTrust        string
+	ClearOnShrink              bool
+	ShowTerminalProgress       bool
+	TuiMode                    string
+	FullscreenExitOutput       FullscreenExitOutput
+	FullscreenScrollbar        string
+	FullscreenCopyOnSelect     bool
 	// FullscreenWheelScrollLines is upstream's WheelScrollLines: "auto" or a line count.
 	FullscreenWheelScrollLines WheelScrollLines
 	Warnings                   WarningSettings
@@ -63,7 +65,9 @@ type SettingsConfig struct {
 
 // SettingsCallbacks is upstream's SettingsCallbacks. The selector skips a callback that is nil; upstream's TypeScript callers always supply every one.
 type SettingsCallbacks struct {
-	OnAutoCompactChange                func(enabled bool)
+	OnAutoCompactChange func(enabled bool)
+	// µPi: OnCompactionMaxContextTokensChange handles the "Compaction limit" row (0 = model window).
+	OnCompactionMaxContextTokensChange func(tokens int)
 	OnShowImagesChange                 func(enabled bool)
 	OnImageWidthCellsChange            func(width int)
 	OnAutoResizeImagesChange           func(enabled bool)
@@ -523,7 +527,11 @@ func NewSettingsSelectorComponent(config SettingsConfig, callbacks SettingsCallb
 	}
 
 	// Upstream builds the image, padding and cursor rows by splicing them in after "autocompact"; the order below is the result of those splices.
-	items := []tui.SettingItem{toggle("autocompact", "Auto-compact", "Automatically compact context when it gets too large", config.AutoCompact)}
+	items := []tui.SettingItem{
+		toggle("autocompact", "Auto-compact", "Automatically compact context when it gets too large", config.AutoCompact),
+		// µPi: expose compaction.maxContextTokens directly in /settings right below Auto-compact.
+		cycle("compaction-limit", "Compaction limit", "Maximum context tokens before auto-compaction triggers (model window = full context minus reserve)", formatCompactionLimit(config.CompactionMaxContextTokens), compactionLimitValues(config.CompactionMaxContextTokens)...),
+	}
 	if supportsImages {
 		items = append(items,
 			toggle("show-images", "Show images", "Render images inline in terminal", config.ShowImages),
@@ -638,6 +646,10 @@ func (s *SettingsSelectorComponent) dispatch(callbacks SettingsCallbacks, id, ne
 	case "autocompact":
 		if callbacks.OnAutoCompactChange != nil {
 			callbacks.OnAutoCompactChange(newValue == "true")
+		}
+	case "compaction-limit":
+		if tokens, ok := parseCompactionLimit(newValue); ok && callbacks.OnCompactionMaxContextTokensChange != nil {
+			callbacks.OnCompactionMaxContextTokensChange(tokens)
 		}
 	case "show-images":
 		if callbacks.OnShowImagesChange != nil {

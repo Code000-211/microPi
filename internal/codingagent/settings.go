@@ -3293,6 +3293,65 @@ func (sm *SettingsManager) SetCompactionEnabled(enabled bool) error {
 	})
 }
 
+// SetCompactionMaxContextTokens sets compaction.maxContextTokens in the global settings.
+// A value of 0 removes the cap so auto-compaction uses the model's full context window
+// minus reserveTokens (persisted by clearing maxContextTokens and keeping reserveTokens set).
+// µPi: exposes the 128k compaction threshold cap for /settings and desktop configuration.
+func (sm *SettingsManager) SetCompactionMaxContextTokens(tokens int) error {
+	if tokens < 0 || tokens > (1<<53-1) {
+		return fmt.Errorf("invalid compaction.maxContextTokens setting: %d. Expected 0 (model window) or a positive integer.", tokens)
+	}
+	return sm.UpdateGlobal(func(s *Settings) {
+		if s.Compaction == nil {
+			s.Compaction = &CompactionSettingsJSON{}
+		}
+		delete(s.Compaction.extra, "maxContextTokens")
+		if tokens == 0 {
+			s.Compaction.MaxContextTokens = nil
+			if s.Compaction.ReserveTokens == nil {
+				v := float64(defaultCompactionConfig.ReserveTokens)
+				s.Compaction.ReserveTokens = &v
+				delete(s.Compaction.extra, "reserveTokens")
+			}
+			return
+		}
+		v := float64(tokens)
+		s.Compaction.MaxContextTokens = &v
+	})
+}
+
+// SetCompactionReserveTokens sets compaction.reserveTokens in the global settings.
+// µPi: exposes reserveTokens mutation cleanly for CLI and desktop configuration.
+func (sm *SettingsManager) SetCompactionReserveTokens(tokens int) error {
+	if tokens < 0 || tokens > (1<<53-1) {
+		return fmt.Errorf("invalid compaction.reserveTokens setting: %d. Expected a non-negative integer.", tokens)
+	}
+	return sm.UpdateGlobal(func(s *Settings) {
+		if s.Compaction == nil {
+			s.Compaction = &CompactionSettingsJSON{}
+		}
+		v := float64(tokens)
+		s.Compaction.ReserveTokens = &v
+		delete(s.Compaction.extra, "reserveTokens")
+	})
+}
+
+// SetCompactionKeepRecentTokens sets compaction.keepRecentTokens in the global settings.
+// µPi: exposes keepRecentTokens mutation cleanly for CLI and desktop configuration.
+func (sm *SettingsManager) SetCompactionKeepRecentTokens(tokens int) error {
+	if tokens < 0 || tokens > (1<<53-1) {
+		return fmt.Errorf("invalid compaction.keepRecentTokens setting: %d. Expected a non-negative integer.", tokens)
+	}
+	return sm.UpdateGlobal(func(s *Settings) {
+		if s.Compaction == nil {
+			s.Compaction = &CompactionSettingsJSON{}
+		}
+		v := float64(tokens)
+		s.Compaction.KeepRecentTokens = &v
+		delete(s.Compaction.extra, "keepRecentTokens")
+	})
+}
+
 // SetRetryEnabled enables or disables auto-retry.
 func (sm *SettingsManager) SetRetryEnabled(enabled bool) error {
 	return sm.UpdateGlobal(func(s *Settings) {

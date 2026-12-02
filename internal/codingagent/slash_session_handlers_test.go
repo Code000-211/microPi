@@ -392,6 +392,7 @@ func TestSettingsItems_UpstreamCoreRosterPresentAndOrdered(t *testing.T) {
 	wantPrefix := []string{
 		"autocompact",
 		"compaction-limit",
+		"checks-enabled",
 		"show-images",
 		"image-width-cells",
 		"auto-resize-images",
@@ -452,6 +453,7 @@ func TestSettingsItems_UpstreamDefaults(t *testing.T) {
 	}
 	for id, want := range map[string]string{
 		"compaction-limit":          "128k",
+		"checks-enabled":            "true",
 		"mermaid-rendering":         "streaming",
 		"tui-mode":                  "fullscreen",
 		"fullscreen-exit-output":    "transcript",

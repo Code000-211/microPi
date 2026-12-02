@@ -63,6 +63,13 @@ func (s *Session) mergeExtensionBindings(next ExtensionBindings) ExtensionBindin
 // bindSessionExtensions is Pi's _applyExtensionBindings (agent-session.ts:3336-3344) plus the core binding every mode shares: it points the runner at the stored bindings and replaces the error listener of the previous binding.
 func (s *Session) bindSessionExtensions(runner *inproc.Runner, bindings ExtensionBindings) {
 	runner.SetUIContext(bindings.UIContext, bindings.Mode)
+	// µPi: propagate the bound UIContext (or NoopUIContext when nil) to the subprocess UIBridge
+	// so Node/TS extensions reach embedded UIs like microPi-Desktop's WebUIContext.
+	if s.services != nil && s.services.ResourceLoader() != nil {
+		if bridge := s.services.ResourceLoader().GetExtensions().UIBridge(); bridge != nil {
+			bridge.SetUIContext(runner.GetUIContext())
+		}
+	}
 	s.bindExtensionCore(runner)
 	runner.BindCommandActions(s.ExtensionCommandActions())
 	runner.BindCommandActions(bindings.CommandContextActions)

@@ -22,10 +22,12 @@ Rules:
    - Continue refining`
 
 func (c *Controller) startGrill(topic string) {
+	c.deactivateOtherModes("grill")
 	c.mu.Lock()
 	c.activeMode = "grill"
 	c.grillTopic = strings.TrimSpace(topic)
 	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
 	c.notify()
 }
 
@@ -36,7 +38,35 @@ func (c *Controller) stopGrill() {
 		c.grillTopic = ""
 	}
 	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
 	c.notify()
+}
+
+// maybeExitGrillOnFinalDecision exits /grill-me mode automatically when the user picks
+// one of the final handoff actions in ask_question.
+func (c *Controller) maybeExitGrillOnFinalDecision(resp extension.AskQuestionsResponse) {
+	c.mu.Lock()
+	inGrill := c.activeMode == "grill"
+	topic := c.grillTopic
+	c.mu.Unlock()
+	if !inGrill || resp.Cancelled {
+		return
+	}
+	for _, ans := range resp.Answers {
+		for _, sel := range ans.Selected {
+			switch strings.ToLower(strings.TrimSpace(sel)) {
+			case "execute now":
+				c.stopGrill()
+				return
+			case "create formal /plan":
+				c.startPlan(topic)
+				return
+			case "run autonomously with /goal":
+				c.startGoal(topic)
+				return
+			}
+		}
+	}
 }
 
 func registerGrillCommand(pi extension.API) {

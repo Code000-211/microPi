@@ -161,6 +161,9 @@ type CompactionSettingsJSON struct {
 	ReserveTokens    *float64 `json:"reserveTokens,omitempty"`
 	KeepRecentTokens *float64 `json:"keepRecentTokens,omitempty"`
 	MaxContextTokens *float64 `json:"maxContextTokens,omitempty"`
+	// µPi: DisableMaxContextCap removes the default 128k maxContextTokens cap ("model window") without setting reserveTokens, preserving summary window scaling.
+	DisableMaxContextCap     *bool `json:"disableMaxContextCap,omitempty"`
+	disableMaxContextCapNull bool
 	// ModelOverrides maps exact "provider/modelId" keys to token settings
 	// that take precedence for that model.
 	ModelOverrides map[string]CompactionModelOverride `json:"modelOverrides,omitempty"`
@@ -823,11 +826,13 @@ func cloneCompactionSettings(v *CompactionSettingsJSON) *CompactionSettingsJSON 
 		return nil
 	}
 	out := &CompactionSettingsJSON{
-		Enabled:          cloneBoolPtr(v.Enabled),
-		extra:            maps.Clone(v.extra),
-		ReserveTokens:    cloneFloatPtr(v.ReserveTokens),
-		KeepRecentTokens: cloneFloatPtr(v.KeepRecentTokens),
-		MaxContextTokens: cloneFloatPtr(v.MaxContextTokens),
+		Enabled:                  cloneBoolPtr(v.Enabled),
+		extra:                    maps.Clone(v.extra),
+		ReserveTokens:            cloneFloatPtr(v.ReserveTokens),
+		KeepRecentTokens:         cloneFloatPtr(v.KeepRecentTokens),
+		MaxContextTokens:         cloneFloatPtr(v.MaxContextTokens),
+		DisableMaxContextCap:     cloneBoolPtr(v.DisableMaxContextCap),
+		disableMaxContextCapNull: v.disableMaxContextCapNull,
 	}
 	if v.ModelOverrides != nil {
 		out.ModelOverrides = make(map[string]CompactionModelOverride, len(v.ModelOverrides))
@@ -3295,7 +3300,8 @@ func (sm *SettingsManager) SetCompactionEnabled(enabled bool) error {
 
 // SetCompactionMaxContextTokens sets compaction.maxContextTokens in the global settings.
 // A value of 0 removes the cap so auto-compaction uses the model's full context window
-// minus reserveTokens (persisted by clearing maxContextTokens and keeping reserveTokens set).
+// minus reserveTokens (persisted by clearing maxContextTokens and setting disableMaxContextCap: true,
+// without writing reserveTokens so summary window scaling stays enabled).
 // µPi: exposes the 128k compaction threshold cap for /settings and desktop configuration.
 func (sm *SettingsManager) SetCompactionMaxContextTokens(tokens int) error {
 	if tokens < 0 || tokens > (1<<53-1) {
@@ -3306,17 +3312,56 @@ func (sm *SettingsManager) SetCompactionMaxContextTokens(tokens int) error {
 			s.Compaction = &CompactionSettingsJSON{}
 		}
 		delete(s.Compaction.extra, "maxContextTokens")
+		delete(s.Compaction.extra, "disableMaxContextCap")
+		s.Compaction.disableMaxContextCapNull = false
 		if tokens == 0 {
 			s.Compaction.MaxContextTokens = nil
-			if s.Compaction.ReserveTokens == nil {
-				v := float64(defaultCompactionConfig.ReserveTokens)
-				s.Compaction.ReserveTokens = &v
-				delete(s.Compaction.extra, "reserveTokens")
-			}
+			s.Compaction.DisableMaxContextCap = new(true)
 			return
 		}
 		v := float64(tokens)
 		s.Compaction.MaxContextTokens = &v
+		s.Compaction.DisableMaxContextCap = nil
+	})
+}
+
+// GetChecksEnabled reports whether background compiler/linter checks are enabled in settings.
+// Defaults to true unless disabled by checks.enabled=false or PI_CHECKS=off|0|false.
+// µPi: exposes checks.enabled for /settings and desktop configuration.
+func (sm *SettingsManager) GetChecksEnabled() bool {
+	if sm != nil {
+		if raw, ok := sm.merged.extra["checks"]; ok && len(raw) > 0 {
+			var obj map[string]any
+			if json.Unmarshal(raw, &obj) == nil {
+				if v, ok := obj["enabled"].(bool); ok {
+					return v
+				}
+			}
+		}
+	}
+	switch strings.TrimSpace(os.Getenv("PI_CHECKS")) {
+	case "off", "0", "false":
+		return false
+	default:
+		return true
+	}
+}
+
+// SetChecksEnabled sets checks.enabled in the global settings.json.
+// µPi: exposes checks.enabled mutation for /settings and desktop configuration.
+func (sm *SettingsManager) SetChecksEnabled(enabled bool) error {
+	return sm.UpdateGlobal(func(s *Settings) {
+		if s.extra == nil {
+			s.extra = map[string]json.RawMessage{}
+		}
+		obj := map[string]any{}
+		if raw, ok := s.extra["checks"]; ok && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &obj)
+		}
+		obj["enabled"] = enabled
+		if encoded, err := json.Marshal(obj); err == nil {
+			s.extra["checks"] = encoded
+		}
 	})
 }
 
@@ -4274,6 +4319,24 @@ func mergeSettings(global, project Settings) Settings {
 		mergeCompactionNumber(&m.Compaction.ReserveTokens, m.Compaction.extra, "reserveTokens", project.Compaction.ReserveTokens, project.Compaction.extra)
 		mergeCompactionNumber(&m.Compaction.KeepRecentTokens, m.Compaction.extra, "keepRecentTokens", project.Compaction.KeepRecentTokens, project.Compaction.extra)
 		mergeCompactionNumber(&m.Compaction.MaxContextTokens, m.Compaction.extra, "maxContextTokens", project.Compaction.MaxContextTokens, project.Compaction.extra)
+		// µPi: merge disableMaxContextCap with null-override support and cross-layer precedence over inherited global maxContextTokens.
+		switch {
+		case project.Compaction.DisableMaxContextCap != nil:
+			m.Compaction.DisableMaxContextCap = cloneBoolPtr(project.Compaction.DisableMaxContextCap)
+			m.Compaction.disableMaxContextCapNull = false
+			delete(m.Compaction.extra, "disableMaxContextCap")
+			if *project.Compaction.DisableMaxContextCap && project.Compaction.MaxContextTokens == nil && project.Compaction.extra["maxContextTokens"] == nil {
+				m.Compaction.MaxContextTokens = nil
+				delete(m.Compaction.extra, "maxContextTokens")
+			}
+		case project.Compaction.disableMaxContextCapNull:
+			m.Compaction.DisableMaxContextCap = nil
+			m.Compaction.disableMaxContextCapNull = true
+			delete(m.Compaction.extra, "disableMaxContextCap")
+		case project.Compaction.MaxContextTokens != nil:
+			m.Compaction.DisableMaxContextCap = nil
+			m.Compaction.disableMaxContextCapNull = false
+		}
 		mergeCompactionModelOverrides(m.Compaction, project.Compaction.ModelOverrides)
 	}
 	if project.Retry != nil {

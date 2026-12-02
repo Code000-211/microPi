@@ -174,3 +174,74 @@ func TestAgentSetBeforeProviderHookDuringARunReachesOnlyTheNextRun(t *testing.T)
 		t.Fatalf("hooks per request = %v, want %v: a run keeps the hook it started with", got, want)
 	}
 }
+
+// µPi: guards that Agent.ProviderRequest forwards both OnPayload and TransformHeaders
+// (including clearing to nil and race-freedom under concurrent updates) while keeping
+// agent-only response/stream callbacks omitted.
+func TestAgentProviderRequestForwardsOnPayloadAndTransformHeaders(t *testing.T) {
+	provider := &scriptedProvider{respond: replyText("done")}
+	model := scriptedModel(provider)
+	var sawPayload, sawHeaders bool
+	a := mustNewAgent(AgentOptions{
+		Model: model,
+		OnPayload: func(payload any, _ *ai.Model) (any, error) {
+			sawPayload = true
+			return payload, nil
+		},
+		OnResponse:            func(context.Context, ai.ProviderResponse, *ai.Model) error { return nil },
+		OnProviderStreamEvent: func(context.Context, any, *ai.Model) error { return nil },
+	})
+	a.SetTransformHeaders(func(_ context.Context, headers ai.ProviderHeaders) (ai.ProviderHeaders, error) {
+		sawHeaders = true
+		return headers, nil
+	})
+
+	_, opts, err := a.ProviderRequest(context.Background(), []AgentMessage{userMessage("hi")}, model, ai.ThinkingOff)
+	if err != nil {
+		t.Fatalf("ProviderRequest failed: %v", err)
+	}
+	if opts.OnPayload == nil {
+		t.Fatal("ProviderRequest omitted OnPayload")
+	}
+	if opts.TransformHeaders == nil {
+		t.Fatal("ProviderRequest omitted TransformHeaders")
+	}
+	if opts.OnResponse != nil || opts.OnProviderStreamEvent != nil {
+		t.Fatalf("ProviderRequest forwarded agent-only callbacks: OnResponse=%v OnProviderStreamEvent=%v", opts.OnResponse != nil, opts.OnProviderStreamEvent != nil)
+	}
+	if _, err := opts.OnPayload(map[string]any{"k": "v"}, model); err != nil || !sawPayload {
+		t.Fatalf("OnPayload callback failed: err=%v sawPayload=%v", err, sawPayload)
+	}
+	if _, err := opts.TransformHeaders(context.Background(), ai.ProviderHeaders{}); err != nil || !sawHeaders {
+		t.Fatalf("TransformHeaders callback failed: err=%v sawHeaders=%v", err, sawHeaders)
+	}
+
+	// Clearing both hooks clears them on ProviderRequest.
+	a.SetBeforeProviderHook(nil)
+	a.SetTransformHeaders(nil)
+	_, cleared, err := a.ProviderRequest(context.Background(), []AgentMessage{userMessage("hi")}, model, ai.ThinkingOff)
+	if err != nil {
+		t.Fatalf("ProviderRequest after clear failed: %v", err)
+	}
+	if cleared.OnPayload != nil || cleared.TransformHeaders != nil {
+		t.Fatalf("expected cleared hooks to be nil, got OnPayload=%v TransformHeaders=%v", cleared.OnPayload != nil, cleared.TransformHeaders != nil)
+	}
+
+	// Concurrent setters and ProviderRequest must be race-free under -race.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			a.SetBeforeProviderHook(func(p any, _ *ai.Model) (any, error) { return p, nil })
+			a.SetTransformHeaders(func(_ context.Context, h ai.ProviderHeaders) (ai.ProviderHeaders, error) { return h, nil })
+			a.SetBeforeProviderHook(nil)
+			a.SetTransformHeaders(nil)
+		}
+	}()
+	for range 100 {
+		if _, _, err := a.ProviderRequest(context.Background(), []AgentMessage{userMessage("hi")}, model, ai.ThinkingOff); err != nil {
+			t.Fatalf("concurrent ProviderRequest failed: %v", err)
+		}
+	}
+	<-done
+}

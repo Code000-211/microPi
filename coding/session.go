@@ -31,6 +31,7 @@ import (
 	"github.com/MichaelKinsy/PiG/internal/codingagent/compaction"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/filetracking"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/prompts"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/remote"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/tools"
 	"github.com/MichaelKinsy/PiG/internal/compactprogress"
@@ -159,9 +160,28 @@ type Session struct {
 	jobReporter          *jobs.JobReporter
 	backgroundChecks     *checks.BackgroundChecks
 	remoteMgr            *remote.Manager
+	// µPi: remote state synchronization for dynamic /remote connect and disconnect.
+	// remoteToolsActive and remoteSavedLocalTools are guarded by loadout.applyMu -> toolRegistryMu.
+	// remotePromptActive and remoteSavedProjectSection are guarded by toolRegistryMu.
+	remoteToolsActive         bool
+	remoteSavedLocalTools     []string
+	remotePromptActive        bool
+	remoteSavedProjectSection *ai.PromptSection
+	// remoteChecksMu guards the local/remote background-checks convergence state machine.
+	// Never hold remoteChecksMu across BackgroundChecks.SetEnabled (which may run lazy
+	// InitCheckers and notifies SubscribeChecks callbacks outside BackgroundChecks.mu).
+	remoteChecksMu             sync.Mutex
+	remoteChecksPaused         bool
+	remoteChecksDesiredSet     bool
+	remoteChecksDesiredEnabled bool
+	remoteChecksInFlight       int
+	remoteChecksSeq            uint64
+	skipDocsearch              bool
 	// µPi: workflowController bridges built-in workflows (/plan, /goal, /teamwork, /deep) to desktop_facade observability & actions.
-	workflowCtrlMu sync.RWMutex
-	workflowCtrl   WorkflowController
+	workflowCtrlMu      sync.RWMutex
+	workflowCtrl        WorkflowController
+	workflowDisposeDone chan struct{} // guarded by workflowCtrlMu; closed when in-flight Dispose completes
+	closeResourcesOnce  sync.Once
 	// cutOffResponses answers responses cut off at the output limit with nothing done (session_cut_off.go).
 	cutOffResponses cutOffResponses
 	// extensionsBound is set by BindExtensions, with any bindings: a reload restarts the extensions only for a host that bound them (agent-session.ts _extensionsBound).
@@ -344,9 +364,12 @@ type SessionOptions struct {
 	fileTracker          *filetracking.Tracker
 	BackgroundJobs       *jobs.Manager
 	SharedBackgroundJobs bool
-	BackgroundChecks     *checks.BackgroundChecks
-	Remote               *remote.Manager
-	RemoteTarget         string
+	// µPi: SkipDocsearchWarm disables eager background docsearch indexing at session start
+	// (used for temporary child subagent worktrees so spawning workers does not re-index).
+	SkipDocsearchWarm bool
+	BackgroundChecks  *checks.BackgroundChecks
+	Remote            *remote.Manager
+	RemoteTarget      string
 
 	// Services is the dependency container (settings, resources, model runtime, working directory) NewAgentSession builds the Session against;
 	// NewSession takes it as its first argument and ignores this field.
@@ -505,9 +528,15 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	}
 	// If NewSession returns an error after acquiring an owned loader reference, release it so its Extension Host does not leak (D19).
 	var constructed *Session
+	var ownedBackgroundChecks *checks.BackgroundChecks
 	defer func() {
-		if constructed == nil && resourceLoader.owned != nil {
-			resourceLoader.owned.release()
+		if constructed == nil {
+			if ownedBackgroundChecks != nil {
+				ownedBackgroundChecks.Dispose()
+			}
+			if resourceLoader.owned != nil {
+				resourceLoader.owned.release()
+			}
 		}
 	}()
 	if opts.Runner == nil {
@@ -521,15 +550,66 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	if opts.Remote == nil {
 		opts.Remote = remote.NewManager(svcs.CWD())
 	}
-	if opts.BackgroundChecks == nil && opts.RemoteTarget == "" && os.Getenv("PI_REMOTE") == "" && svcs.CWD() != "" {
+	initialRemote := opts.Remote.Active() || opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != ""
+	var initialRemoteChecksPaused bool
+	var initialRemoteChecksDesiredSet bool
+	var initialRemoteChecksDesiredEnabled bool
+	if opts.fileTracker == nil && svcs.CWD() != "" {
+		remoteMgr := opts.Remote
 		// C, C++ and HIP after the other checkers, with the tools' file state (agent-session.ts constructor).
 		opts.fileTracker = filetracking.NewTracker(filetracking.WithSearchTouchHook(func(path string, content []byte, mtimeMs float64) {
+			// µPi: skip local search cache and docsearch updates while SSH remote routing is active.
+			if remoteMgr != nil && remoteMgr.Active() {
+				return
+			}
 			tools.NotifySearchFileTouched(path, content, time.UnixMilli(int64(mtimeMs)))
 			docsearch.NotifyFileChanged(path)
 		}))
-		opts.BackgroundChecks = checks.NewBackgroundChecks(checks.BackgroundChecksOptions{CWD: svcs.CWD(), Checkers: checks.SessionCheckers(opts.fileTracker.StateTracker(), svcs.CWD())})
 	}
-	if opts.RemoteTarget == "" && os.Getenv("PI_REMOTE") == "" && svcs.CWD() != "" && !docsearch.IsDisabled() {
+	if opts.BackgroundChecks == nil && svcs.CWD() != "" {
+		state := opts.fileTracker.StateTracker()
+		cwd := svcs.CWD()
+		switch {
+		case checksDisabledByEnv():
+			// µPi: lazy-init checkers when PI_CHECKS=off so TUI /settings or Desktop can enable checks at runtime.
+			ownedBackgroundChecks = checks.NewBackgroundChecks(checks.BackgroundChecksOptions{
+				CWD:      cwd,
+				Disabled: true,
+				InitCheckers: func() []checks.Checker {
+					return checks.AllSessionCheckers(state, cwd)
+				},
+			})
+			initialRemoteChecksDesiredSet = true
+			initialRemoteChecksDesiredEnabled = false
+			initialRemoteChecksPaused = initialRemote
+		case initialRemote:
+			// µPi: start paused while remote is active, retaining lazy SessionCheckers init so /remote off resumes local checks.
+			ownedBackgroundChecks = checks.NewBackgroundChecks(checks.BackgroundChecksOptions{
+				CWD:      cwd,
+				Disabled: true,
+				InitCheckers: func() []checks.Checker {
+					return checks.SessionCheckers(state, cwd)
+				},
+			})
+			initialRemoteChecksDesiredSet = true
+			initialRemoteChecksDesiredEnabled = true
+			initialRemoteChecksPaused = true
+		default:
+			checkers := checks.SessionCheckers(state, cwd)
+			if checkers == nil {
+				checkers = []checks.Checker{}
+			}
+			ownedBackgroundChecks = checks.NewBackgroundChecks(checks.BackgroundChecksOptions{
+				CWD:      cwd,
+				Checkers: checkers,
+			})
+			initialRemoteChecksDesiredSet = true
+			initialRemoteChecksDesiredEnabled = len(checkers) > 0
+			initialRemoteChecksPaused = false
+		}
+		opts.BackgroundChecks = ownedBackgroundChecks
+	}
+	if !opts.SkipDocsearchWarm && !initialRemote && svcs.CWD() != "" && !docsearch.IsDisabled() {
 		warmCWD := svcs.CWD()
 		// µPi: the index builds at session start whenever there is something to index, also in a small project, where
 		// only auto-recall uses it (docsearch extension index.ts start).
@@ -822,6 +902,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		modelRuntime:            svcs.ModelRuntime(),
 		modelRegistry:           svcs.Registry(),
 		sessionDir:              opts.SessionDir,
+		skipDocsearch:           opts.SkipDocsearchWarm,
 		runner:                  opts.Runner,
 		extensionHost:           opts.extensionHost,
 		sharedRunner:            sharedRunner(opts),
@@ -836,10 +917,13 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 			eventBufferSize: opts.EventBufferSize,
 			transport:       opts.Transport,
 		},
-		backgroundJobs:       opts.BackgroundJobs,
-		sharedBackgroundJobs: opts.SharedBackgroundJobs,
-		backgroundChecks:     opts.BackgroundChecks,
-		remoteMgr:            opts.Remote,
+		backgroundJobs:             opts.BackgroundJobs,
+		sharedBackgroundJobs:       opts.SharedBackgroundJobs,
+		backgroundChecks:           opts.BackgroundChecks,
+		remoteMgr:                  opts.Remote,
+		remoteChecksPaused:         initialRemoteChecksPaused,
+		remoteChecksDesiredSet:     initialRemoteChecksDesiredSet,
+		remoteChecksDesiredEnabled: initialRemoteChecksDesiredEnabled,
 	}
 	remoteTarget := opts.RemoteTarget
 	if remoteTarget == "" {
@@ -848,6 +932,15 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	if remoteTarget != "" {
 		if _, err := sess.remoteMgr.Connect(remoteTarget); err != nil {
 			return nil, err
+		}
+	}
+	if ownedBackgroundChecks == nil && sess.backgroundChecks != nil {
+		// µPi: record caller-supplied BackgroundChecks desired state; pause immediately if remote is active.
+		sess.remoteChecksDesiredSet = true
+		sess.remoteChecksDesiredEnabled = sess.backgroundChecks.Enabled()
+		if sess.remoteActive() {
+			sess.remoteChecksPaused = true
+			sess.backgroundChecks.SetEnabled(false)
 		}
 	}
 	if sess.backgroundChecks != nil {
@@ -886,8 +979,16 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	sess.resourceLoader.Store(resourceLoader)
 	sess.SetScopedModels(opts.ScopedModels)
 	var initialToolNames []string
+	var initialSuppressedLocal []string
 	for _, tool := range allTools {
-		initialToolNames = append(initialToolNames, tool.Name())
+		name := tool.Name()
+		// µPi: filter any remaining local-only tools before SetActiveToolsByName when starting remote
+		// (e.g., cloned registry paths) so PrepareLoadout hooks never observe local tools while remote.
+		if sess.remoteActive() && isRemoteDisabledLocalTool(name) {
+			initialSuppressedLocal = append(initialSuppressedLocal, name)
+			continue
+		}
+		initialToolNames = append(initialToolNames, name)
 	}
 	sess.SetActiveToolsByName(initialToolNames)
 	// upstream: agent-session.ts constructor restores the transcript's tools when no initial loadout is given. A Session over a caller-supplied session manager that is not a clone is that case; the CLI, like sdk.ts, always gives one.
@@ -897,6 +998,25 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	// upstream: agent-session.ts:526 a session on the defaultTools setting takes the loadout its transcript records, with the --tools +name/-name entries applied; a transcript without a system message leaves the defaults.
 	if opts.existing == nil && usesDefaultTools(opts) {
 		sess.applyTranscriptTools(restoredTranscript, opts.DefaultToolModifiers)
+	}
+	// µPi: if starting with SSH remote active and transcript restoration did not replace the startup
+	// loadout (applyTranscriptTools already reconciles len(restoredTranscript) > 0 atomically), record
+	// startup-suppressed local tools so /remote off restores only eligible local tools.
+	if sess.remoteActive() {
+		sess.loadout.applyMu.Lock()
+		sess.toolRegistryMu.Lock()
+		transcriptRestored := len(restoredTranscript) > 0 && ((opts.existing != nil && opts.toolRegistry == nil) || (opts.existing == nil && usesDefaultTools(opts)))
+		if !transcriptRestored {
+			sess.remoteToolsActive = true
+			if len(initialSuppressedLocal) > 0 {
+				sess.remoteSavedLocalTools = initialSuppressedLocal
+			} else {
+				sess.remoteSavedLocalTools = slices.Clone(sess.toolRegistry.remoteSuppressedLocalTools)
+			}
+		}
+		sess.toolRegistry.remoteSuppressedLocalTools = nil
+		sess.toolRegistryMu.Unlock()
+		sess.loadout.applyMu.Unlock()
 	}
 	sess.detachModelObserver = sync.OnceFunc(svcs.Registry().ObserveChanges(sess.refreshCurrentModelFromRegistry))
 	// Initial rebinding follows backend ownership; declared metadata alone does not own a caller-supplied transport.
@@ -922,6 +1042,19 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		sess.bindExtensionCommandActions(opts.Runner)
 	}
 	sess.initSystemPrompt(opts)
+	// µPi: if starting with SSH remote active, suppress any <project> section embedded in
+	// caller-supplied SystemPromptSections immediately and save non-whole caller <project> for /remote off.
+	if sess.remoteActive() {
+		sess.loadout.applyMu.Lock()
+		sess.toolRegistryMu.Lock()
+		if sess.structuredSystemPrompt && !sess.defaultSystemPrompt {
+			sess.syncRemoteSystemPromptLocked(true)
+		} else {
+			sess.remotePromptActive = true
+		}
+		sess.toolRegistryMu.Unlock()
+		sess.loadout.applyMu.Unlock()
+	}
 	sess.refreshContext()
 	sess.installCacheWarmer(inner, opts.CacheWarmer)
 	//portlint:allow asyncorder forwardAgentEvents is the Session's event executor: rawEvents is a FIFO and the ordering point, as agent.subscribe(_handleAgentEvent) (agent-session.ts:546, 1164) runs its listeners in emission order; it ends by closing events once the Session closes
@@ -1722,6 +1855,17 @@ func (s *Session) closeSuperseded(successor *Session) error {
 // BackgroundJobs returns the session's background job manager.
 func (s *Session) BackgroundJobs() *jobs.Manager { return s.backgroundJobs }
 
+// BackgroundChecks returns the session's background compiler and linter checks coordinator,
+// or nil if none was initialized.
+//
+// µPi: exposed for TUI /settings and runtime checks control.
+func (s *Session) BackgroundChecks() *checks.BackgroundChecks {
+	if s == nil {
+		return nil
+	}
+	return s.backgroundChecks
+}
+
 // SetWorkflowController registers the built-in workflows controller for desktop observability and actions.
 func (s *Session) SetWorkflowController(ctrl WorkflowController) {
 	if s == nil {
@@ -1745,20 +1889,383 @@ func (s *Session) WorkflowController() WorkflowController {
 // Remote returns the session's SSH remote manager.
 func (s *Session) Remote() *remote.Manager { return s.remoteMgr }
 
+// OnRemoteStateChanged reconciles local-only tools, background checks, and the base system
+// prompt after the session's SSH remote manager connects, reconnects, or disconnects.
+// Safe to call repeatedly (idempotent), before or during streaming, and on partial/nil sessions.
+//
+// µPi: keeps mid-session /remote transitions consistent with startup --remote behavior.
+func (s *Session) OnRemoteStateChanged() {
+	if s == nil {
+		return
+	}
+	s.syncRemoteToolsAndPrompt()
+	s.syncRemoteChecks()
+}
+
+func (s *Session) syncRemoteToolsAndPrompt() {
+	if s.agent == nil || s.services == nil || s.inner.Load() == nil {
+		return
+	}
+	s.loadout.applyMu.Lock()
+	defer s.loadout.applyMu.Unlock()
+	s.toolRegistryMu.Lock()
+	defer s.toolRegistryMu.Unlock()
+
+	nowRemote := s.remoteActive()
+	switch {
+	case !s.remoteToolsActive && nowRemote:
+		current := s.ActiveToolNames()
+		kept := make([]string, 0, len(current))
+		var saved []string
+		for _, name := range current {
+			if isRemoteDisabledLocalTool(name) {
+				saved = append(saved, name)
+				continue
+			}
+			kept = append(kept, name)
+		}
+		s.remoteToolsActive = true
+		s.remoteSavedLocalTools = saved
+		// µPi: strip and publish <project>-free prompt state before setActiveToolsByName so
+		// neither PrepareLoadout hooks nor concurrent readers observe remote tools alongside
+		// local <project>; re-sync against live remoteActive() after applyToolLoadout re-locks.
+		s.syncRemoteSystemPromptLocked(true)
+		s.setActiveToolsByName(kept)
+		s.syncRemoteSystemPromptLocked(s.remoteActive())
+	case s.remoteToolsActive && nowRemote:
+		// Reconnect or repeated call while remote: preserve saved pre-remote local tools
+		// and defensively strip any local-only tool activated while remote.
+		current := s.ActiveToolNames()
+		kept := make([]string, 0, len(current))
+		stripped := false
+		for _, name := range current {
+			if isRemoteDisabledLocalTool(name) {
+				stripped = true
+				if !slices.Contains(s.remoteSavedLocalTools, name) {
+					s.remoteSavedLocalTools = append(s.remoteSavedLocalTools, name)
+				}
+				continue
+			}
+			kept = append(kept, name)
+		}
+		s.syncRemoteSystemPromptLocked(true)
+		if stripped {
+			s.setActiveToolsByName(kept)
+			s.syncRemoteSystemPromptLocked(s.remoteActive())
+		}
+	case s.remoteToolsActive && !nowRemote:
+		restored := slices.Clone(s.ActiveToolNames())
+		for _, name := range s.remoteSavedLocalTools {
+			if name == "project_search" && docsearch.IsDisabled() {
+				continue
+			}
+			if !slices.Contains(restored, name) {
+				restored = append(restored, name)
+			}
+		}
+		s.remoteToolsActive = false
+		s.remoteSavedLocalTools = nil
+		// µPi: consume the outgoing remote session's saved <project> into baseSystemSections
+		// before setActiveToolsByName drops toolRegistryMu for PrepareLoadout, without publishing
+		// prematurely alongside old remote rules; rebuildSystemPrompt then publishes restored
+		// tools/rules and <project> atomically, and trailing sync uses live remoteActive() so a
+		// concurrent hostB connect + SetSystemPromptSections during PrepareLoadout is never stolen.
+		s.restoreRemoteProjectSectionLocked()
+		s.setActiveToolsByName(restored)
+		s.syncRemoteSystemPromptLocked(s.remoteActive())
+	case s.remotePromptActive || s.remoteSavedProjectSection != nil:
+		// µPi: restore prompt state if <project> was stripped while remote (e.g. SetSystemPromptSections
+		// after a bare Connect) even when remoteToolsActive is already false.
+		s.syncRemoteSystemPromptLocked(s.remoteActive())
+	}
+}
+
+// stripRemoteProjectSectionLocked removes any "project" sections from baseSystemSections while
+// remote mode is active, saving a deep copy of caller-supplied non-whole <project> for /remote off.
+// Caller must hold s.toolRegistryMu.
+func (s *Session) stripRemoteProjectSectionLocked() {
+	s.remotePromptActive = true
+	if !s.structuredSystemPrompt {
+		return
+	}
+	for {
+		idx := slices.IndexFunc(s.baseSystemSections, func(sec ai.PromptSection) bool {
+			return sec.Name == "project"
+		})
+		if idx < 0 {
+			return
+		}
+		if s.buildsRunPromptWhole() {
+			s.remoteSavedProjectSection = nil
+		} else {
+			saved := s.baseSystemSections[idx]
+			if saved.Value != nil {
+				saved.Value = new(*saved.Value)
+			}
+			s.remoteSavedProjectSection = &saved
+		}
+		s.baseSystemSections = slices.Delete(slices.Clone(s.baseSystemSections), idx, idx+1)
+	}
+}
+
+// restoreRemoteProjectSectionLocked restores the local <project> section in baseSystemSections
+// and consumes remoteSavedProjectSection without publishing baseSystemPrompt yet, so a following
+// setActiveToolsByName publishes restored tools/rules and <project> together in one atomic store.
+// Caller must hold s.toolRegistryMu.
+func (s *Session) restoreRemoteProjectSectionLocked() {
+	if s.services == nil || s.inner.Load() == nil {
+		return
+	}
+	s.remotePromptActive = false
+	if !s.structuredSystemPrompt {
+		s.remoteSavedProjectSection = nil
+		return
+	}
+	idx := slices.IndexFunc(s.baseSystemSections, func(sec ai.PromptSection) bool {
+		return sec.Name == "project"
+	})
+	switch {
+	case s.buildsRunPromptWhole():
+		s.remoteSavedProjectSection = nil
+		project := prompts.SessionProjectSnapshot(s.services.CWD(), false)
+		if project == "" {
+			if idx >= 0 {
+				s.baseSystemSections = slices.Delete(slices.Clone(s.baseSystemSections), idx, idx+1)
+			}
+		} else {
+			val := "<project>\n" + project + "\n</project>"
+			next := slices.Clone(s.baseSystemSections)
+			if idx >= 0 {
+				next[idx].Value = &val
+			} else {
+				sec := ai.PromptSection{Name: "project", Value: &val}
+				cwdIdx := slices.IndexFunc(next, func(sec ai.PromptSection) bool { return sec.Name == "cwd" })
+				if cwdIdx >= 0 {
+					next = slices.Insert(next, cwdIdx+1, sec)
+				} else {
+					next = append(next, sec)
+				}
+			}
+			s.baseSystemSections = next
+		}
+	case s.remoteSavedProjectSection != nil:
+		if idx < 0 {
+			restored := *s.remoteSavedProjectSection
+			if restored.Value != nil {
+				restored.Value = new(*restored.Value)
+			}
+			next := slices.Clone(s.baseSystemSections)
+			cwdIdx := slices.IndexFunc(next, func(sec ai.PromptSection) bool { return sec.Name == "cwd" })
+			if cwdIdx >= 0 {
+				next = slices.Insert(next, cwdIdx+1, restored)
+			} else {
+				next = append(next, restored)
+			}
+			s.baseSystemSections = next
+		}
+		s.remoteSavedProjectSection = nil
+	}
+}
+
+func (s *Session) syncRemoteSystemPromptLocked(nowRemote bool) {
+	if s.services == nil || s.inner.Load() == nil {
+		return
+	}
+	project := prompts.SessionProjectSnapshot(s.services.CWD(), nowRemote)
+	if nowRemote {
+		s.stripRemoteProjectSectionLocked()
+	} else {
+		s.restoreRemoteProjectSectionLocked()
+	}
+	if s.structuredSystemPrompt {
+		s.baseSystemPrompt.Store(new(ai.GetCurrentSystemPrompt([]ai.Message{ai.SystemMessage{Sections: s.baseSystemSections}})))
+	}
+	opts := s.buildSystemPromptOptions(s.ActiveToolNames())
+	sections := ai.OrderedSections{}
+	if ps := prompts.ProjectSections(project); ps != nil {
+		sections = *ps
+	}
+	opts.Sections = &sections
+	s.baseSystemPromptOptions.Store(opts)
+}
+
+func (s *Session) syncRemoteChecks() {
+	if s.backgroundChecks == nil {
+		return
+	}
+	s.remoteChecksMu.Lock()
+	nowRemote := s.remoteActive()
+	if nowRemote {
+		if !s.remoteChecksPaused {
+			if !s.remoteChecksDesiredSet || s.remoteChecksInFlight == 0 {
+				s.remoteChecksDesiredEnabled = s.backgroundChecks.Enabled()
+				s.remoteChecksDesiredSet = true
+			}
+			s.remoteChecksPaused = true
+		}
+		s.remoteChecksSeq++
+		s.reconcileRemoteChecksLocked()
+		return
+	}
+	if !s.remoteChecksPaused {
+		if !s.remoteChecksDesiredSet || s.remoteChecksInFlight == 0 {
+			s.remoteChecksDesiredEnabled = s.backgroundChecks.Enabled()
+			s.remoteChecksDesiredSet = true
+		}
+		if s.remoteChecksInFlight == 0 {
+			s.remoteChecksSeq++
+			s.remoteChecksMu.Unlock()
+			return
+		}
+	} else {
+		s.remoteChecksPaused = false
+	}
+	s.remoteChecksSeq++
+	s.reconcileRemoteChecksLocked()
+}
+
+// reconcileRemoteChecksLocked converges BackgroundChecks.Enabled() to the latest authoritative
+// desired state (!remoteActive && remoteChecksDesiredEnabled) without holding remoteChecksMu
+// across BackgroundChecks.SetEnabled. Caller must hold s.remoteChecksMu; returns unlocked.
+func (s *Session) reconcileRemoteChecksLocked() {
+	const maxSameSeqRetries = 4
+	sameSeqRetries := 0
+	locked := true
+	inFlight := false
+	defer func() {
+		if inFlight {
+			if !locked {
+				s.remoteChecksMu.Lock()
+				locked = true
+			}
+			s.remoteChecksInFlight--
+		}
+		if locked {
+			s.remoteChecksMu.Unlock()
+		}
+	}()
+
+	for {
+		if !s.remoteChecksDesiredSet {
+			s.remoteChecksDesiredEnabled = s.backgroundChecks.Enabled()
+			s.remoteChecksDesiredSet = true
+		}
+		seq := s.remoteChecksSeq
+		remoteNow := s.remoteActive()
+		if remoteNow && !s.remoteChecksPaused {
+			s.remoteChecksPaused = true
+		} else if !remoteNow && s.remoteChecksPaused {
+			s.remoteChecksPaused = false
+		}
+		want := !remoteNow && s.remoteChecksDesiredEnabled
+		s.remoteChecksInFlight++
+		inFlight = true
+		locked = false
+		s.remoteChecksMu.Unlock()
+
+		applied := s.backgroundChecks.SetEnabled(want)
+
+		s.remoteChecksMu.Lock()
+		locked = true
+		s.remoteChecksInFlight--
+		inFlight = false
+		postRemote := s.remoteActive()
+		postSeq := s.remoteChecksSeq
+		if postRemote && !s.remoteChecksPaused {
+			s.remoteChecksPaused = true
+		} else if !postRemote && s.remoteChecksPaused {
+			s.remoteChecksPaused = false
+		}
+		postWant := !postRemote && s.remoteChecksDesiredEnabled
+		actual := s.backgroundChecks.Enabled()
+
+		if postRemote != remoteNow || postSeq != seq {
+			sameSeqRetries = 0
+			if actual == postWant && want == postWant {
+				return
+			}
+			continue
+		}
+
+		if actual == postWant {
+			return
+		}
+		if postWant && !applied {
+			if sameSeqRetries >= 2 {
+				return
+			}
+			sameSeqRetries++
+			continue
+		}
+		if sameSeqRetries >= maxSameSeqRetries {
+			return
+		}
+		sameSeqRetries++
+	}
+}
+
+func checksDisabledByEnv() bool {
+	switch strings.TrimSpace(os.Getenv("PI_CHECKS")) {
+	case "off", "0", "false":
+		return true
+	default:
+		return false
+	}
+}
+
+// disposeWorkflowController disposes any registered WorkflowController outside workflowCtrlMu
+// while serializing concurrent callers so teardown steps after it (such as backgroundJobs.KillAll)
+// never run before Dispose returns.
+func (s *Session) disposeWorkflowController() {
+	for {
+		s.workflowCtrlMu.Lock()
+		if done := s.workflowDisposeDone; done != nil {
+			s.workflowCtrlMu.Unlock()
+			<-done
+			continue
+		}
+		wfCtrl := s.workflowCtrl
+		if wfCtrl == nil {
+			s.workflowCtrlMu.Unlock()
+			return
+		}
+		s.workflowCtrl = nil
+		done := make(chan struct{})
+		s.workflowDisposeDone = done
+		s.workflowCtrlMu.Unlock()
+
+		func() {
+			defer func() {
+				s.workflowCtrlMu.Lock()
+				s.workflowDisposeDone = nil
+				s.workflowCtrlMu.Unlock()
+				close(done)
+			}()
+			wfCtrl.Dispose()
+		}()
+		return
+	}
+}
+
 // Close invalidates the extension runner this Session owns and releases the Session's resources without deleting its persisted JSONL. A runner borrowed from its Runtime or Clone source stays active; Runtime.Close invalidates the Runtime runner. Further Send calls fail; repeated Close calls are safe.
 func (s *Session) Close() error {
-	if s.jobReporter != nil {
-		s.jobReporter.Dispose()
-	}
-	if s.backgroundJobs != nil && !s.sharedBackgroundJobs {
-		s.backgroundJobs.KillAll()
-	}
-	if s.backgroundChecks != nil {
-		s.backgroundChecks.Dispose()
-	}
-	if s.remoteMgr != nil {
-		s.remoteMgr.Disconnect()
-	}
+	// µPi: dispose workflow controller (e.g. /teamwork watchdog) before killing background jobs
+	// so a watchdog tick cannot observe a killed orchestrator and spawn a replacement.
+	s.disposeWorkflowController()
+	s.closeResourcesOnce.Do(func() {
+		if s.jobReporter != nil {
+			s.jobReporter.Dispose()
+		}
+		if s.backgroundJobs != nil && !s.sharedBackgroundJobs {
+			s.backgroundJobs.KillAll()
+		}
+		if s.backgroundChecks != nil {
+			s.backgroundChecks.Dispose()
+		}
+		if s.remoteMgr != nil {
+			s.remoteMgr.Disconnect()
+		}
+	})
 	s.AbortRetry()
 	s.AbortBash()
 	s.AbortCompaction()
@@ -3664,12 +4171,24 @@ func (s *Session) checkCompactionDecision(ctx context.Context, assistantMsg *age
 	return false, nil
 }
 
+// OnCompactionSettingsChanged cancels any pending background compaction-ahead summary
+// built under prior settings and clears the threshold-compaction failure latch.
+//
+// µPi: called when compaction settings (e.g. maxContextTokens or enabled) change mid-session.
+func (s *Session) OnCompactionSettingsChanged() {
+	if s == nil {
+		return
+	}
+	s.compactionAhead.Cancel()
+	s.thresholdCompactionFailed.Store(false)
+}
+
 // compactAhead makes the summary of what the compaction would cut in the background near the compaction threshold (see
 // compaction.CompactionAhead), for the session's current branch of contextTokens. Not when an extension makes or vets compactions
 // (session_before_compact). It reports whether the compaction is to wait: a summary is being made, and the context is below where it
 // stops. µPi (agent-session.ts _compactAhead).
 func (s *Session) compactAhead(contextTokens, contextWindow int, settings compaction.CompactionSettings) bool {
-	if !compaction.AheadEnabled() || !settings.Enabled {
+	if !compaction.AheadEnabled() || !settings.Enabled || s.thresholdCompactionFailed.Load() {
 		return false
 	}
 	model := s.Model()
@@ -3859,6 +4378,8 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 			case "overflow":
 				errorMessage = "Context overflow recovery failed: " + err.Error()
 			case "threshold":
+				// µPi: cancel any stale compaction-ahead summary alongside latching threshold failure.
+				s.compactionAhead.Cancel()
 				s.thresholdCompactionFailed.Store(true)
 			}
 		}

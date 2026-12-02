@@ -20,8 +20,12 @@ func (m *Manager) copyWaitersLocked() []*waiterEntry {
 
 func notifyWaiters(waiters []*waiterEntry, outcome WaitOutcome) {
 	for _, w := range waiters {
+		ch := w.endCh
+		if outcome == OutcomeWoken {
+			ch = w.wakeCh
+		}
 		select {
-		case w.ch <- outcome:
+		case ch <- struct{}{}:
 		default:
 		}
 	}

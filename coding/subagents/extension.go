@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
@@ -234,26 +235,50 @@ func (m *Manager) executeInvoke(ctx context.Context, parentID string, parentDept
 		return extension.AgentToolResult{}, errors.New("subagents list must not be empty")
 	}
 
-	results := make([]InvokeResult, 0, len(input.Subagents))
-	for _, spec := range input.Subagents {
-		if parentID != jobs.RootAgentID {
-			spec.ParentID = parentID
-		}
-		spec.Depth = parentDepth + 1
-		if input.Wait {
+	results := make([]InvokeResult, len(input.Subagents))
+	if input.Wait {
+		var wg sync.WaitGroup
+		errs := make([]error, len(input.Subagents))
+		for i, spec := range input.Subagents {
+			if parentID != jobs.RootAgentID {
+				spec.ParentID = parentID
+			}
+			spec.Depth = parentDepth + 1
 			spec.SilentParent = true
-			res, err := m.InvokeAndWait(ctx, spec)
+			wg.Add(1)
+			go func(idx int, s InvokeSpec) {
+				defer wg.Done()
+				res, err := m.InvokeAndWait(ctx, s)
+				results[idx] = res
+				errs[idx] = err
+			}(i, spec)
+		}
+		wg.Wait()
+		for _, err := range errs {
 			if err != nil {
 				return extension.AgentToolResult{}, err
 			}
-			results = append(results, res)
-		} else {
+		}
+	} else {
+		launched := make([]InvokeResult, 0, len(input.Subagents))
+		for _, spec := range input.Subagents {
+			if parentID != jobs.RootAgentID {
+				spec.ParentID = parentID
+			}
+			spec.Depth = parentDepth + 1
 			res, err := m.Invoke(ctx, spec)
 			if err != nil {
+				if len(launched) > 0 {
+					return textToolResult(
+						fmt.Sprintf("Partially launched %d subagent(s) before error: %v\n%s", len(launched), err, marshalToolJSON(launched)),
+						map[string]any{"subagents": launched, "error": err.Error()},
+					), err
+				}
 				return extension.AgentToolResult{}, err
 			}
-			results = append(results, res)
+			launched = append(launched, res)
 		}
+		results = launched
 	}
 
 	var msg string

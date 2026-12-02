@@ -39,7 +39,8 @@ type pendingSummary struct {
 	// leafID is the branch's last entry when it started: the summary covers the entries before the cut point up to it.
 	leafID           string
 	firstKeptEntryID string
-	keepRecentTokens int
+	settings         CompactionSettings
+	contextWindow    int
 	ctx              context.Context
 	cancel           context.CancelFunc
 	// done is closed once the summary is made, failed or cancelled; result is then nil when it failed or was cancelled.
@@ -86,9 +87,25 @@ type AheadUpdate struct {
 // It returns whether the compaction is to wait: a summary is being made, and the context is below where it stops.
 func (c *CompactionAhead) Update(update AheadUpdate) bool {
 	settings := update.Settings
+	if !settings.Enabled {
+		c.mu.Lock()
+		if current := c.pending; current != nil {
+			current.cancel()
+			c.pending = nil
+		}
+		c.mu.Unlock()
+		return false
+	}
 	threshold := GetCompactionThreshold(update.ContextWindow, settings)
 	start := float64(threshold) - math.Min(float64(threshold)*compactionAheadShare, compactionAheadMaxTokens)
 	if float64(update.ContextTokens) <= start || start < float64(2*settings.KeepRecentTokens) {
+		// µPi: cancel any stale pending summary whose settings, session, or window no longer match (without calling Branch).
+		c.mu.Lock()
+		if current := c.pending; current != nil && (current.session != update.Session || current.settings != settings || current.contextWindow != update.ContextWindow || current.ctx.Err() != nil) {
+			current.cancel()
+			c.pending = nil
+		}
+		c.mu.Unlock()
 		return false
 	}
 	limit := update.ContextWindow - settings.ReserveTokens
@@ -101,7 +118,7 @@ func (c *CompactionAhead) Update(update AheadUpdate) bool {
 	}
 	if current := c.pending; current != nil {
 		// A summary that failed stays until the threshold too: starting another after every response would repeat a failing request.
-		if current.fits(update.Session, branch, settings) {
+		if current.contextWindow == update.ContextWindow && current.fits(update.Session, branch, settings) {
 			c.mu.Unlock()
 			return goesOn && !current.isDone()
 		}
@@ -129,7 +146,8 @@ func (c *CompactionAhead) Update(update AheadUpdate) bool {
 		session:          update.Session,
 		leafID:           leafID,
 		firstKeptEntryID: prep.FirstKeptEntryID,
-		keepRecentTokens: settings.KeepRecentTokens,
+		settings:         settings,
+		contextWindow:    update.ContextWindow,
 		ctx:              ctx,
 		cancel:           cancel,
 		done:             make(chan struct{}),
@@ -208,7 +226,7 @@ func (c *CompactionAhead) Pending() bool {
 
 // fits reports whether a summary made ahead still fits branch: nothing it covers was compacted, edited or left since.
 func (p *pendingSummary) fits(session *codingagent.Session, branch []codingagent.SessionEntry, settings CompactionSettings) bool {
-	if p.session != session || p.keepRecentTokens != settings.KeepRecentTokens || p.ctx.Err() != nil {
+	if p.session != session || p.settings != settings || p.ctx.Err() != nil {
 		return false
 	}
 	index := func(id string) int {

@@ -152,6 +152,20 @@ func (c *AskQuestionsComponent) advanceStep() {
 	c.cursor = 0
 }
 
+func stripBracketedPaste(data string) string {
+	data = strings.ReplaceAll(data, "\x1b[200~", "")
+	data = strings.ReplaceAll(data, "\x1b[201~", "")
+	return data
+}
+
+func toggleOption(sel map[int]bool, idx int) {
+	if sel[idx] {
+		delete(sel, idx)
+	} else {
+		sel[idx] = true
+	}
+}
+
 // HandleInput processes terminal key input using TUI keybindings.
 func (c *AskQuestionsComponent) HandleInput(data string) {
 	if c.done {
@@ -176,14 +190,18 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 				c.skipped[c.step] = false
 				c.advanceStep()
 			}
-		case kb.Matches(data, tui.KBEditorDeleteCharBack) || data == "\x7f" || data == "\b":
+		case kb.Matches(data, tui.KBEditorDeleteCharBack) || tui.MatchesKeyID(data, "backspace"):
 			r := []rune(c.writeIns[c.step])
 			if len(r) > 0 {
 				c.writeIns[c.step] = string(r[:len(r)-1])
 			}
 		default:
-			if len(data) > 0 && data[0] >= 0x20 && data[0] != 0x7f {
-				c.writeIns[c.step] += data
+			cleaned := stripBracketedPaste(data)
+			cleaned = strings.ReplaceAll(cleaned, "\r\n", " ")
+			cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+			cleaned = strings.ReplaceAll(cleaned, "\r", " ")
+			if len(cleaned) > 0 && cleaned[0] >= 0x20 && cleaned[0] != 0x7f {
+				c.writeIns[c.step] += cleaned
 			}
 		}
 		return
@@ -193,6 +211,9 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 	case kb.Matches(data, tui.KBSelectCancel):
 		c.done = true
 		c.cancelled = true
+	case c.step > 0 && (tui.MatchesKeyID(data, "shift+tab") || tui.MatchesKeyID(data, "left")):
+		c.step--
+		c.cursor = 0
 	case kb.Matches(data, tui.KBSelectUp):
 		if c.cursor > 0 {
 			c.cursor--
@@ -201,9 +222,9 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 		}
 	case kb.Matches(data, tui.KBSelectDown):
 		c.cursor = (c.cursor + 1) % total
-	case data == " " && q.MultiSelect:
+	case (data == " " || tui.MatchesKeyID(data, "space")) && q.MultiSelect:
 		if c.cursor >= 0 && c.cursor < len(q.Options) {
-			c.selected[c.step][c.cursor] = !c.selected[c.step][c.cursor]
+			toggleOption(c.selected[c.step], c.cursor)
 			c.skipped[c.step] = false
 		} else if c.cursor == writeInIdx {
 			c.editingWrite = true
@@ -242,7 +263,7 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 			if idx < len(q.Options) {
 				c.cursor = idx
 				if q.MultiSelect {
-					c.selected[c.step][idx] = !c.selected[c.step][idx]
+					toggleOption(c.selected[c.step], idx)
 					c.skipped[c.step] = false
 				} else {
 					c.selected[c.step] = map[int]bool{idx: true}
@@ -349,6 +370,9 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		hint = tui.KeyHint(tui.ActionKeyText(tui.KBSelectConfirm), "apply") + t.Fg("muted", " · ") + tui.KeyHint(tui.ActionKeyText(tui.KBSelectCancel), "back")
 	} else {
 		parts := []string{tui.RawKeyHint("↑↓", "move")}
+		if c.step > 0 {
+			parts = append(parts, tui.RawKeyHint("←/shift+tab", "prev"))
+		}
 		if q.MultiSelect {
 			parts = append(parts, tui.RawKeyHint("space", "toggle"))
 		}
@@ -366,10 +390,13 @@ var _ extension.AskQuestionsUIContext = (*ExtUIContext)(nil)
 
 // AskQuestions presents a structured multi-choice/multi-select/write-in dialog in the TUI editor slot.
 func (u *ExtUIContext) AskQuestions(ctx context.Context, req extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error) {
+	if len(req.Questions) == 0 {
+		return extension.AskQuestionsResponse{}, nil
+	}
 	comp := NewAskQuestionsComponent(req)
 	opts := extension.ExtensionUIDialogOptions{Timeout: req.TimeoutMs}
 	title := req.Title
-	if title == "" && len(req.Questions) > 0 {
+	if title == "" {
 		title = req.Questions[0].Question
 	}
 	_, err := u.runDialog(

@@ -110,6 +110,248 @@ func TestCompactionAheadFitsUntilWhatItCoversChanges(t *testing.T) {
 			t.Fatal("a summary of another session was taken")
 		}
 	})
+	t.Run("another maxContextTokens", func(t *testing.T) {
+		for _, nextCap := range []int{80_000, 0} {
+			session, _ := aheadSession(t, 4)
+			capped := CompactionSettings{Enabled: true, ReserveTokens: 1000, KeepRecentTokens: 1, MaxContextTokens: 50_000}
+			var ahead CompactionAhead
+			ahead.Update(AheadUpdate{
+				ContextTokens: 45_000,
+				ContextWindow: 100_000,
+				Session:       session,
+				Branch:        func() []codingagent.SessionEntry { return session.GetBranch() },
+				Settings:      capped,
+				Summarize: func(CompactionPreparation) func(context.Context) (CompactionResult, error) {
+					return func(context.Context) (CompactionResult, error) { return CompactionResult{Summary: "ahead"}, nil }
+				},
+			})
+			ahead.Wait(t.Context())
+			changed := capped
+			changed.MaxContextTokens = nextCap
+			if ahead.Take(t.Context(), session, session.GetBranch(), changed) != nil {
+				t.Fatalf("a summary for maxContextTokens=50000 was taken with maxContextTokens=%d", nextCap)
+			}
+		}
+	})
+	t.Run("another reserveTokens", func(t *testing.T) {
+		ahead, session, _ := start(t)
+		changed := settings
+		changed.ReserveTokens = 2000
+		if ahead.Take(t.Context(), session, session.GetBranch(), changed) != nil {
+			t.Fatal("a summary for another reserveTokens was taken")
+		}
+	})
+	t.Run("another summaryMaxTokens", func(t *testing.T) {
+		ahead, session, _ := start(t)
+		changed := settings
+		changed.SummaryMaxTokens = 12_000
+		if ahead.Take(t.Context(), session, session.GetBranch(), changed) != nil {
+			t.Fatal("a summary for another summaryMaxTokens was taken")
+		}
+	})
+	t.Run("another scaleSummaryWithContextWindow", func(t *testing.T) {
+		ahead, session, _ := start(t)
+		changed := settings
+		changed.ScaleSummaryWithContextWindow = true
+		if ahead.Take(t.Context(), session, session.GetBranch(), changed) != nil {
+			t.Fatal("a summary for another scaleSummaryWithContextWindow was taken")
+		}
+	})
+	t.Run("disabled compaction", func(t *testing.T) {
+		ahead, session, _ := start(t)
+		changed := settings
+		changed.Enabled = false
+		if ahead.Take(t.Context(), session, session.GetBranch(), changed) != nil {
+			t.Fatal("a summary was taken after compaction was disabled")
+		}
+	})
+}
+
+// µPi: guards CompactionAhead.Update cancelling stale in-flight summaries when compaction is disabled,
+// when maxContextTokens is raised so ContextTokens drops below start (without calling Branch), or when ContextWindow changes.
+func TestCompactionAheadInvalidatesOnSettingsOrWindowChange(t *testing.T) {
+	t.Run("raising maxContextTokens below start cancels in-flight without calling Branch", func(t *testing.T) {
+		session, _ := aheadSession(t, 4)
+		initial := CompactionSettings{Enabled: true, ReserveTokens: 1000, KeepRecentTokens: 1, MaxContextTokens: 50_000}
+		cancelled := make(chan struct{}, 1)
+		var ahead CompactionAhead
+		branchCalls := 0
+		branchFn := func() []codingagent.SessionEntry {
+			branchCalls++
+			return session.GetBranch()
+		}
+		if !ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch:        branchFn,
+			Settings:      initial,
+			Summarize: func(CompactionPreparation) func(context.Context) (CompactionResult, error) {
+				return func(ctx context.Context) (CompactionResult, error) {
+					<-ctx.Done()
+					cancelled <- struct{}{}
+					return CompactionResult{}, ctx.Err()
+				}
+			},
+		}) {
+			t.Fatal("expected initial Update to start in-flight summary")
+		}
+		if branchCalls != 1 {
+			t.Fatalf("branchCalls = %d, want 1", branchCalls)
+		}
+
+		// Raise maxContextTokens so 45,000 is now below start: must cancel stale summary and not call Branch.
+		raised := initial
+		raised.MaxContextTokens = 128_000
+		if ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch:        branchFn,
+			Settings:      raised,
+			Summarize: func(CompactionPreparation) func(context.Context) (CompactionResult, error) {
+				t.Fatal("Summarize should not be called when below start")
+				return nil
+			},
+		}) {
+			t.Fatal("expected Update below raised threshold to return false")
+		}
+		<-cancelled
+		if ahead.Pending() {
+			t.Fatal("expected Pending() == false after cancelling stale summary")
+		}
+		if branchCalls != 1 {
+			t.Fatalf("branchCalls = %d, want 1 (Branch must not be called on early return)", branchCalls)
+		}
+	})
+
+	t.Run("disabling compaction cancels in-flight summary", func(t *testing.T) {
+		session, _ := aheadSession(t, 4)
+		initial := CompactionSettings{Enabled: true, ReserveTokens: 1000, KeepRecentTokens: 1, MaxContextTokens: 50_000}
+		cancelled := make(chan struct{}, 1)
+		var ahead CompactionAhead
+		if !ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch:        func() []codingagent.SessionEntry { return session.GetBranch() },
+			Settings:      initial,
+			Summarize: func(CompactionPreparation) func(context.Context) (CompactionResult, error) {
+				return func(ctx context.Context) (CompactionResult, error) {
+					<-ctx.Done()
+					cancelled <- struct{}{}
+					return CompactionResult{}, ctx.Err()
+				}
+			},
+		}) {
+			t.Fatal("expected initial Update to start in-flight summary")
+		}
+		disabled := initial
+		disabled.Enabled = false
+		if ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch: func() []codingagent.SessionEntry {
+				t.Fatal("Branch must not be called when disabled")
+				return nil
+			},
+			Settings: disabled,
+		}) {
+			t.Fatal("expected Update with Enabled=false to return false")
+		}
+		<-cancelled
+		if ahead.Pending() {
+			t.Fatal("expected Pending() == false after disabling compaction")
+		}
+	})
+
+	t.Run("transient token dip with unchanged settings keeps pending summary", func(t *testing.T) {
+		session, _ := aheadSession(t, 4)
+		initial := CompactionSettings{Enabled: true, ReserveTokens: 1000, KeepRecentTokens: 1, MaxContextTokens: 50_000}
+		var ahead CompactionAhead
+		branchCalls := 0
+		branchFn := func() []codingagent.SessionEntry {
+			branchCalls++
+			return session.GetBranch()
+		}
+		ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch:        branchFn,
+			Settings:      initial,
+			Summarize: func(CompactionPreparation) func(context.Context) (CompactionResult, error) {
+				return func(context.Context) (CompactionResult, error) { return CompactionResult{Summary: "kept"}, nil }
+			},
+		})
+		ahead.Wait(t.Context())
+
+		if ahead.Update(AheadUpdate{
+			ContextTokens: 30_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch:        branchFn,
+			Settings:      initial,
+		}) {
+			t.Fatal("expected Update below start to return false")
+		}
+		if !ahead.Pending() {
+			t.Fatal("expected unchanged settings dip below start to keep Pending() == true")
+		}
+		if branchCalls != 1 {
+			t.Fatalf("branchCalls = %d, want 1", branchCalls)
+		}
+		if got := ahead.Take(t.Context(), session, session.GetBranch(), initial); got == nil || got.Summary != "kept" {
+			t.Fatalf("Take after transient dip = %+v, want kept summary", got)
+		}
+	})
+
+	t.Run("changing ContextWindow while above start replaces stale summary", func(t *testing.T) {
+		session, _ := aheadSession(t, 4)
+		settings := CompactionSettings{Enabled: true, ReserveTokens: 1000, KeepRecentTokens: 1, MaxContextTokens: 50_000}
+		started := 0
+		var ahead CompactionAhead
+		summarize := func(CompactionPreparation) func(context.Context) (CompactionResult, error) {
+			started++
+			n := started
+			return func(context.Context) (CompactionResult, error) {
+				if n == 1 {
+					return CompactionResult{Summary: "window-100k"}, nil
+				}
+				return CompactionResult{Summary: "window-200k"}, nil
+			}
+		}
+
+		ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 100_000,
+			Session:       session,
+			Branch:        func() []codingagent.SessionEntry { return session.GetBranch() },
+			Settings:      settings,
+			Summarize:     summarize,
+		})
+		ahead.Wait(t.Context())
+		if started != 1 {
+			t.Fatalf("started = %d, want 1", started)
+		}
+
+		ahead.Update(AheadUpdate{
+			ContextTokens: 45_000,
+			ContextWindow: 200_000,
+			Session:       session,
+			Branch:        func() []codingagent.SessionEntry { return session.GetBranch() },
+			Settings:      settings,
+			Summarize:     summarize,
+		})
+		ahead.Wait(t.Context())
+		if started != 2 {
+			t.Fatalf("started = %d, want 2 after ContextWindow change", started)
+		}
+		if got := ahead.Take(t.Context(), session, session.GetBranch(), settings); got == nil || got.Summary != "window-200k" {
+			t.Fatalf("Take = %+v, want window-200k", got)
+		}
+	})
 }
 
 func TestCachedPrefixInstructionAndKeptQuote(t *testing.T) {

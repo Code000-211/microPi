@@ -273,7 +273,8 @@ func (s *Session) prepareRequest(ctx context.Context, request agent.PrepareReque
 	if err != nil {
 		return nil, err
 	}
-	if exceeds {
+	// µPi: do not repeatedly retry a failed automatic threshold compaction on subsequent routed requests.
+	if exceeds && !s.thresholdCompactionFailed.Load() {
 		if _, err := s.runAutoCompaction(ctx, "threshold", false); err != nil {
 			return nil, err
 		}
@@ -326,14 +327,17 @@ func (s *Session) prepareNextTurn(ctx context.Context, turn agent.PrepareNextTur
 		if err != nil {
 			return nil, err
 		}
-		tokens := s.nextRequestTokens(projection)
-		// µPi (8f722e90): above the threshold too, while a summary is being made ahead and the context is below its limit
-		// (agent-session.ts _compactBeforeNextAssistantResponse, _compactAhead).
-		if !s.compactAhead(tokens, model.Capabilities.ContextWindow, settings) && compaction.ShouldCompact(tokens, model.Capabilities.ContextWindow, settings) {
-			if _, err := s.runAutoCompaction(ctx, "threshold", false); err != nil {
-				return nil, err
+		// µPi: do not repeatedly start background summaries or retry a failed automatic threshold compaction before every turn.
+		if !s.thresholdCompactionFailed.Load() {
+			tokens := s.nextRequestTokens(projection)
+			// µPi (8f722e90): above the threshold too, while a summary is being made ahead and the context is below its limit
+			// (agent-session.ts _compactBeforeNextAssistantResponse, _compactAhead).
+			if !s.compactAhead(tokens, model.Capabilities.ContextWindow, settings) && compaction.ShouldCompact(tokens, model.Capabilities.ContextWindow, settings) {
+				if _, err := s.runAutoCompaction(ctx, "threshold", false); err != nil {
+					return nil, err
+				}
+				projection = s.inner.Load().BuildSessionProjectionView()
 			}
-			projection = s.inner.Load().BuildSessionProjectionView()
 		}
 	}
 	projected := s.contextFromProjection(projection)

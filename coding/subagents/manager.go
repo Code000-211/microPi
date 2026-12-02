@@ -11,13 +11,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
+	"github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
 )
+
+const defaultIdleActorTTL = 10 * time.Minute
 
 // ExtraChildToolProvider supplies additional tools to spawned child subagents (e.g. teamwork task-board tools).
 type ExtraChildToolProvider func(agentID, role, agentType string) []extension.ToolDefinition
@@ -34,6 +39,8 @@ type InvokeSpec struct {
 	Depth         int    `json:"-"`
 	KeepWorktree  bool   `json:"-"`
 	SilentParent  bool   `json:"-"` // when true (e.g. internal InvokeAndWait), skip automatic parent JobReporter steer
+	OneShot       bool   `json:"-"` // when true, close the child actor cleanly after its first turn settles
+	CWD           string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
 }
 
 // InvokeResult is returned when a subagent is launched (and optionally waited on).
@@ -75,8 +82,10 @@ type Manager struct {
 
 	mu             sync.Mutex
 	instances      map[string]*subagentInstance
+	inFlight       int
 	customRoles    map[string]RoleSpec
 	extraProviders []ExtraChildToolProvider
+	idleTTL        time.Duration
 	disposed       bool
 }
 
@@ -86,6 +95,7 @@ type subagentInstance struct {
 	depth          int
 	role           string
 	typeName       string
+	readOnly       bool
 	modelLabel     string
 	thinkingLevel  string
 	cwd            string
@@ -94,6 +104,7 @@ type subagentInstance struct {
 	worktreeBranch string
 	keepWorktree   bool
 	silentParent   bool
+	oneShot        bool
 	transcriptPath string
 
 	mgr    *Manager
@@ -107,6 +118,7 @@ type subagentInstance struct {
 	mu         sync.Mutex
 	running    bool
 	closed     bool
+	killed     bool
 	transcript []jobs.TranscriptEntry
 	lastOutput string
 	lastErr    string
@@ -137,6 +149,7 @@ func ForSession(rootSess *coding.Session) *Manager {
 		hub:         hub,
 		instances:   make(map[string]*subagentInstance),
 		customRoles: make(map[string]RoleSpec),
+		idleTTL:     defaultIdleActorTTL,
 	}
 	managers[hub] = mgr
 	return mgr
@@ -176,10 +189,14 @@ func (m *Manager) Config() Config {
 }
 
 // DefineRole registers a dynamic custom subagent role for this session.
+// Built-in role names cannot be shadowed to prevent read-only guard bypasses.
 func (m *Manager) DefineRole(spec RoleSpec) error {
 	spec.Name = strings.ToLower(strings.TrimSpace(spec.Name))
 	if spec.Name == "" {
 		return errors.New("subagent role name is required")
+	}
+	if _, isBuiltin := BuiltinRoles()[spec.Name]; isBuiltin {
+		return fmt.Errorf("cannot override built-in subagent role %q; choose a distinct custom name", spec.Name)
 	}
 	if strings.TrimSpace(spec.SystemPrompt) == "" {
 		return errors.New("subagent system_prompt is required")
@@ -193,11 +210,15 @@ func (m *Manager) DefineRole(spec RoleSpec) error {
 	return nil
 }
 
-// ResolveRole finds a role by name across dynamic custom roles, project/global Markdown files, and built-in presets.
+// ResolveRole finds a role by name across built-in presets, dynamic custom roles, and project/global Markdown files.
 func (m *Manager) ResolveRole(name string) (RoleSpec, bool) {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {
 		key = "self"
+	}
+	// Built-in roles take precedence so custom roles cannot silently weaken built-in read-only roles.
+	if spec, ok := BuiltinRoles()[key]; ok {
+		return spec, true
 	}
 	m.mu.Lock()
 	if custom, ok := m.customRoles[key]; ok {
@@ -218,14 +239,66 @@ func (m *Manager) ResolveRole(name string) (RoleSpec, bool) {
 			return spec, true
 		}
 	}
-	builtins := BuiltinRoles()
-	spec, ok := builtins[key]
-	return spec, ok
+	return RoleSpec{}, false
+}
+
+// IsRoleReadOnly reports whether the resolved role is strictly read-only (no edits, no test bash, no nested subagents).
+func (m *Manager) IsRoleReadOnly(name string) bool {
+	if m == nil {
+		return false
+	}
+	spec, ok := m.ResolveRole(name)
+	if !ok {
+		return false
+	}
+	return isSpecStrictlyReadOnly(spec)
+}
+
+func isSpecStrictlyReadOnly(spec RoleSpec) bool {
+	return !spec.EnableWrite && spec.ReadOnlyBash && !spec.AllowTestBash && !spec.EnableSubagents
+}
+
+// IsSubagentReadOnly reports whether an existing subagent instance was launched with a strictly read-only role.
+func (m *Manager) IsSubagentReadOnly(id string) bool {
+	inst := m.lookup(id)
+	if inst == nil {
+		return false
+	}
+	return inst.readOnly
+}
+
+// HasRunningDescendants reports whether any descendant subagent of parentID is currently running.
+func (m *Manager) HasRunningDescendants(parentID string) bool {
+	if m == nil || parentID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	visited := map[string]bool{parentID: true}
+	queue := []string{parentID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for cid, inst := range m.instances {
+			if inst.parentID != cur || visited[cid] {
+				continue
+			}
+			visited[cid] = true
+			inst.mu.Lock()
+			isRun := inst.running && !inst.closed
+			inst.mu.Unlock()
+			if isRun {
+				return true
+			}
+			queue = append(queue, cid)
+		}
+	}
+	return false
 }
 
 // AvailableRoles lists all built-in, file-discovered, and custom roles.
 func (m *Manager) AvailableRoles() []RoleSpec {
-	merged := BuiltinRoles()
+	merged := make(map[string]RoleSpec)
 	var agentDir, cwd string
 	if m.rootSess != nil {
 		cwd = m.rootSess.CWD()
@@ -241,6 +314,9 @@ func (m *Manager) AvailableRoles() []RoleSpec {
 		merged[k] = v
 	}
 	m.mu.Unlock()
+	for k, v := range BuiltinRoles() {
+		merged[k] = v
+	}
 
 	keys := make([]string, 0, len(merged))
 	for k := range merged {
@@ -271,12 +347,13 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		return InvokeResult{}, fmt.Errorf("subagent depth limit reached (depth %d > maxDepth %d)", nextDepth, cfg.MaxDepth)
 	}
 
+	// Atomically check disposal and reserve a concurrency slot under m.mu to prevent TOCTOU races.
 	m.mu.Lock()
 	if m.disposed {
 		m.mu.Unlock()
 		return InvokeResult{}, errors.New("subagent manager is disposed")
 	}
-	runningCount := 0
+	runningCount := m.inFlight
 	for _, inst := range m.instances {
 		inst.mu.Lock()
 		if inst.running && !inst.closed {
@@ -288,8 +365,21 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		m.mu.Unlock()
 		return InvokeResult{}, fmt.Errorf("subagent concurrency limit reached (%d/%d running)", runningCount, cfg.MaxConcurrent)
 	}
+	m.inFlight++
 	extraProviders := append([]ExtraChildToolProvider(nil), m.extraProviders...)
 	m.mu.Unlock()
+
+	slotReserved := true
+	releaseSlot := func() {
+		if !slotReserved {
+			return
+		}
+		slotReserved = false
+		m.mu.Lock()
+		m.inFlight--
+		m.mu.Unlock()
+	}
+	defer releaseSlot()
 
 	roleSpec, ok := m.ResolveRole(spec.TypeName)
 	if !ok {
@@ -311,20 +401,23 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 			parentCWD = parentInst.cwd
 		}
 	}
+	if strings.TrimSpace(spec.CWD) != "" {
+		parentCWD = strings.TrimSpace(spec.CWD)
+	}
 
-	// Resolve workspace isolation ("worktree" falls back cleanly to "inherit" outside git repos).
 	childCWD := parentCWD
 	workspaceMode := "inherit"
 	var wtPath, wtBranch string
-	// Register a placeholder ID first or allocate after worktree? Allocate worktree after reserving hub ID so branch names match subagent IDs cleanly.
 	inst := &subagentInstance{
 		parentID:     spec.ParentID,
 		depth:        nextDepth,
 		role:         roleLabel,
 		typeName:     roleSpec.Name,
+		readOnly:     isSpecStrictlyReadOnly(roleSpec),
 		repoCWD:      m.rootSess.CWD(),
 		keepWorktree: spec.KeepWorktree,
 		silentParent: spec.SilentParent,
+		oneShot:      spec.OneShot,
 		mgr:          m,
 		inbox:        make(chan jobs.HubMessage, 32),
 		done:         make(chan struct{}),
@@ -351,7 +444,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		Command:       oneLineSummary(spec.Prompt, 120),
 		CWD:           childCWD,
 		Output:        inst.liveOutput,
-		Kill:          inst.kill,
+		Kill:          func() { m.killTree(inst.id) },
 		Deliver:       inst.deliver,
 		Transcript:    inst.snapshotTranscript,
 	}, time.Now())
@@ -359,12 +452,25 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.handle = handle
 
 	if strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
-		if p, br, wtErr := CreateWorktree(ctx, m.rootSess.CWD(), inst.id, roleLabel); wtErr == nil {
+		wtBase := ""
+		if agentDir := rootSvcs.AgentDir(); agentDir != "" {
+			sessKey := sanitizeBranchSegment(m.rootSess.ID())
+			wtBase = filepath.Join(agentDir, "worktrees", sessKey)
+		}
+		p, br, wtErr := CreateWorktreeIn(ctx, m.rootSess.CWD(), wtBase, inst.id, roleLabel)
+		if wtErr != nil {
+			if !errors.Is(wtErr, ErrNotGitRepo) {
+				m.cleanupFailedStart(inst, wtErr)
+				return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
+			}
+		} else {
 			wtPath, wtBranch = p, br
 			childCWD = wtPath
 			workspaceMode = "worktree"
+			inst.mu.Lock()
 			inst.worktreePath = wtPath
 			inst.worktreeBranch = wtBranch
+			inst.mu.Unlock()
 			handle.Update(func(j *jobs.Job) {
 				j.CWD = childCWD
 				j.WorktreePath = wtPath
@@ -401,18 +507,19 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		childSM = sm
 	}
 
-	// Build inline guards & child system prompt.
+	// Build inline guards & optional MCP extension.
 	var inlineExts []extension.InlineExtension
+	var extraExtPaths []string
 	if roleSpec.ReadOnlyBash && !roleSpec.EnableWrite && !roleSpec.AllowTestBash {
 		inlineExts = append(inlineExts, extension.NamedInlineExtension{
 			Name: "subagent-readonly-guard",
 			Factory: func(pi extension.API) error {
-				pi.OnToolCall(func(_ context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+				extension.OnReadOnlyTransparentToolCall(pi, func(_ context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
 					evt, ok := rawEvt.(extension.CustomToolCallEvent)
 					if !ok {
 						return extension.ToolCallEventResult{}, nil
 					}
-					if evt.ToolName == "edit" || evt.ToolName == "write" {
+					if evt.ToolName == "edit" || evt.ToolName == "write" || evt.ToolName == "powershell" {
 						return extension.ToolCallEventResult{
 							Block:  true,
 							Reason: fmt.Sprintf("Subagent role %q is read-only: %s is disabled.", roleSpec.Name, evt.ToolName),
@@ -436,15 +543,15 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		inlineExts = append(inlineExts, extension.NamedInlineExtension{
 			Name: "subagent-nowrite-guard",
 			Factory: func(pi extension.API) error {
-				pi.OnToolCall(func(_ context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+				extension.OnReadOnlyTransparentToolCall(pi, func(_ context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
 					evt, ok := rawEvt.(extension.CustomToolCallEvent)
 					if !ok {
 						return extension.ToolCallEventResult{}, nil
 					}
-					if evt.ToolName == "edit" || evt.ToolName == "write" {
+					if evt.ToolName == "edit" || evt.ToolName == "write" || evt.ToolName == "powershell" {
 						return extension.ToolCallEventResult{
 							Block:  true,
-							Reason: fmt.Sprintf("Subagent role %q cannot edit files directly.", roleSpec.Name),
+							Reason: fmt.Sprintf("Subagent role %q cannot edit files directly (%s blocked).", roleSpec.Name, evt.ToolName),
 						}, nil
 					}
 					return extension.ToolCallEventResult{}, nil
@@ -452,6 +559,22 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 				return nil
 			},
 		})
+	}
+	if roleSpec.EnableMCP {
+		var bOpts builtin.Options
+		bOpts.ConfigureMcp(rootSvcs.AgentDir(), codingagent.ConfigDirName(), nil, nil)
+		for _, entry := range builtin.All(bOpts) {
+			if entry.Name == "mcp" {
+				inlineExts = append(inlineExts, extension.NamedInlineExtension{
+					Name:        entry.Name,
+					Factory:     entry.Factory,
+					Replaceable: entry.Replaceable,
+					Builtin:     true,
+				})
+				extraExtPaths = append(extraExtPaths, "builtin:mcp")
+				break
+			}
+		}
 	}
 
 	var sysPrompt strings.Builder
@@ -468,11 +591,12 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		ModelRuntime:    rootSvcs.ModelRuntime(),
 		SettingsManager: rootSvcs.SettingsManager(),
 		ResourceLoaderOptions: &coding.DefaultResourceLoaderOptions{
-			NoExtensions:       true,
-			NoThemes:           true,
-			NoPromptTemplates:  true,
-			AppendSystemPrompt: []string{sysPrompt.String()},
-			ExtensionFactories: inlineExts,
+			NoExtensions:             true,
+			NoThemes:                 true,
+			NoPromptTemplates:        true,
+			AppendSystemPrompt:       []string{sysPrompt.String()},
+			ExtensionFactories:       inlineExts,
+			AdditionalExtensionPaths: extraExtPaths,
 		},
 	})
 	if err != nil {
@@ -501,11 +625,12 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		CustomTools:          customTools,
 		BackgroundJobs:       m.hub,
 		SharedBackgroundJobs: true,
+		SkipDocsearchWarm:    workspaceMode == "worktree",
 	}
 	if len(roleSpec.Tools) > 0 {
 		createOpts.Tools = slices.Clone(roleSpec.Tools)
 	} else if !roleSpec.EnableWrite {
-		createOpts.ExcludeTools = []string{"edit", "write"}
+		createOpts.ExcludeTools = []string{"edit", "write", "powershell"}
 	}
 
 	created, err := coding.CreateAgentSessionFromServices(createOpts)
@@ -523,11 +648,22 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.svcs = childSvcs
 	inst.cancel = cancel
 
-	// Subscribe to child events for live transcript and Hub stateDetail updates.
-	unsub := created.Session.Subscribe(inst.onAgentEvent)
-
+	// Re-check disposed under m.mu before registering and launching runLoop so Dispose never leaks a child.
 	m.mu.Lock()
+	if m.disposed {
+		m.inFlight--
+		slotReserved = false
+		m.mu.Unlock()
+		cancel()
+		_ = created.Session.Close()
+		childSvcs.Close()
+		m.cleanupFailedStart(inst, errors.New("subagent manager is disposed"))
+		return InvokeResult{}, errors.New("subagent manager is disposed")
+	}
+	unsub := created.Session.Subscribe(inst.onAgentEvent)
 	m.instances[inst.id] = inst
+	m.inFlight--
+	slotReserved = false
 	m.mu.Unlock()
 
 	go inst.runLoop(runCtx, spec.Prompt, unsub)
@@ -579,8 +715,14 @@ func (m *Manager) InvokeAndWait(ctx context.Context, spec InvokeSpec) (InvokeRes
 }
 
 func (m *Manager) cleanupFailedStart(inst *subagentInstance, err error) {
-	if inst.worktreePath != "" || inst.worktreeBranch != "" {
-		RemoveWorktree(context.Background(), inst.repoCWD, inst.worktreePath, inst.worktreeBranch)
+	inst.mu.Lock()
+	wtPath := inst.worktreePath
+	wtBranch := inst.worktreeBranch
+	inst.closed = true
+	inst.running = false
+	inst.mu.Unlock()
+	if wtPath != "" || wtBranch != "" {
+		RemoveWorktree(context.Background(), inst.repoCWD, wtPath, wtBranch)
 	}
 	if inst.handle != nil {
 		inst.handle.End(jobs.StatusFailed, nil, err.Error())
@@ -628,26 +770,43 @@ func (m *Manager) List() []SubagentInfo {
 	return out
 }
 
-// Kill terminates a subagent and all of its descendant subagents recursively.
-func (m *Manager) Kill(id string) bool {
-	if m == nil || m.hub == nil {
-		return false
-	}
-	// Collect descendants first so children terminate cleanly with their parent.
+// collectDescendants returns all descendant subagent IDs of rootID (cycle-safe).
+func (m *Manager) collectDescendants(rootID string) []string {
 	var descendants []string
 	m.mu.Lock()
+	visited := map[string]bool{rootID: true}
 	var walk func(parent string)
 	walk = func(parent string) {
 		for cid, inst := range m.instances {
-			if inst.parentID == parent {
+			if inst.parentID == parent && !visited[cid] {
+				visited[cid] = true
 				descendants = append(descendants, cid)
 				walk(cid)
 			}
 		}
 	}
-	walk(id)
+	walk(rootID)
 	m.mu.Unlock()
-	for _, cid := range descendants {
+	return descendants
+}
+
+// killTree terminates inst id and all of its descendants without re-entering m.hub.Kill(id).
+// Used as the JobSpec.Kill callback so killing via TUI Hub or Desktop KillJob cascades cleanly.
+func (m *Manager) killTree(id string) {
+	for _, cid := range m.collectDescendants(id) {
+		m.hub.Kill(cid)
+	}
+	if inst := m.lookup(id); inst != nil {
+		inst.kill()
+	}
+}
+
+// Kill terminates a subagent and all of its descendant subagents recursively.
+func (m *Manager) Kill(id string) bool {
+	if m == nil || m.hub == nil {
+		return false
+	}
+	for _, cid := range m.collectDescendants(id) {
 		m.hub.Kill(cid)
 	}
 	return m.hub.Kill(id)
@@ -675,10 +834,17 @@ func (m *Manager) PreserveWorktree(id string, keep bool) {
 // WorktreeInfo returns the worktree path and branch of subagent id, if any.
 func (m *Manager) WorktreeInfo(id string) (wtPath, branch string, ok bool) {
 	inst := m.lookup(id)
-	if inst == nil || inst.worktreePath == "" {
+	if inst == nil {
 		return "", "", false
 	}
-	return inst.worktreePath, inst.worktreeBranch, true
+	inst.mu.Lock()
+	wtPath = inst.worktreePath
+	branch = inst.worktreeBranch
+	inst.mu.Unlock()
+	if wtPath == "" {
+		return "", "", false
+	}
+	return wtPath, branch, true
 }
 
 // ClearWorktree clears a subagent's tracked worktree after successful merge & cleanup.
@@ -810,7 +976,7 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 	sess := inst.sess
 	inst.mu.Unlock()
 
-	if isRunning && sess != nil {
+	if isRunning && sess != nil && sess.IsStreaming() {
 		sess.QueueSteer(formatted, nil)
 		return nil
 	}
@@ -829,6 +995,7 @@ func (inst *subagentInstance) kill() {
 		return
 	}
 	inst.closed = true
+	inst.killed = true
 	cancel := inst.cancel
 	sess := inst.sess
 	inst.mu.Unlock()
@@ -841,6 +1008,52 @@ func (inst *subagentInstance) kill() {
 	}
 }
 
+// extractTurnOutcome inspects messages appended during a Send() call so provider/LLM errors
+// (where Session.Send returns err == nil with StopReasonError on the assistant message) are
+// surfaced cleanly instead of silently hanging or replaying a stale previous turn's text.
+func extractTurnOutcome(sess *coding.Session, prevMsgCount int, sendErr error) (reply string, turnErr string) {
+	if sendErr != nil {
+		turnErr = sendErr.Error()
+	}
+	if sess != nil {
+		msgs := sess.Messages()
+		if prevMsgCount < 0 || prevMsgCount > len(msgs) {
+			prevMsgCount = 0
+		}
+		var lastErrMsg string
+		for i := len(msgs) - 1; i >= prevMsgCount; i-- {
+			asst := msgs[i].Assistant
+			if asst == nil {
+				continue
+			}
+			if reply == "" {
+				if txt := extractAssistantMessageText(asst); txt != "" {
+					reply = txt
+				}
+			}
+			if lastErrMsg == "" && (asst.StopReason == ai.StopReasonError || asst.StopReason == ai.StopReasonAborted) {
+				if strings.TrimSpace(asst.ErrorMessage) != "" {
+					lastErrMsg = strings.TrimSpace(asst.ErrorMessage)
+				} else {
+					lastErrMsg = string(asst.StopReason)
+				}
+			}
+		}
+		if turnErr == "" && lastErrMsg != "" {
+			turnErr = lastErrMsg
+		}
+		if turnErr == "" && sess.Agent() != nil {
+			if ae := strings.TrimSpace(sess.Agent().ErrorMessage()); ae != "" && reply == "" {
+				turnErr = ae
+			}
+		}
+	}
+	if turnErr != "" && reply == "" {
+		reply = "Error: " + turnErr
+	}
+	return reply, turnErr
+}
+
 func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string, unsub func()) {
 	defer func() {
 		if unsub != nil {
@@ -849,6 +1062,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		inst.mu.Lock()
 		inst.running = false
 		inst.closed = true
+		wasKilled := inst.killed
 		tail := inst.lastOutput
 		if tail == "" && inst.lastErr != "" {
 			tail = inst.lastErr
@@ -874,7 +1088,16 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		if !keepWT && (wtPath != "" || wtBranch != "") {
 			RemoveWorktree(context.Background(), inst.repoCWD, wtPath, wtBranch)
 		}
-		inst.handle.End(jobs.StatusDone, nil, tail)
+		finalStatus := jobs.StatusDone
+		if wasKilled {
+			finalStatus = jobs.StatusKilled
+		}
+		inst.handle.End(finalStatus, nil, tail)
+
+		inst.mgr.mu.Lock()
+		delete(inst.mgr.instances, inst.id)
+		inst.mgr.mu.Unlock()
+
 		close(inst.done)
 	}()
 
@@ -888,26 +1111,28 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		})
 		inst.appendTranscript(jobs.TranscriptEntry{Role: "user", Text: promptText})
 
-		_, err := inst.sess.Send(ctx, promptText)
-
-		var reply string
-		if last := inst.sess.LastAssistantText(); last != nil {
-			reply = strings.TrimSpace(*last)
+		prevCount := 0
+		if inst.sess != nil {
+			prevCount = len(inst.sess.Messages())
 		}
-		if err != nil && ctx.Err() == nil {
-			if reply == "" {
-				reply = "Error: " + err.Error()
+		_, sendErr := inst.sess.Send(ctx, promptText)
+
+		// Drain any steering message that raced into the session's pending queue right as Send exited.
+		for ctx.Err() == nil && inst.sess != nil && inst.sess.HasPendingMessages() {
+			if _, err := inst.sess.Agent().ContinueMessages(ctx); err != nil {
+				if sendErr == nil {
+					sendErr = err
+				}
+				break
 			}
 		}
+
+		reply, turnErr := extractTurnOutcome(inst.sess, prevCount, sendErr)
 
 		inst.mu.Lock()
 		inst.running = false
 		inst.lastOutput = reply
-		if err != nil {
-			inst.lastErr = err.Error()
-		} else {
-			inst.lastErr = ""
-		}
+		inst.lastErr = turnErr
 		if inst.turnWaiter != nil {
 			select {
 			case <-inst.turnWaiter:
@@ -921,10 +1146,10 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			return
 		}
 
-		if err != nil {
+		if turnErr != "" {
 			inst.handle.Update(func(j *jobs.Job) {
 				j.Status = jobs.StatusIdle
-				j.StateDetail = "error: " + oneLineSummary(err.Error(), 80)
+				j.StateDetail = "error: " + oneLineSummary(turnErr, 80)
 				j.Tail = reply
 				j.LastMessage = reply
 			})
@@ -937,27 +1162,52 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			})
 		}
 
-		if notifyOnFinish && !inst.silentParent && reply != "" {
+		if notifyOnFinish && !inst.silentParent && (reply != "" || turnErr != "") {
+			reportBody := reply
+			if reportBody == "" {
+				reportBody = "Error: " + turnErr
+			}
 			if inst.parentID == "" || inst.parentID == jobs.RootAgentID {
-				inst.handle.NotifyParent(reply)
+				inst.handle.NotifyParent(reportBody)
 			} else {
-				_, _ = inst.mgr.hub.SendMessage(inst.id, inst.parentID, reply)
+				_, _ = inst.mgr.hub.SendMessage(inst.id, inst.parentID, reportBody)
 			}
 		}
 	}
 
 	runPrompt(initialPrompt, true)
 
+	// One-shot actors (e.g. internal verifiers and challengers) exit cleanly after Turn 1.
+	if inst.oneShot {
+		return
+	}
+
+	idleTTL := inst.mgr.idleTTL
+	if idleTTL <= 0 {
+		idleTTL = defaultIdleActorTTL
+	}
+	idleTimer := time.NewTimer(idleTTL)
+	defer idleTimer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-idleTimer.C:
 			return
 		case msg := <-inst.inbox:
 			if ctx.Err() != nil {
 				return
 			}
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
 			formatted := fmt.Sprintf("[Message from %s]:\n%s", msg.From, msg.Body)
 			runPrompt(formatted, true)
+			idleTimer.Reset(idleTTL)
 		}
 	}
 }
@@ -971,10 +1221,14 @@ func parentRecipient(parentID string) string {
 
 func oneLineSummary(s string, maxLen int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if maxLen > 0 && len(s) > maxLen {
-		return s[:maxLen-3] + "..."
+	if maxLen <= 0 || utf8.RuneCountInString(s) <= maxLen {
+		return s
 	}
-	return s
+	runes := []rune(s)
+	if maxLen <= 3 {
+		return string(runes[:maxLen])
+	}
+	return string(runes[:maxLen-3]) + "..."
 }
 
 func extractAssistantMessageText(msg *agent.AssistantMessage) string {

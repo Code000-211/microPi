@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,25 +26,27 @@ type Controller struct {
 	sess *coding.Session
 	pi   extension.API
 
-	mu               sync.Mutex
-	activeMode       string // "" | "grill" | "plan" | "goal" | "teamwork"
-	grillTopic       string
-	deepReasoning    bool
-	deepSingleShot   bool
-	deepPhase        string // "" | "analyzing" | "critic" | "refining"
-	deepCriticDone   bool
-	deepPrevThinking ai.ModelThinkingLevel
-	deepHasPrevThink bool
+	mu                   sync.Mutex
+	activeMode           string // "" | "grill" | "plan" | "goal" | "teamwork"
+	grillTopic           string
+	deepReasoning        bool
+	deepSingleShot       bool
+	deepPhase            string // "" | "analyzing" | "critic" | "refining"
+	deepCriticDone       bool
+	deepPrevThinking     ai.ModelThinkingLevel
+	deepElevatedThinking ai.ModelThinkingLevel
+	deepHasPrevThink     bool
 
 	plan     *coding.PlanSnapshot
 	goal     *goalState
 	teamwork *teamworkState
 
-	lastUI      extension.UIContext
-	lastStatus  string
-	subscribers map[int]func(coding.WorkflowSnapshot)
-	nextSubID   int
-	disposed    bool
+	teamworkToolsOnce sync.Once
+	lastUI            extension.UIContext
+	lastStatus        string
+	subscribers       map[int]func(coding.WorkflowSnapshot)
+	nextSubID         int
+	disposed          bool
 }
 
 type goalState struct {
@@ -117,6 +120,19 @@ func writeAtomicFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
+func maxTaskNum(tasks []coding.TeamTaskSnapshot) int {
+	maxN := len(tasks)
+	for _, t := range tasks {
+		id := strings.TrimSpace(t.ID)
+		if len(id) > 1 && (id[0] == 'T' || id[0] == 't') {
+			if n, err := strconv.Atoi(id[1:]); err == nil && n > maxN {
+				maxN = n
+			}
+		}
+	}
+	return maxN
+}
+
 func (c *Controller) loadArtifacts() {
 	dir := c.artifactDir()
 	if dir == "" {
@@ -136,7 +152,15 @@ func (c *Controller) loadArtifacts() {
 		var g coding.GoalSnapshot
 		if json.Unmarshal(raw, &g) == nil {
 			g.ArtifactPath = filepath.Join(dir, "goal.json")
-			c.goal = &goalState{snap: g, startedAt: time.Now()}
+			startedAt := time.Now()
+			if g.StartedAt != nil && !g.StartedAt.IsZero() {
+				startedAt = *g.StartedAt
+			}
+			c.goal = &goalState{
+				snap:        g,
+				startedAt:   startedAt,
+				initialCost: g.InitialCostUSD,
+			}
 			if g.Active {
 				c.activeMode = "goal"
 			}
@@ -148,7 +172,7 @@ func (c *Controller) loadArtifacts() {
 			tw.ArtifactPath = filepath.Join(dir, "team-board.json")
 			c.teamwork = &teamworkState{
 				snap:         tw,
-				nextTaskNum:  len(tw.Tasks),
+				nextTaskNum:  maxTaskNum(tw.Tasks),
 				lastProgress: time.Now(),
 			}
 			// Do not auto-restart orphaned watchdog loops on cold reload without user prompt.
@@ -194,8 +218,12 @@ func (c *Controller) persistTeamworkLocked() {
 	}
 }
 
+func isRealUI(ui extension.UIContext) bool {
+	return ui != nil && ui != extension.NoopUIContext
+}
+
 func (c *Controller) rememberUI(ui extension.UIContext) {
-	if ui == nil {
+	if !isRealUI(ui) {
 		return
 	}
 	c.mu.Lock()
@@ -205,21 +233,27 @@ func (c *Controller) rememberUI(ui extension.UIContext) {
 
 func (c *Controller) uiContext(ctx context.Context) extension.UIContext {
 	if extCtx := extension.FromContext(ctx); extCtx != nil {
-		if ui, err := extCtx.UI(); err == nil && ui != nil {
-			c.rememberUI(ui)
-			return ui
+		if has, err := extCtx.HasUI(); err == nil && has {
+			if ui, err := extCtx.UI(); err == nil && isRealUI(ui) {
+				c.rememberUI(ui)
+				return ui
+			}
 		}
 	}
 	if tc := extension.ToolContextFromContext(ctx); tc != nil {
-		if ui, err := tc.UI(); err == nil && ui != nil {
-			c.rememberUI(ui)
-			return ui
+		if has, err := tc.HasUI(); err == nil && has {
+			if ui, err := tc.UI(); err == nil && isRealUI(ui) {
+				c.rememberUI(ui)
+				return ui
+			}
 		}
 	}
 	if cc := extension.CommandContextFromContext(ctx); cc != nil {
-		if ui, err := cc.UI(); err == nil && ui != nil {
-			c.rememberUI(ui)
-			return ui
+		if has, err := cc.HasUI(); err == nil && has {
+			if ui, err := cc.UI(); err == nil && isRealUI(ui) {
+				c.rememberUI(ui)
+				return ui
+			}
 		}
 	}
 	c.mu.Lock()
@@ -229,18 +263,90 @@ func (c *Controller) uiContext(ctx context.Context) extension.UIContext {
 
 func (c *Controller) hasUI(ctx context.Context) bool {
 	if extCtx := extension.FromContext(ctx); extCtx != nil {
-		ok, err := extCtx.HasUI()
-		return err == nil && ok
+		if ok, err := extCtx.HasUI(); err == nil && ok {
+			return true
+		}
 	}
 	if tc := extension.ToolContextFromContext(ctx); tc != nil {
-		ok, err := tc.HasUI()
-		return err == nil && ok
+		if ok, err := tc.HasUI(); err == nil && ok {
+			return true
+		}
 	}
 	if cc := extension.CommandContextFromContext(ctx); cc != nil {
-		ok, err := cc.HasUI()
-		return err == nil && ok
+		if ok, err := cc.HasUI(); err == nil && ok {
+			return true
+		}
 	}
-	return false
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return isRealUI(c.lastUI)
+}
+
+// deactivateOtherModes cleanly stops any active workflow other than keepMode so switching
+// workflows never leaves stale watchdogs, orchestrators, or conflicting mode flags running.
+func (c *Controller) deactivateOtherModes(keepMode string) {
+	c.mu.Lock()
+	prev := c.activeMode
+	c.mu.Unlock()
+	if prev == "" || prev == keepMode {
+		return
+	}
+	switch prev {
+	case "grill":
+		c.stopGrill()
+	case "plan":
+		c.exitPlan()
+	case "goal":
+		c.stopGoal("")
+	case "teamwork":
+		c.stopTeamwork("")
+	}
+}
+
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list"}
+
+// syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
+func (c *Controller) syncActiveWorkflowTools() {
+	if c == nil || c.pi == nil {
+		return
+	}
+	c.mu.Lock()
+	mode := c.activeMode
+	c.mu.Unlock()
+
+	want := map[string]bool{}
+	switch mode {
+	case "plan":
+		want["plan_update"] = true
+	case "goal":
+		want["goal_update"] = true
+		want["goal_complete"] = true
+	case "teamwork":
+		want["team_task_list"] = true
+	}
+
+	current := c.pi.GetActiveTools()
+	next := make([]string, 0, len(current)+len(want))
+	present := make(map[string]bool, len(current))
+	for _, name := range current {
+		if slices.Contains(modeGatedWorkflowTools, name) {
+			if !want[name] {
+				continue
+			}
+		}
+		if !present[name] {
+			present[name] = true
+			next = append(next, name)
+		}
+	}
+	for _, name := range modeGatedWorkflowTools {
+		if want[name] && !present[name] {
+			next = append(next, name)
+		}
+	}
+	if !slices.Equal(current, next) {
+		c.pi.SetActiveTools(next)
+	}
 }
 
 // Snapshot returns a deep copy of the session's current workflow state.
@@ -253,6 +359,7 @@ func (c *Controller) Snapshot() coding.WorkflowSnapshot {
 func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 	snap := coding.WorkflowSnapshot{
 		ActiveMode:    c.activeMode,
+		GrillTopic:    c.grillTopic,
 		DeepReasoning: c.deepReasoning,
 		DeepPhase:     c.deepPhase,
 	}
@@ -265,6 +372,10 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 		cg := c.goal.snap
 		if cg.Active && !c.goal.startedAt.IsZero() {
 			cg.ElapsedSec = int(time.Since(c.goal.startedAt).Seconds())
+		}
+		if cg.StartedAt != nil {
+			ts := *cg.StartedAt
+			cg.StartedAt = &ts
 		}
 		cg.VerifyCommands = slices.Clone(c.goal.snap.VerifyCommands)
 		cg.Criteria = slices.Clone(c.goal.snap.Criteria)

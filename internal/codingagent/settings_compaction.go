@@ -47,6 +47,15 @@ func (s *CompactionSettingsJSON) UnmarshalJSON(data []byte) error {
 		}
 		delete(fields, "enabled")
 	}
+	// µPi: preserve authored null for disableMaxContextCap so project/patch layers can clear an inherited global cap removal.
+	if raw, ok := fields["disableMaxContextCap"]; ok {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			s.disableMaxContextCapNull = true
+		} else if err := json.Unmarshal(raw, &s.DisableMaxContextCap); err != nil {
+			return err
+		}
+		delete(fields, "disableMaxContextCap")
+	}
 	if raw, ok := fields["modelOverrides"]; ok {
 		if err := json.Unmarshal(raw, &s.ModelOverrides); err != nil {
 			return err
@@ -82,6 +91,17 @@ func (s CompactionSettingsJSON) MarshalJSON() ([]byte, error) {
 			return nil, e
 		}
 		fields["enabled"] = raw
+	}
+	// µPi: emit json.RawMessage directly so CompactionSettingsJSON.MarshalJSON keeps its nested json.Marshal count unchanged.
+	switch {
+	case s.DisableMaxContextCap != nil:
+		if *s.DisableMaxContextCap {
+			fields["disableMaxContextCap"] = json.RawMessage("true")
+		} else {
+			fields["disableMaxContextCap"] = json.RawMessage("false")
+		}
+	case s.disableMaxContextCapNull:
+		fields["disableMaxContextCap"] = json.RawMessage("null")
 	}
 	if s.ModelOverrides != nil {
 		raw, e := json.Marshal(s.ModelOverrides)
@@ -201,6 +221,8 @@ func getCompactionMaxContextTokens(settings *CompactionSettingsJSON, provider, i
 	switch {
 	case explicit != nil:
 		return int(*explicit), nil
+	case settings.DisableMaxContextCap != nil && *settings.DisableMaxContextCap:
+		return 0, nil
 	case explicitCompactionReserve(settings, provider, id):
 		return 0, nil
 	}
@@ -253,7 +275,12 @@ func explicitCompactionRangeSetting(settings *CompactionSettingsJSON, field stri
 	}
 	explicit := ordinary
 	if ordinary != nil || field == "maxContextTokens" {
-		if err := check("compaction."+field, ordinary, settings.extra[field]); err != nil {
+		// µPi: treat JSON null maxContextTokens as unset (matching readMember) while keeping 0 and non-numbers invalid.
+		invalid := settings.extra[field]
+		if bytes.Equal(bytes.TrimSpace(invalid), []byte("null")) {
+			invalid = nil
+		}
+		if err := check("compaction."+field, ordinary, invalid); err != nil {
 			return nil, err
 		}
 	} else {

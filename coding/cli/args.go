@@ -574,7 +574,22 @@ var microPiHelpReplacer = strings.NewReplacer(
 
 // microPiHelp is the help text as µPi's: the program is upi, and the paths and variables are µPi's (µPi: branding).
 func microPiHelp(text string) string {
-	return microPiHelpReplacer.Replace(helpCommandName.ReplaceAllString(text, "${1}upi"))
+	out := microPiHelpReplacer.Replace(helpCommandName.ReplaceAllString(text, "${1}upi"))
+	const remoteOpt = "  --remote <host>[:<folder>]       Route read/edit/write/bash over SSH to a remote host\n"
+	if !strings.Contains(out, "--remote ") {
+		out = strings.Replace(out, "\nExamples:\n", "\nµPi Options:\n"+remoteOpt+"\nExamples:\n", 1)
+	}
+	const extraEnv = "" +
+		"  PI_CHECKS                        - Background compiler/linter checks (off/0/false or comma-separated list)\n" +
+		"  PI_CHECKS_WAIT                   - Seconds to wait for edit checks before settling (default: 30)\n" +
+		"  PI_DOCSEARCH                     - Set to off/0/false to disable project docsearch indexing\n" +
+		"  PI_REMOTE                        - Initial SSH remote target (<host>[:<folder>])\n" +
+		"  MICROPI_USE_PI_DIRS              - Set to 1 to read legacy ~/.pi directories\n"
+	if !strings.Contains(out, "PI_CHECKS") {
+		out = strings.Replace(out, "  MICROPI_CODING_AGENT_DIR         - Config directory (default: ~/.micropi/agent)\n",
+			"  MICROPI_CODING_AGENT_DIR         - Config directory (default: ~/.micropi/agent)\n"+extraEnv, 1)
+	}
+	return out
 }
 
 // extensionFlagsHelp ports upstream printHelp's extensionFlagsText (args.ts:262-271): the flag column pads to 30 UTF-16 units without truncation, and a flag without a description names its extension.

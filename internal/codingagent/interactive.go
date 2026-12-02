@@ -2073,6 +2073,7 @@ func (m *InteractiveMode) Init(ctx context.Context) (err error) {
 		return m.tuiInst != nil && m.tuiInst.ConsumeDebugKey(data)
 	})
 	m.subscribeJobStatus()
+	m.updateRemoteStatus()
 
 	// Wire steering/follow-up queue modes from settings.
 	if sm := m.opts.SettingsManager; sm != nil {

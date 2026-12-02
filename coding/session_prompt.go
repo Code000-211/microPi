@@ -148,7 +148,17 @@ func (s *Session) loaderSystemPromptResources() *SystemPromptResources {
 // buildSystemPromptOptions mirrors _rebuildSystemPrompt (agent-session.ts:1371-1394): registry snippets and guidelines plus the resource-loader state. Without resources, a caller-supplied prompt is the custom prompt, as Pi's system prompt override is.
 func (s *Session) buildSystemPromptOptions(toolNames []string) *extension.BuildSystemPromptOptions {
 	snippets, guidelines := s.toolPromptMetadata()
-	options := &extension.BuildSystemPromptOptions{Cwd: s.CWD(), SelectedTools: append([]string{}, toolNames...), HiddenTools: s.HiddenDeclarationNames(), ToolSnippets: snippets, ToolGuidelines: guidelines, Sections: prompts.ProjectSections(s.projectSnapshot())}
+	promptCWD := s.CWD()
+	// µPi: report remote host:dir in <cwd> while SSH remote mode is active.
+	if s.remoteMgr != nil {
+		if tgt, ok := s.remoteMgr.Target(); ok {
+			promptCWD = tgt.Host
+			if tgt.Dir != "" {
+				promptCWD += ":" + tgt.Dir
+			}
+		}
+	}
+	options := &extension.BuildSystemPromptOptions{Cwd: promptCWD, SelectedTools: append([]string{}, toolNames...), HiddenTools: s.HiddenDeclarationNames(), ToolSnippets: snippets, ToolGuidelines: guidelines, Sections: prompts.ProjectSections(s.projectSnapshot())}
 	if resources := s.effectiveSystemPromptResources(); resources != nil {
 		options.CustomPrompt = resources.CustomPrompt
 		options.CustomPromptSet = resources.CustomPromptSet

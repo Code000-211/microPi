@@ -29,7 +29,12 @@ import (
 //
 // The context, before_provider_request and before_provider_headers hooks are sdk.ts createAgent's options, not AgentSession's, so an Agent the caller supplied (SessionOptions.Agent) keeps its own transformContext, onPayload and header hook, as Pi's AgentSession leaves them (agent-session.ts:486,514-519).
 func (s *Session) installExtensionHooks(agentSupplied bool) {
-	s.agent.AddBeforeToolCallHook(s.extensionToolCallHook)
+	// µPi: keep early tool execution active when no non-transparent tool_call extension
+	// handler is registered on the active runner; queried per turn so reloads and late
+	// subscriptions take effect immediately.
+	s.agent.AddReadOnlyTransparentBeforeToolCallHook(s.extensionToolCallHook, func() bool {
+		return !inproc.HasNonReadOnlyTransparentHandlers(s.currentRunner(), icodingagent.EventToolCall)
+	})
 	s.agent.AddAfterToolCallHook(s.extensionToolResultHook)
 	if agentSupplied {
 		return
@@ -102,7 +107,7 @@ func (s *Session) toolCallHook(ctx context.Context, toolCallID, parentToolCallID
 // extensionToolResultHook emits tool_result and applies the chained override.
 func (s *Session) extensionToolResultHook(ctx context.Context, toolCallID, toolName string, args json.RawMessage, result agent.AgentToolResult) agent.AfterToolCallResult {
 	override := s.toolResultHook(ctx, toolCallID, "", toolName, args, result)
-	if toolName != "bash" {
+	if toolName != "bash" || s.remoteActive() {
 		return override
 	}
 	// µPi: the docsearch definition hint (packages/docsearch/extension/index.ts tool_result), after the extensions' handlers.

@@ -23,6 +23,7 @@ func Factory() extension.ExtensionFactory {
 			ctrl := forSession(sess, pi)
 			ctrl.uiContext(ctx)
 			ctrl.ensureTeamworkChildToolsRegistered()
+			ctrl.syncActiveWorkflowTools()
 			ctrl.notify()
 			return nil
 		})
@@ -81,7 +82,7 @@ func Factory() extension.ExtensionFactory {
 			}, nil
 		})
 
-		pi.OnToolCall(func(ctx context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+		extension.OnReadOnlyTransparentToolCall(pi, func(ctx context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
 				return extension.ToolCallEventResult{}, nil
@@ -114,16 +115,19 @@ func Factory() extension.ExtensionFactory {
 			return extension.AgentBeforeSettleEventResult{}, nil
 		})
 
-		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
+		pi.OnAgentSettled(func(ctx context.Context, evt extension.AgentSettledEvent) error {
+			if evt.Aborted {
+				return nil
+			}
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
 				return nil
 			}
-			ctrl.onPlanAgentEnd(ctx)
+			ctrl.onPlanAgentSettled(ctx)
 			return nil
 		})
 
-		// Register workflow tools.
+		// Register workflow tools. Mode-specific tools default to inactive and are enabled while their workflow is active.
 		pi.RegisterTool(askQuestionTool(pi))
 		pi.RegisterTool(planUpdateTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))
@@ -136,6 +140,7 @@ func Factory() extension.ExtensionFactory {
 			PromptSnippet: "Inspect tasks on the shared /teamwork task board.",
 			Parameters:    json.RawMessage(`{"type":"object","properties":{}}`),
 			ExecutionMode: "parallel",
+			DefaultActive: new(false),
 			Execute: func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 				ctrl, err := controllerFromCtx(ctx, pi)
 				if err != nil {

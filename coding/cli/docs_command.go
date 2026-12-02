@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
@@ -29,9 +30,17 @@ func runDocsCommand(args []string, stdout, stderr io.Writer) int {
 	return pigdocs.RunCommand(args, stdout, stderr)
 }
 
+// µPi: docsPending tracks whether prepareDocsBundle deferred writing the docs bundle
+// and it has not yet been materialized on disk.
+var docsPending atomic.Bool
+
+// docsBundlePending reports whether a deferred docs bundle write is still pending.
+func docsBundlePending() bool { return docsPending.Load() }
+
 // prepareDocsBundle records whether the system prompt's docs section may name the documentation bundle and defers the write of a bundle that is
 // not on disk yet until something other than PiG can read it ([writeDocsBundle]). A Piglet that strips docs names and writes none.
 func prepareDocsBundle() {
+	docsPending.Store(false)
 	if pigstrip.Has(pigstrip.ListFeatures, pigstrip.Docs) {
 		return
 	}
@@ -43,7 +52,9 @@ func prepareDocsBundle() {
 		holdDocsBundle()
 	}
 	if err == nil && present && pending {
+		docsPending.Store(true)
 		configroot.SetDocsWriter(sync.OnceFunc(func() {
+			defer docsPending.Store(false)
 			synced := pigdocs.EnsureSynced(codingagent.ConfigRoot()) == nil
 			configroot.SetDocsPresent(synced)
 			if synced {
@@ -81,7 +92,10 @@ func releaseDocsLeases() {
 
 // writeDocsBundle writes the bundle prepareDocsBundle deferred, before a reader other than PiG can follow the paths the system prompt names: a
 // tool call, an extension process, the interactive and RPC modes. It returns at once when nothing is deferred.
-func writeDocsBundle() { configroot.WriteDocs() }
+func writeDocsBundle() {
+	configroot.WriteDocs()
+	docsPending.Store(false)
+}
 
 // writeDocsBundleBeforeToolCall is a tool hook that writes the bundle prepareDocsBundle deferred before the first tool runs, and lets every call
 // proceed unchanged.

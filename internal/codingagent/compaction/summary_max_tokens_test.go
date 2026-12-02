@@ -68,6 +68,8 @@ func TestSummaryMaxTokensWindowScaling(t *testing.T) {
 		{"summaryMaxTokens capped by the output limit", `{"compaction":{"summaryMaxTokens":50000}}`, 1_000_000, 16_384, 16_384, 16_384},
 		{"no context window", `{}`, 0, 128_000, 13_107, 8_192},
 		{"summaryMaxTokens model override", `{"compaction":{"modelOverrides":{"provider/model":{"summaryMaxTokens":24000}}}}`, 1_000_000, 128_000, 24_000, 12_000},
+		// µPi: disableMaxContextCap removes the 128k cap without disabling window scaling (3.2% of 1M = 32,000; 1.6% = 16,000).
+		{"disableMaxContextCap 1M", `{"compaction":{"disableMaxContextCap":true}}`, 1_000_000, 128_000, 32_000, 16_000},
 	}
 	for _, tc := range cases {
 		summary, turnPrefix := summaryBudgets(t, tc.settings, tc.window, tc.maxTokens)
@@ -82,6 +84,9 @@ func TestSummaryMaxTokensWindowScaling(t *testing.T) {
 	}
 	if settings := resolvedCompactionSettings(t, `{}`, model); !settings.ScaleSummaryWithContextWindow {
 		t.Error("the defaults do not scale the summary cap")
+	}
+	if settings := resolvedCompactionSettings(t, `{"compaction":{"disableMaxContextCap":true}}`, model); settings.MaxContextTokens != 0 || !settings.ScaleSummaryWithContextWindow {
+		t.Errorf("disableMaxContextCap resolved = %+v, want MaxContextTokens=0 and ScaleSummaryWithContextWindow=true", settings)
 	}
 }
 

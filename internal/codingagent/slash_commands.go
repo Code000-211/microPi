@@ -214,6 +214,10 @@ type SlashContext struct {
 	// OpenJobHub shows the interactive job hub; /jobs without arguments calls it. Nil outside interactive mode, where /jobs lists the jobs as text.
 	OpenJobHub func()
 	Remote     *remote.Manager
+	// µPi: OnRemoteChanged is invoked by /remote after remote connection state
+	// changes (connect, target switch, disconnect, or a failed connect that
+	// altered active state). Hosts use it to resync tools, checks, prompt, and UI.
+	OnRemoteChanged func()
 
 	// File-based prompt templates loaded from
 	// <agentDir>/prompts and <cwd>/.pig/prompts. Read-only snapshot;
@@ -821,13 +825,27 @@ func remoteHandler(sc *SlashContext) error {
 			appendOut("Remote is off (local mode).")
 		}
 	case "off", "disconnect":
+		wasTarget, wasActive := sc.Remote.Target()
 		sc.Remote.Disconnect()
+		nowTarget, nowActive := sc.Remote.Target()
+		// µPi: notify host to resync tools, checks, prompt, and UI when remote state changes.
+		if sc.OnRemoteChanged != nil && (nowActive != wasActive || nowTarget != wasTarget) {
+			sc.OnRemoteChanged()
+		}
 		appendOut("Remote disconnected; restored local tools.")
 	default:
+		wasTarget, wasActive := sc.Remote.Target()
 		t, err := sc.Remote.Connect(arg)
+		nowTarget, nowActive := sc.Remote.Target()
 		if err != nil {
+			if sc.OnRemoteChanged != nil && (nowActive != wasActive || nowTarget != wasTarget) {
+				sc.OnRemoteChanged()
+			}
 			appendOut(fmt.Sprintf("Remote connect failed: %v", err))
 			return nil
+		}
+		if sc.OnRemoteChanged != nil {
+			sc.OnRemoteChanged()
 		}
 		appendOut(fmt.Sprintf("Remote connected: %s:%s", t.Host, t.Dir))
 	}

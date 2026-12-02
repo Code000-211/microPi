@@ -995,6 +995,11 @@ type Agent struct {
 	// modify the message context. Mirrors upstream context event via
 	// runner.emitContext → transformContext in sdk.ts.
 	transformContext func(context.Context, []AgentMessage) ([]AgentMessage, error)
+
+	// µPi: tracks whether any opaque before-tool-call hook was registered, and any
+	// dynamic transparency predicates for hooks registered via AddReadOnlyTransparentBeforeToolCallHook.
+	beforeToolCallOpaque      bool
+	beforeToolCallEarlyChecks []func() bool
 }
 
 // NewAgent creates a new Agent. Like Pi's constructor (`streamFn ?? getDefaultStreamFn()`), it fails with ErrNoDefaultStreamFunction when
@@ -1017,6 +1022,7 @@ func NewAgent(opts AgentOptions) (*Agent, error) {
 		seeded = slices.Clone(initial.Messages)
 	}
 	opts.Tools = slices.Clone(opts.Tools)
+	opts.BeforeToolCallHooks = slices.Clone(opts.BeforeToolCallHooks)
 	if opts.DefaultStreamFn == nil {
 		configured, err := GetDefaultStreamFn()
 		if err != nil && opts.StreamFn == nil {
@@ -1055,8 +1061,9 @@ func NewAgent(opts AgentOptions) (*Agent, error) {
 		steeringQueue:  NewPendingMessageQueue(sm),
 		followUpQueue:  NewPendingMessageQueue(fm),
 
-		beforeProviderHook: opts.OnPayload,
-		transformContext:   opts.TransformContext,
+		beforeProviderHook:   opts.OnPayload,
+		transformContext:     opts.TransformContext,
+		beforeToolCallOpaque: len(opts.BeforeToolCallHooks) > 0,
 	}
 	a.messages = seeded
 	// upstream: agent.ts:84-86 (a system message is prepended unless the transcript already starts with one)
@@ -1496,7 +1503,7 @@ func (a *Agent) StreamFunction() StreamFn {
 
 // ProviderRequest is the request a run of this agent sends for the context messages to model, thinking at thinking: the provider
 // messages after the transformContext hook, convertToLlm, the TransformLLMMessages hook, the image limit and the system prompt override,
-// and the run's request options without its callbacks (thinking, thinking budgets, session id, transport, identity), as
+// and the run's request options (thinking, thinking budgets, session id, transport, identity, payload and header hooks), as
 // streamAssistantResponse builds them. µPi (a4146262): compaction asks its summary as the continuation of this request, so the provider
 // reads it from its prompt cache (compaction.ts compactOnCachedPrefix).
 func (a *Agent) ProviderRequest(ctx context.Context, messages []AgentMessage, model *ai.Model, thinking ai.ModelThinkingLevel) ([]ai.Message, ai.StreamOptions, error) {
@@ -1525,15 +1532,22 @@ func (a *Agent) ProviderRequest(ctx context.Context, messages []AgentMessage, mo
 			llmMsgs = projectSystemPrompt(llmMsgs, *prompt)
 		}
 	}
+	a.stateMu.RLock()
+	transformHeaders := a.transformHeaders
+	a.stateMu.RUnlock()
 	options := ai.StreamOptions{
 		Thinking:        thinking.ReasoningOption(),
-		ThinkingBudgets: cfg.StreamOptions.ThinkingBudgets,
-		SessionID:       cfg.StreamOptions.SessionID,
-		Transport:       cfg.StreamOptions.Transport,
-		MaxRetryDelayMs: cfg.StreamOptions.MaxRetryDelayMs,
-		Identity:        ai.MergeClientIdentity(&DefaultAgentIdentity, cfg.StreamOptions.Identity),
-		RepairToolFlow:  true,
-		IsReasoning:     model != nil && model.Capabilities.MaxThinking != "",
+		ThinkingBudgets: cfg.ThinkingBudgets,
+		SessionID:       cfg.SessionID,
+		Transport:       cfg.Transport,
+		MaxRetryDelayMs: cfg.MaxRetryDelayMs,
+		Identity:        ai.MergeClientIdentity(&DefaultAgentIdentity, cfg.Identity),
+		// µPi: forward OnPayload and TransformHeaders so ProviderRequest matches streamAssistantResponse's
+		// request hooks; compactOnCachedPrefix explicitly clears OnPayload for Pi summary parity.
+		OnPayload:        cfg.OnPayload,
+		TransformHeaders: transformHeaders,
+		RepairToolFlow:   true,
+		IsReasoning:      model != nil && model.Capabilities.MaxThinking != "",
 	}
 	return llmMsgs, options, nil
 }
@@ -2002,6 +2016,29 @@ func (a *Agent) ToolExecutionMode() ToolExecutionMode {
 func (a *Agent) AddBeforeToolCallHook(h BeforeToolCallHook) {
 	a.stateMu.Lock()
 	a.opts.BeforeToolCallHooks = append(a.opts.BeforeToolCallHooks, h)
+	a.beforeToolCallOpaque = true
+	a.stateMu.Unlock()
+}
+
+// AddReadOnlyTransparentBeforeToolCallHook appends a before-tool-call hook that
+// is transparent for read-only EarlyStarter calls, keeping early tool execution
+// active. Optional transparent predicates are evaluated at the start of each turn;
+// if any returns false, early tool execution is disabled for that turn. The hook
+// still runs normally in prepareToolCall before any early result is accepted.
+//
+// µPi: allows session extension dispatch and deferred docs bundle sync to coexist
+// with early tool execution without disabling it for read-only built-in tools.
+func (a *Agent) AddReadOnlyTransparentBeforeToolCallHook(h BeforeToolCallHook, transparent ...func() bool) {
+	if h == nil {
+		return
+	}
+	a.stateMu.Lock()
+	a.opts.BeforeToolCallHooks = append(a.opts.BeforeToolCallHooks, h)
+	for _, fn := range transparent {
+		if fn != nil {
+			a.beforeToolCallEarlyChecks = append(a.beforeToolCallEarlyChecks, fn)
+		}
+	}
 	a.stateMu.Unlock()
 }
 

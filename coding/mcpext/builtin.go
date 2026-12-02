@@ -42,8 +42,12 @@ func (a *piAdapter) OnBeforeAgentStart(handler func(ctx context.Context, evt ext
 	})
 }
 
+// µPi: builtin:mcp's tool_call handler only waits for pending MCP servers on
+// MCP/resource/ReachesTools calls (none of which implement agent.EarlyStarter)
+// and never blocks or mutates read-only tool calls, so register it as read-only
+// transparent while leaving returnsWithoutAwait false.
 func (a *piAdapter) OnToolCall(handler func(ctx context.Context, evt extension.ToolCallEvent) (extension.ToolCallEventResult, error)) {
-	a.pi.OnToolCall(func(ctx context.Context, evt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+	extension.OnReadOnlyTransparentToolCall(a.pi, func(ctx context.Context, evt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
 		a.track(ctx)
 		return handler(ctx, evt)
 	})

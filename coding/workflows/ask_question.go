@@ -110,6 +110,9 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 			if resp.Cancelled || errors.Is(err, context.Canceled) {
 				return textResult("User cancelled the question dialog.", map[string]any{"cancelled": true}), nil
 			}
+			if ctrl != nil {
+				ctrl.maybeExitGrillOnFinalDecision(resp)
+			}
 			return textResult(formatAskAnswers(resp), resp), nil
 		},
 	}
@@ -158,12 +161,13 @@ func askStructured(ctx context.Context, ui extension.UIContext, req extension.As
 	if native, ok := ui.(extension.AskQuestionsUIContext); ok {
 		return native.AskQuestions(ctx, req)
 	}
-	// Fallback to standard Select + Input.
+	// Fallback to standard Select + Input using distinct indexed prefixes so option labels
+	// equal to "Skip" or "Other (type custom answer)" cannot collide with synthetic actions.
 	answers := make([]extension.AskQuestionAnswer, 0, len(req.Questions))
 	for _, q := range req.Questions {
 		labels := make([]string, 0, len(q.Options)+2)
-		for _, opt := range q.Options {
-			l := opt.Label
+		for i, opt := range q.Options {
+			l := fmt.Sprintf("%d. %s", i+1, opt.Label)
 			if opt.Recommended {
 				l += " (Recommended)"
 			}
@@ -172,10 +176,12 @@ func askStructured(ctx context.Context, ui extension.UIContext, req extension.As
 			}
 			labels = append(labels, l)
 		}
+		const otherLabel = "[Other] Type custom answer"
+		const skipLabel = "[Skip] Skip this question"
 		if q.AllowWriteIn {
-			labels = append(labels, "Other (type custom answer)")
+			labels = append(labels, otherLabel)
 		}
-		labels = append(labels, "Skip")
+		labels = append(labels, skipLabel)
 
 		choice, err := ui.Select(ctx, q.Question, labels, extension.ExtensionUIDialogOptions{Timeout: req.TimeoutMs})
 		if err != nil {
@@ -186,9 +192,9 @@ func askStructured(ctx context.Context, ui extension.UIContext, req extension.As
 		}
 		ans := extension.AskQuestionAnswer{ID: q.ID, Question: q.Question}
 		switch choice {
-		case "Skip":
+		case skipLabel:
 			ans.Skipped = true
-		case "Other (type custom answer)":
+		case otherLabel:
 			custom, inErr := ui.Input(ctx, q.Question, "Type your answer...", extension.ExtensionUIDialogOptions{Timeout: req.TimeoutMs})
 			if inErr != nil {
 				if errors.Is(inErr, context.Canceled) {
@@ -198,7 +204,6 @@ func askStructured(ctx context.Context, ui extension.UIContext, req extension.As
 			}
 			ans.WriteIn = strings.TrimSpace(custom)
 		default:
-			// Match back to clean option label.
 			matched := choice
 			for i, l := range labels {
 				if l == choice && i < len(q.Options) {

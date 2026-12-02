@@ -110,25 +110,29 @@ func splitCompileCommand(command string) []string {
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		if quote != 0 {
-			if c == '\\' && i+1 < len(command) && quote == '"' {
+			switch {
+			case c == '\\' && i+1 < len(command) && quote == '"':
 				i++
 				cur.WriteByte(command[i])
-			} else if c == quote {
+			case c == quote:
 				quote = 0
-			} else {
+			default:
 				cur.WriteByte(c)
 			}
-		} else if c == '"' || c == '\'' {
+			continue
+		}
+		switch {
+		case c == '"' || c == '\'':
 			quote = c
-		} else if c == ' ' || c == '\t' {
+		case c == ' ' || c == '\t':
 			if cur.Len() > 0 {
 				args = append(args, cur.String())
 				cur.Reset()
 			}
-		} else if c == '\\' && i+1 < len(command) && runtime.GOOS != "windows" {
+		case c == '\\' && i+1 < len(command) && runtime.GOOS != "windows":
 			i++
 			cur.WriteByte(command[i])
-		} else {
+		default:
 			cur.WriteByte(c)
 		}
 	}
@@ -269,15 +273,23 @@ func SanitizeCompileFlags(rawArgs []string, targetFilePath, workingDir, contentH
 
 	if isHip {
 		if !seenOffloadArch {
-			defArch := os.Getenv("HCC_AMDGPU_TARGET")
-			if defArch == "" {
-				defArch = os.Getenv("HIP_OFFLOAD_ARCH")
+			// µPi: guard against empty or delimiter-only HCC_AMDGPU_TARGET / HIP_OFFLOAD_ARCH values.
+			firstArch := ""
+			for _, raw := range []string{os.Getenv("HCC_AMDGPU_TARGET"), os.Getenv("HIP_OFFLOAD_ARCH")} {
+				for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' }) {
+					if trimmed := strings.TrimSpace(part); trimmed != "" {
+						firstArch = trimmed
+						break
+					}
+				}
+				if firstArch != "" {
+					break
+				}
 			}
-			if defArch == "" {
-				defArch = "gfx1100"
+			if firstArch == "" {
+				firstArch = "gfx1100"
 			}
-			firstArch := strings.FieldsFunc(defArch, func(r rune) bool { return r == ',' || r == ';' })[0]
-			result = append(result, "--offload-arch="+strings.TrimSpace(firstArch))
+			result = append(result, "--offload-arch="+firstArch)
 		}
 		rocmPath, rocmInclude := getRocmInfo()
 		if rocmPath != "" && !slices.ContainsFunc(result, func(a string) bool { return strings.HasPrefix(a, "--rocm-path=") }) {

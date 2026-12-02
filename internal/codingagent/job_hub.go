@@ -167,15 +167,20 @@ func (h *JobHubComponent) listRows() []hubRow {
 	}
 	var roots []jobs.Job
 	for _, j := range raw {
-		if j.ParentID != "" && byID[j.ParentID] {
+		if j.ParentID != "" && j.ParentID != j.ID && byID[j.ParentID] {
 			children[j.ParentID] = append(children[j.ParentID], j)
 		} else {
 			roots = append(roots, j)
 		}
 	}
 	out := make([]hubRow, 0, len(raw))
+	visited := make(map[string]bool, len(raw))
 	var walk func(j jobs.Job, depth int)
 	walk = func(j jobs.Job, depth int) {
+		if visited[j.ID] {
+			return
+		}
+		visited[j.ID] = true
 		out = append(out, hubRow{job: j, depth: depth})
 		for _, child := range children[j.ID] {
 			walk(child, depth+1)
@@ -183,6 +188,12 @@ func (h *JobHubComponent) listRows() []hubRow {
 	}
 	for _, r := range roots {
 		walk(r, 0)
+	}
+	// Include any cyclic nodes that had no root ancestor.
+	for _, j := range raw {
+		if !visited[j.ID] {
+			walk(j, 0)
+		}
 	}
 	return out
 }
@@ -228,14 +239,18 @@ func (h *JobHubComponent) HandleInput(data string) {
 					h.msgNotice = "sent message to " + target
 				}
 			}
-		case data == "\x7f" || data == "\b":
+		case kb.Matches(data, tui.KBEditorDeleteCharBack) || tui.MatchesKeyID(data, "backspace"):
 			if len(h.msgInput) > 0 {
 				r := []rune(h.msgInput)
 				h.msgInput = string(r[:len(r)-1])
 			}
 		default:
-			if len(data) > 0 && data[0] >= 0x20 && data[0] != 0x7f {
-				h.msgInput += data
+			cleaned := stripBracketedPaste(data)
+			cleaned = strings.ReplaceAll(cleaned, "\r\n", " ")
+			cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+			cleaned = strings.ReplaceAll(cleaned, "\r", " ")
+			if len(cleaned) > 0 && cleaned[0] >= 0x20 && cleaned[0] != 0x7f {
+				h.msgInput += cleaned
 			} else {
 				return
 			}
@@ -249,14 +264,21 @@ func (h *JobHubComponent) HandleInput(data string) {
 		switch {
 		case kb.Matches(data, tui.KBSelectCancel) || kb.Matches(data, tui.KBSelectConfirm):
 			h.showOutput, h.outputScroll = false, 0
-		case kb.Matches(data, tui.KBSelectUp):
+		case kb.Matches(data, tui.KBSelectUp) || kb.Matches(data, string(AppJobsUp)):
 			h.outputScroll++
-		case kb.Matches(data, tui.KBSelectDown):
+		case kb.Matches(data, tui.KBSelectDown) || kb.Matches(data, string(AppJobsDown)):
 			h.outputScroll = max(0, h.outputScroll-1)
 		case kb.Matches(data, tui.KBSelectPageUp):
 			h.outputScroll += page
 		case kb.Matches(data, tui.KBSelectPageDown):
 			h.outputScroll = max(0, h.outputScroll-page)
+		case kb.Matches(data, string(AppJobsStop)) && ok && !job.Status.IsTerminal():
+			h.jobs.Kill(job.ID)
+		case kb.Matches(data, string(AppJobsMessage)) && ok && job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal():
+			h.showOutput = false
+			h.composingMsg = true
+			h.msgTargetID = job.ID
+			h.msgInput = ""
 		default:
 			return
 		}
@@ -333,8 +355,8 @@ func (h *JobHubComponent) Render(width int) []string {
 	now := h.now()
 	if len(list) == 0 {
 		lines = append(lines,
-			t.Fg("muted", fmt.Sprintf("No background jobs in this session. A bash command still running after %d minutes,", jobHubBackgroundAfter/time.Minute)),
-			t.Fg("muted", "or one the agent starts with background: true, shows up here."),
+			t.Fg("muted", fmt.Sprintf("No background jobs or subagents in this session. A bash command still running after %d minutes,", jobHubBackgroundAfter/time.Minute)),
+			t.Fg("muted", "a command started with background: true, or an invoked subagent shows up here."),
 		)
 	}
 	// Up to a third of the rows for the list, the rest for the selected job.
@@ -502,18 +524,39 @@ func (h *JobHubComponent) Dispose() {
 	})
 }
 
-// jobStatusText is the footer status text while jobs run, or "" when none runs.
+// jobStatusText is the footer status text while jobs run or subagents are idle, or "" when none is active.
 func jobStatusText(mgr *jobs.Manager, hubKey string) string {
-	running := len(mgr.Running())
-	if running == 0 {
+	running := 0
+	idle := 0
+	for _, j := range mgr.List() {
+		switch {
+		case j.Status == jobs.StatusRunning:
+			running++
+		case !j.Status.IsTerminal() && j.EffectiveKind() == jobs.KindSubagent:
+			idle++
+		}
+	}
+	if running == 0 && idle == 0 {
 		return ""
 	}
 	t := tui.ActiveTheme()
-	noun := "jobs"
-	if running == 1 {
-		noun = "job"
+	var text string
+	switch {
+	case running > 0 && idle > 0:
+		text = fmt.Sprintf("%s %d running · %d idle", t.Fg("accent", "●"), running, idle)
+	case running > 0:
+		noun := "jobs"
+		if running == 1 {
+			noun = "job"
+		}
+		text = fmt.Sprintf("%s %d %s running", t.Fg("accent", "●"), running, noun)
+	default:
+		noun := "subagents"
+		if idle == 1 {
+			noun = "subagent"
+		}
+		text = fmt.Sprintf("%s %d %s idle", t.Fg("warning", "○"), idle, noun)
 	}
-	text := fmt.Sprintf("%s %d %s running", t.Fg("accent", "●"), running, noun)
 	if hubKey != "" {
 		text += t.Fg("dim", " ("+hubKey+")")
 	}
@@ -573,6 +616,10 @@ func (m *InteractiveMode) subscribeJobStatus() {
 	show()
 	m.onStop(func() error {
 		unsubscribe()
+		if m.jobHub != nil {
+			m.jobHub.Dispose()
+			m.jobHub = nil
+		}
 		return nil
 	})
 }

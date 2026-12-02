@@ -230,6 +230,8 @@ type GoalSnapshot struct {
 	MaxDurationMin  int                     `json:"maxDurationMin,omitempty"`
 	MaxCostUSD      float64                 `json:"maxCostUSD,omitempty"`
 	ElapsedSec      int                     `json:"elapsedSec,omitempty"`
+	StartedAt       *time.Time              `json:"startedAt,omitempty"`
+	InitialCostUSD  float64                 `json:"initialCostUSD,omitempty"`
 	VerifyCommands  []string                `json:"verifyCommands,omitempty"`
 	Criteria        []GoalCriterionSnapshot `json:"criteria,omitempty"`
 	VerifierStatus  string                  `json:"verifierStatus,omitempty"`
@@ -268,6 +270,7 @@ type WorkflowSnapshot struct {
 	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork"
 	DeepReasoning bool              `json:"deepReasoning"`
 	DeepPhase     string            `json:"deepPhase,omitempty"`
+	GrillTopic    string            `json:"grillTopic,omitempty"`
 	Plan          *PlanSnapshot     `json:"plan,omitempty"`
 	Goal          *GoalSnapshot     `json:"goal,omitempty"`
 	Teamwork      *TeamworkSnapshot `json:"teamwork,omitempty"`
@@ -278,6 +281,7 @@ type WorkflowController interface {
 	Snapshot() WorkflowSnapshot
 	Subscribe(fn func(WorkflowSnapshot)) func()
 	Action(ctx context.Context, action string, payload map[string]any) (WorkflowSnapshot, error)
+	Dispose()
 }
 
 // WorkflowSnapshot returns the current workflow state for this session (zero value when workflows are not active).
@@ -305,24 +309,40 @@ func (s *Session) ExecuteWorkflowAction(ctx context.Context, action string, payl
 	return ctrl.Action(ctx, action, payload)
 }
 
+func (s *Session) remoteActive() bool {
+	return s != nil && s.remoteMgr != nil && s.remoteMgr.Active()
+}
+
 // ChecksEnabled reports whether background compiler checks are active for this session.
 func (s *Session) ChecksEnabled() bool {
-	return s != nil && s.backgroundChecks != nil && s.backgroundChecks.Enabled()
+	return s != nil && !s.remoteActive() && s.backgroundChecks != nil && s.backgroundChecks.Enabled()
 }
 
 // SetChecksEnabled toggles background compiler and linter checks on or off for this session
-// and returns the updated ChecksSnapshot.
+// and returns the updated ChecksSnapshot. While SSH remote mode is active, local checks stay
+// paused and the desired state is applied once remote disconnects.
 func (s *Session) SetChecksEnabled(enabled bool) ChecksSnapshot {
 	if s == nil || s.backgroundChecks == nil {
 		return ChecksSnapshot{Diagnostics: []CheckDiagnostic{}}
 	}
-	s.backgroundChecks.SetEnabled(enabled)
-	return checksSnapshotFrom(s.backgroundChecks.Snapshot())
+	s.remoteChecksMu.Lock()
+	s.remoteChecksDesiredSet = true
+	s.remoteChecksDesiredEnabled = enabled
+	s.remoteChecksPaused = s.remoteActive()
+	s.remoteChecksSeq++
+	s.reconcileRemoteChecksLocked()
+	return s.ChecksSnapshot()
+}
+
+// SetChecksEnabledBool is a convenience wrapper over SetChecksEnabled for packages that cannot import coding.ChecksSnapshot.
+// µPi: used by InteractiveMode /settings "Background checks" toggle.
+func (s *Session) SetChecksEnabledBool(enabled bool) {
+	_ = s.SetChecksEnabled(enabled)
 }
 
 // ChecksBusy reports whether any post-edit background check is currently running or pending.
 func (s *Session) ChecksBusy() bool {
-	return s != nil && s.backgroundChecks != nil && s.backgroundChecks.Busy()
+	return s != nil && !s.remoteActive() && s.backgroundChecks != nil && s.backgroundChecks.Busy()
 }
 
 // CheckDiagnostic is one compiler or linter diagnostic from a Session's background checks.
@@ -369,7 +389,7 @@ func checksSnapshotFrom(snap checks.CheckSnapshot) ChecksSnapshot {
 
 // ChecksSnapshot returns the latest background checks state and diagnostics for this session.
 func (s *Session) ChecksSnapshot() ChecksSnapshot {
-	if s == nil || s.backgroundChecks == nil {
+	if s == nil || s.backgroundChecks == nil || s.remoteActive() {
 		return ChecksSnapshot{Diagnostics: []CheckDiagnostic{}}
 	}
 	return checksSnapshotFrom(s.backgroundChecks.Snapshot())
@@ -402,9 +422,8 @@ func (s *Session) SubscribeChecks(fn func(ChecksSnapshot)) func() {
 	if s == nil || s.backgroundChecks == nil || fn == nil {
 		return func() {}
 	}
-	bc := s.backgroundChecks
-	return bc.Subscribe(func() {
-		fn(checksSnapshotFrom(bc.Snapshot()))
+	return s.backgroundChecks.Subscribe(func() {
+		fn(s.ChecksSnapshot())
 	})
 }
 

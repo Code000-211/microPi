@@ -177,6 +177,19 @@ type sessionToolRegistry struct {
 	defaultToolModifiers []string
 	// addedDefaultTools are the tools a settings reload newly added to defaultTools; the next RefreshTools activates them.
 	addedDefaultTools []string
+	// µPi: remoteSuppressedLocalTools records local-only tools omitted at startup because remote mode was active.
+	remoteSuppressedLocalTools []string
+}
+
+// µPi: isRemoteDisabledLocalTool reports whether a built-in search/listing tool operates strictly
+// on the local filesystem and must be suppressed while SSH remote mode is active.
+func isRemoteDisabledLocalTool(name string) bool {
+	switch name {
+	case "grep", "find", "ls", "project_search":
+		return true
+	default:
+		return false
+	}
 }
 
 // syntheticToolSource is createSyntheticSourceInfo for a tool of a session: `builtin:<name>` for a built-in tool and `<sdk:name>` for an SDK tool.
@@ -235,6 +248,7 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 		registry.wrapped = maps.Clone(registry.wrapped)
 		registry.allowed = maps.Clone(registry.allowed)
 		registry.excluded = maps.Clone(registry.excluded)
+		registry.remoteSuppressedLocalTools = slices.Clone(registry.remoteSuppressedLocalTools)
 		registry.filter = registry.compileFilter()
 		if opts.InitialActiveToolNames != nil {
 			return registry, registry.selectTools(opts.InitialActiveToolNames), nil
@@ -281,9 +295,9 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 			toolsOpts.BackgroundJobs = opts.BackgroundJobs
 			toolsOpts.Remote = opts.Remote
 			toolsOpts.Tracker = opts.fileTracker
-			if (opts.Remote == nil || !opts.Remote.Active()) && opts.RemoteTarget == "" && os.Getenv("PI_REMOTE") == "" {
-				toolsOpts.Checks = opts.BackgroundChecks
-			}
+			// µPi: always wire BackgroundChecks; M3a tools dynamically gate Checks on !remote.Active()
+			// so starting with --remote and later running /remote off resumes local checks cleanly.
+			toolsOpts.Checks = opts.BackgroundChecks
 			baseTools = tools.CreateAllTools(services.CWD(), toolsOpts)
 		} else {
 			// upstream: agent-session.ts:3614-3620: an override is the minimal definition createToolDefinitionFromAgentTool synthesizes, with no built-in prompt snippet.
@@ -357,17 +371,7 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 		}
 	}
 	activeNames = append(activeNames, customActiveNames...)
-	if (opts.Remote != nil && opts.Remote.Active()) || opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != "" {
-		filtered := activeNames[:0]
-		for _, name := range activeNames {
-			switch name {
-			case "grep", "find", "ls", "project_search":
-				continue
-			}
-			filtered = append(filtered, name)
-		}
-		activeNames = filtered
-	} else if slices.Contains(activeNames, "project_search") && (docsearch.IsDisabled() || (opts.AllowedTools == nil && services.CWD() != "" && docsearch.IsSmallProject(services.CWD()))) {
+	if slices.Contains(activeNames, "project_search") && (docsearch.IsDisabled() || (opts.AllowedTools == nil && services.CWD() != "" && docsearch.IsSmallProject(services.CWD()))) {
 		// µPi: PI_DOCSEARCH=off leaves the tool out, and so does a small project, its files counted from the git root
 		// (docsearch extension index.ts start).
 		filtered := activeNames[:0]
@@ -379,7 +383,24 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 		}
 		activeNames = filtered
 	}
-	return registry, registry.selectTools(activeNames), nil
+	selected := registry.selectTools(activeNames)
+	if (opts.Remote != nil && opts.Remote.Active()) || opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != "" {
+		// µPi: partition startup-selected local tools into suppressed list so /remote off restores only
+		// the local tools that were genuinely eligible at startup.
+		kept := make([]agent.AgentTool, 0, len(selected))
+		var suppressed []string
+		for _, tool := range selected {
+			name := tool.Name()
+			if isRemoteDisabledLocalTool(name) {
+				suppressed = append(suppressed, name)
+				continue
+			}
+			kept = append(kept, tool)
+		}
+		registry.remoteSuppressedLocalTools = suppressed
+		return registry, kept, nil
+	}
+	return registry, selected, nil
 }
 
 // compileFilter compiles `--tools` and `--exclude-tools` with the Piglet tool scope.
@@ -623,6 +644,21 @@ func (s *Session) refreshTools(includeAllExtensionTools bool) error {
 	var names []string
 	for _, tool := range s.toolRegistry.selectTools(active) {
 		names = append(names, tool.Name())
+	}
+	// µPi: keep local-only tools suppressed across /reload and RefreshTools while remote mode is active.
+	if s.remoteActive() {
+		filtered := names[:0]
+		for _, name := range names {
+			if isRemoteDisabledLocalTool(name) {
+				s.remoteToolsActive = true
+				if !slices.Contains(s.remoteSavedLocalTools, name) {
+					s.remoteSavedLocalTools = append(s.remoteSavedLocalTools, name)
+				}
+				continue
+			}
+			filtered = append(filtered, name)
+		}
+		names = filtered
 	}
 	s.setActiveToolsByName(names)
 	return nil

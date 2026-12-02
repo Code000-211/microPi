@@ -35,3 +35,6 @@ func writeDocsBundleBeforeToolCall(context.Context, string, string, json.RawMess
 
 // releaseDocsLeases does nothing: this build has no documentation bundle to lease.
 func releaseDocsLeases() {}
+
+// µPi: docsBundlePending is always false when docs are compiled out.
+func docsBundlePending() bool { return false }

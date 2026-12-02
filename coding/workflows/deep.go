@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 )
@@ -39,19 +40,30 @@ func (c *Controller) setDeepMode(enabled, singleShot bool) {
 		c.deepPhase = ""
 	}
 	prevThink := c.deepPrevThinking
+	elevatedThink := c.deepElevatedThinking
 	hasPrev := c.deepHasPrevThink
 	if !enabled {
 		c.deepHasPrevThink = false
+		c.deepElevatedThinking = ""
 	}
 	c.mu.Unlock()
 
 	if c.sess != nil {
 		if enabled {
 			if target := highestThinkingLevel(c.sess.AvailableThinkingLevels()); target != "" {
-				_ = c.sess.SetThinkingLevel(target)
+				if err := c.sess.SetThinkingLevel(target); err == nil {
+					c.mu.Lock()
+					if c.deepReasoning {
+						c.deepElevatedThinking = target
+					}
+					c.mu.Unlock()
+				}
 			}
 		} else if wasEnabled && hasPrev {
-			_ = c.sess.SetThinkingLevel(prevThink)
+			// Only restore previous thinking level if the user did not manually change it while /deep was active.
+			if elevatedThink == "" || c.sess.ThinkingLevel() == elevatedThink {
+				_ = c.sess.SetThinkingLevel(prevThink)
+			}
 		}
 	}
 	c.notify()
@@ -93,11 +105,41 @@ func (c *Controller) deepContextMessage() string {
 	return deepReasoningPrompt
 }
 
+func lastUserPrompt(sess *coding.Session) string {
+	if sess == nil {
+		return ""
+	}
+	msgs := sess.Messages()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].User == nil {
+			continue
+		}
+		switch content := msgs[i].User.Content.(type) {
+		case ai.UserText:
+			if s := strings.TrimSpace(string(content)); s != "" {
+				return s
+			}
+		case ai.UserContentBlocks:
+			var parts []string
+			for _, blk := range content {
+				if tb, ok := blk.(ai.TextContent); ok && strings.TrimSpace(tb.Text) != "" {
+					parts = append(parts, strings.TrimSpace(tb.Text))
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "\n")
+			}
+		}
+	}
+	return ""
+}
+
 func (c *Controller) onDeepBeforeSettle(ctx context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, bool) {
 	c.mu.Lock()
 	active := c.deepReasoning
 	criticDone := c.deepCriticDone
 	singleShot := c.deepSingleShot
+	inActiveGoal := c.activeMode == "goal" && c.goal != nil && c.goal.snap.Active
 	c.mu.Unlock()
 
 	if !active {
@@ -107,6 +149,10 @@ func (c *Controller) onDeepBeforeSettle(ctx context.Context, evt *extension.Agen
 		if singleShot {
 			c.setDeepMode(false, false)
 		}
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	// Skip the challenger critic on intermediate /goal rounds; /goal has its own verifier gate.
+	if inActiveGoal {
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
 
@@ -123,18 +169,22 @@ func (c *Controller) onDeepBeforeSettle(ctx context.Context, evt *extension.Agen
 				c.mu.Unlock()
 				c.notify()
 
-				criticPrompt := fmt.Sprintf(
-					"Challenge this draft response rigorously against the real codebase. Focus ONLY on real bugs, wrong assumptions, missed edge cases, or unverified claims.\n"+
-						"If no Critical or Major issues exist, reply starting with `VERDICT: PASS`.\n"+
-						"If Critical or Major issues exist, reply starting with `VERDICT: FAIL` followed by concrete bullet points.\n\n"+
-						"Draft response:\n%s",
-					truncateText(lastReply, 6000),
-				)
+				userReq := lastUserPrompt(c.sess)
+				var cp strings.Builder
+				cp.WriteString("Challenge this draft response rigorously against the real codebase. Focus ONLY on real bugs, wrong assumptions, missed edge cases, or unverified claims.\n")
+				cp.WriteString("If no Critical or Major issues exist, reply with `VERDICT: PASS` on its own line.\n")
+				cp.WriteString("If Critical or Major issues exist, reply with `VERDICT: FAIL` on its own line followed by concrete bullet points.\n\n")
+				if userReq != "" {
+					fmt.Fprintf(&cp, "User prompt:\n%s\n\n", truncateText(userReq, 2000))
+				}
+				fmt.Fprintf(&cp, "Draft response:\n%s", truncateText(lastReply, 6000))
+
 				res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:     "challenger",
 					Role:         "Deep Critic",
-					Prompt:       criticPrompt,
+					Prompt:       cp.String(),
 					SilentParent: true,
+					OneShot:      true,
 				})
 				if err == nil && criticFoundMajorIssues(res.Output) {
 					c.mu.Lock()
@@ -172,15 +222,25 @@ func (c *Controller) onDeepBeforeSettle(ctx context.Context, evt *extension.Agen
 }
 
 func criticFoundMajorIssues(out string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(out))
-	if upper == "" {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
 		return false
 	}
-	if strings.Contains(upper, "VERDICT: PASS") || strings.Contains(upper, "VERDICT:PASS") || strings.Contains(upper, "NO MAJOR ISSUES") {
+	// Prefer explicit line-anchored VERDICT headers over incidental prose keywords.
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.ToUpper(strings.TrimSpace(strings.Trim(rawLine, "`*#_ ")))
+		if strings.HasPrefix(line, "VERDICT: PASS") || strings.HasPrefix(line, "VERDICT:PASS") {
+			return false
+		}
+		if strings.HasPrefix(line, "VERDICT: FAIL") || strings.HasPrefix(line, "VERDICT:FAIL") {
+			return true
+		}
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.Contains(upper, "NO MAJOR ISSUES") {
 		return false
 	}
-	return strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "VERDICT:FAIL") ||
-		strings.Contains(upper, "CRITICAL") || strings.Contains(upper, "MAJOR")
+	return strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "VERDICT:FAIL")
 }
 
 func registerDeepCommand(pi extension.API) {
@@ -218,7 +278,13 @@ func registerDeepCommand(pi extension.API) {
 				}
 				return nil
 			default:
-				// Single-shot /deep <prompt> unless persistent deep mode is already enabled.
+				// Avoid latching single-shot state onto an already-running turn.
+				if ctrl.sess != nil && ctrl.sess.IsStreaming() && !ctrl.isDeepActive() {
+					if ui != nil {
+						ui.Notify("Wait for the current turn to finish before running single-shot /deep <prompt>, or use /deep on.", "warning")
+					}
+					return nil
+				}
 				singleShot := !ctrl.isDeepActive()
 				ctrl.setDeepMode(true, singleShot)
 				if ui != nil {

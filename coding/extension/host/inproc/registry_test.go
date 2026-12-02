@@ -243,6 +243,47 @@ func TestHasHandlersThatMayAwaitLeavesOutTheHandlersThatReturnWithoutAwaiting(t 
 	}
 }
 
+// µPi: guards inproc.HasNonReadOnlyTransparentHandlers across nil/empty runners,
+// read-only-transparent handlers, subprocess JSON handlers, legacy Handlers, and
+// mixed multi-extension runners.
+func TestHasNonReadOnlyTransparentHandlers(t *testing.T) {
+	if inproc.HasNonReadOnlyTransparentHandlers(nil, "tool_call") {
+		t.Fatal("nil runner reported non-transparent handlers")
+	}
+	transparent := func(path string) extension.Extension {
+		ext := newFakeExtension(path)
+		ext.AddReadOnlyTransparentEventHandler("tool_call", 1, func(...any) (any, error) { return nil, nil })
+		return ext
+	}
+	jsonExt := func(path string) extension.Extension {
+		ext := newFakeExtension(path)
+		ext.AddJSONEventHandler("tool_call", 1, func(...any) (any, error) { return nil, nil })
+		return ext
+	}
+	for _, tc := range []struct {
+		name string
+		exts []extension.Extension
+		want bool
+	}{
+		{"empty runner", nil, false},
+		{"single transparent extension", []extension.Extension{transparent("builtin:mcp")}, false},
+		{"multiple transparent extensions", []extension.Extension{transparent("builtin:mcp"), transparent("builtin:workflows")}, false},
+		{"subprocess JSON handler", []extension.Extension{jsonExt("/ext/sub")}, true},
+		{"legacy handler", []extension.Extension{extWithHandler("/ext/legacy", "tool_call")}, true},
+		{"mixed transparent and non-transparent", []extension.Extension{transparent("builtin:mcp"), extWithHandler("/ext/user", "tool_call")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := inproc.NewRunner(tc.exts, ".")
+			if got := inproc.HasNonReadOnlyTransparentHandlers(r, "tool_call"); got != tc.want {
+				t.Errorf("HasNonReadOnlyTransparentHandlers(tool_call) = %v, want %v", got, tc.want)
+			}
+			if inproc.HasNonReadOnlyTransparentHandlers(r, "session_start") {
+				t.Error("HasNonReadOnlyTransparentHandlers(session_start) = true with no session_start handler")
+			}
+		})
+	}
+}
+
 // TestStubSurfaces_OnlyExpectedAreStubbed: \u03b5.2c lights up Commands,
 // Flags, Shortcuts (in addition to \u03b5.2b's Tools, GetToolDefinition,
 // HasHandlers). The remaining stub is MessageRenderer for \u03b5.2e.

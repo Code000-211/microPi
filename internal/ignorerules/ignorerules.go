@@ -138,6 +138,50 @@ func ruleSetIgnores(rel string, directory bool, rules []Rule) bool {
 	return ignored
 }
 
+// MatchResult describes how a rule set classified a candidate path.
+// µPi: tri-state result for layered ignore stacks (.gitignore + .ignore, parent + child) so an
+// unmatched layer (MatchNone) does not clear an earlier ignore, while a `!pattern` (MatchNegated) does.
+type MatchResult uint8
+
+const (
+	// MatchNone reports that no rule in the set matched the candidate.
+	MatchNone MatchResult = iota
+	// MatchIgnored reports that the last matching rule excluded the candidate.
+	MatchIgnored
+	// MatchNegated reports that the last matching rule negated (!pattern) the candidate.
+	MatchNegated
+)
+
+// MatchInWalk is the tri-state counterpart to IgnoredInWalk for a walk that does not enter ignored
+// directories: only candidate itself is matched against rules relative to root. Returns MatchNone
+// when rules is empty or candidate is root itself or outside root.
+// µPi: enables cross-layer negation in internal/codingagent/tools/native_search.go without altering
+// Ignored or IgnoredInWalk parity.
+func MatchInWalk(candidate string, directory bool, root string, rules []Rule) MatchResult {
+	if len(rules) == 0 {
+		return MatchNone
+	}
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return MatchNone
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return MatchNone
+	}
+	res := MatchNone
+	for _, rule := range rules {
+		if rule.match(rel, directory) {
+			if rule.negated {
+				res = MatchNegated
+			} else {
+				res = MatchIgnored
+			}
+		}
+	}
+	return res
+}
+
 // newRule reads one gitignore line the way the `ignore` package does: `#` starts a comment, `!` negates, a trailing slash selects directories, and a pattern with no slash before its end matches a name at any depth.
 func newRule(pattern string) (Rule, bool) {
 	raw := pattern

@@ -504,3 +504,28 @@ type API interface {
 	// upstream: types.ts:1283
 	Events() EventBus
 }
+
+// ReadOnlyTransparentToolCallRegistrar is implemented by the API the factory
+// loader gives an in-process factory (it is not a method of API, which mirrors
+// Pi's ExtensionAPI): it registers a "tool_call" handler that never blocks,
+// mutates arguments, or requires pre-execution side effects for read-only
+// EarlyStarter calls (read, grep, find, ls, project_search, read-only bash).
+//
+// µPi: lets built-in and native workflow/subagent/MCP guards coexist with early
+// tool execution while keeping extension.API 1:1 with upstream Pi.
+type ReadOnlyTransparentToolCallRegistrar interface {
+	OnReadOnlyTransparentToolCall(handler ExtensionHandler[ToolCallEvent, ToolCallEventResult]) func()
+}
+
+// OnReadOnlyTransparentToolCall registers handler for "tool_call" on api as
+// read-only transparent when api implements ReadOnlyTransparentToolCallRegistrar,
+// and falls back to api.OnToolCall otherwise (for example on test doubles such
+// as extensiontest.Fake).
+//
+// µPi: see ReadOnlyTransparentToolCallRegistrar.
+func OnReadOnlyTransparentToolCall(api API, handler ExtensionHandler[ToolCallEvent, ToolCallEventResult]) func() {
+	if registrar, ok := api.(ReadOnlyTransparentToolCallRegistrar); ok {
+		return registrar.OnReadOnlyTransparentToolCall(handler)
+	}
+	return api.OnToolCall(handler)
+}

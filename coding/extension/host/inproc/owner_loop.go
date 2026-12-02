@@ -1,5 +1,7 @@
 package inproc
 
+import "github.com/MichaelKinsy/PiG/coding/extension"
+
 // ownerLoop is the UI context of a host that runs one input and render loop, as interactive mode does.
 type ownerLoop interface {
 	// OnOwnerLoop reports whether the caller is the goroutine that runs the loop.
@@ -11,8 +13,13 @@ func (r *Runner) CallerOnOwnerLoop() bool {
 	r.uiMu.RLock()
 	ui := r.uiContext
 	r.uiMu.RUnlock()
-	if prompts, ok := ui.(*uiPromptContext); ok {
-		ui = prompts.UIContext
+	// µPi: unwrap *uiPromptContext, *askQuestionsPromptContext, and any re-wrapped layers.
+	for {
+		prompts, ok := ui.(interface{ unwrapUI() extension.UIContext })
+		if !ok {
+			break
+		}
+		ui = prompts.unwrapUI()
 	}
 	loop, ok := ui.(ownerLoop)
 	return ok && loop.OnOwnerLoop()

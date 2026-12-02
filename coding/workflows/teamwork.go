@@ -22,6 +22,8 @@ You are the lightweight Sentinel (User-Liaison) in a 3-tier /teamwork topology:
 
 Do NOT poll the Orchestrator in a loop — progress and completion reports arrive automatically over the Hub mailbox, and the Sentinel Watchdog monitors liveness.`
 
+const maxTeamworkRestarts = 3
+
 func (c *Controller) ensureTeamworkChildToolsRegistered() {
 	if c.sess == nil {
 		return
@@ -30,29 +32,30 @@ func (c *Controller) ensureTeamworkChildToolsRegistered() {
 	if mgr == nil {
 		return
 	}
-	// Register once per Controller (tracked via teamBoard provider).
-	mgr.RegisterExtraChildToolProvider(func(agentID, role, agentType string) []extension.ToolDefinition {
-		if !c.isTeamworkActive() {
-			return nil
-		}
-		rt := strings.ToLower(strings.TrimSpace(agentType))
-		if rt == "" {
-			rt = strings.ToLower(strings.TrimSpace(role))
-		}
-		switch rt {
-		case "orchestrator":
-			return []extension.ToolDefinition{
-				c.makeTeamTaskCreateTool(),
-				c.makeTeamTaskUpdateTool(agentID),
-				c.makeTeamTaskListTool(),
-				c.makeTeamMergeWorktreeTool(),
+	c.teamworkToolsOnce.Do(func() {
+		mgr.RegisterExtraChildToolProvider(func(agentID, role, agentType string) []extension.ToolDefinition {
+			if !c.isTeamworkActive() {
+				return nil
 			}
-		default:
-			return []extension.ToolDefinition{
-				c.makeTeamTaskListTool(),
-				c.makeTeamTaskUpdateTool(agentID),
+			rt := strings.ToLower(strings.TrimSpace(agentType))
+			if rt == "" {
+				rt = strings.ToLower(strings.TrimSpace(role))
 			}
-		}
+			switch rt {
+			case "orchestrator":
+				return []extension.ToolDefinition{
+					c.makeTeamTaskCreateTool(),
+					c.makeTeamTaskUpdateTool(agentID),
+					c.makeTeamTaskListTool(),
+					c.makeTeamMergeWorktreeTool(),
+				}
+			default:
+				return []extension.ToolDefinition{
+					c.makeTeamTaskListTool(),
+					c.makeTeamTaskUpdateTool(agentID),
+				}
+			}
+		})
 	})
 }
 
@@ -67,7 +70,7 @@ func (c *Controller) checkTeamworkSentinelToolCall(toolName string, input map[st
 		return false, ""
 	}
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "edit", "write":
+	case "edit", "write", "powershell":
 		return true, fmt.Sprintf("Sentinel does not write code directly (%q blocked in /teamwork). Delegate implementation to the Orchestrator via send_message.", toolName)
 	case "bash":
 		cmd, _ := input["command"].(string)
@@ -97,6 +100,7 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 	if mgr == nil {
 		return errors.New("subagent hub is unavailable")
 	}
+	c.deactivateOtherModes("teamwork")
 	cfg := c.config().Teamwork
 
 	// Stop any prior watchdog before starting a new teamwork session.
@@ -126,12 +130,13 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 			StallSec:     cfg.StallSec,
 			Tasks:        tasks,
 		},
-		nextTaskNum:  len(tasks),
+		nextTaskNum:  maxTaskNum(tasks),
 		lastProgress: time.Now(),
 	}
 	c.persistTeamworkLocked()
 	boardPath := c.teamwork.snap.ArtifactPath
 	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
 
 	orchPrompt := buildOrchestratorPrompt(objective, boardPath, tasks, cfg, false)
 	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
@@ -208,27 +213,31 @@ func (c *Controller) startTeamworkWatchdog() {
 			case <-wdCtx.Done():
 				return
 			case <-ticker.C:
-				c.watchdogTick(wdCtx)
+				if stop := c.watchdogTick(wdCtx); stop {
+					return
+				}
 			}
 		}
 	}()
 }
 
-func (c *Controller) watchdogTick(ctx context.Context) {
+// watchdogTick returns true when the watchdog loop should terminate cleanly.
+func (c *Controller) watchdogTick(ctx context.Context) bool {
 	if c.sess == nil || c.sess.BackgroundJobs() == nil {
-		return
+		return false
 	}
 	mgr := subagents.ForSession(c.sess)
 	if mgr == nil {
-		return
+		return false
 	}
 
 	c.mu.Lock()
 	if c.disposed || c.activeMode != "teamwork" || c.teamwork == nil || !c.teamwork.snap.Active {
 		c.mu.Unlock()
-		return
+		return true
 	}
 	orchID := c.teamwork.snap.OrchestratorID
+	restarts := c.teamwork.snap.Restarts
 	stallSec := c.teamwork.snap.StallSec
 	if stallSec <= 0 {
 		stallSec = DefaultTeamworkStallSec
@@ -238,19 +247,40 @@ func (c *Controller) watchdogTick(ctx context.Context) {
 	boardPath := c.teamwork.snap.ArtifactPath
 	tasks := append([]coding.TeamTaskSnapshot(nil), c.teamwork.snap.Tasks...)
 	hasOpenTasks := len(tasks) == 0
+	hasBlockedTasks := false
 	for _, t := range tasks {
 		if t.Status != "done" {
 			hasOpenTasks = true
-			break
+		}
+		if t.Status == "blocked" {
+			hasBlockedTasks = true
 		}
 	}
 	now := time.Now()
 	c.teamwork.snap.LastHeartbeat = &now
 	c.mu.Unlock()
 
-	if !hasOpenTasks {
+	// All tasks finished -> stop watchdog cleanly instead of polling forever.
+	if len(tasks) > 0 && !hasOpenTasks {
+		c.mu.Lock()
+		if c.teamwork != nil {
+			c.teamwork.watchdogStop = nil
+			c.teamwork.watchdogDone = nil
+		}
+		c.mu.Unlock()
 		c.notify()
-		return
+		return true
+	}
+
+	// Do not restart while waiting on a user-blocked task or active worker descendants.
+	if hasBlockedTasks || mgr.HasRunningDescendants(orchID) {
+		c.mu.Lock()
+		if c.teamwork != nil {
+			c.teamwork.lastProgress = now
+		}
+		c.mu.Unlock()
+		c.notify()
+		return false
 	}
 
 	job, found := c.sess.BackgroundJobs().Get(orchID)
@@ -277,7 +307,29 @@ func (c *Controller) watchdogTick(ctx context.Context) {
 
 	if !stalled {
 		c.notify()
-		return
+		return false
+	}
+
+	// Enforce restart cap to avoid infinite restart loops on persistent failures.
+	if restarts >= maxTeamworkRestarts {
+		c.mu.Lock()
+		if c.teamwork != nil {
+			c.teamwork.snap.Active = false
+			c.teamwork.watchdogStop = nil
+			c.teamwork.watchdogDone = nil
+			c.persistTeamworkLocked()
+		}
+		if c.activeMode == "teamwork" {
+			c.activeMode = ""
+		}
+		ui := c.lastUI
+		c.mu.Unlock()
+		c.syncActiveWorkflowTools()
+		c.notify()
+		if ui != nil {
+			ui.Notify(fmt.Sprintf("Sentinel stopped /teamwork after %d Orchestrator restarts without completion.", maxTeamworkRestarts), "warning")
+		}
+		return true
 	}
 
 	// Orchestrator stalled or terminated prematurely — restart cleanly pointing at persisted board.
@@ -291,11 +343,12 @@ func (c *Controller) watchdogTick(ctx context.Context) {
 		Prompt:   buildOrchestratorPrompt(objective, boardPath, tasks, cfg, true),
 	})
 	if err != nil {
-		return
+		return false
 	}
 
 	c.mu.Lock()
-	if c.teamwork != nil && c.teamwork.snap.Active {
+	stillActive := !c.disposed && c.activeMode == "teamwork" && c.teamwork != nil && c.teamwork.snap.Active
+	if stillActive {
 		c.teamwork.snap.OrchestratorID = res.ID
 		c.teamwork.snap.Restarts++
 		c.teamwork.lastProgress = time.Now()
@@ -303,10 +356,15 @@ func (c *Controller) watchdogTick(ctx context.Context) {
 	}
 	ui := c.lastUI
 	c.mu.Unlock()
+	if !stillActive {
+		mgr.Kill(res.ID)
+		return true
+	}
 	c.notify()
 	if ui != nil {
 		ui.Notify(fmt.Sprintf("Sentinel restarted stalled Orchestrator -> %s", res.ID), "warning")
 	}
+	return false
 }
 
 func (c *Controller) stopTeamworkWatchdog() {
@@ -351,6 +409,7 @@ func (c *Controller) stopTeamwork(reason string) {
 			mgr.Kill(orchID)
 		}
 	}
+	c.syncActiveWorkflowTools()
 	c.notify()
 	if ui != nil && reason != "" {
 		ui.Notify("Teamwork stopped: "+reason, "info")
@@ -577,18 +636,36 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 				return extension.AgentToolResult{}, fmt.Errorf("subagent %q does not have an active worktree", input.SubagentID)
 			}
 
-			// Optional verifier gate before merging.
+			// Optional verifier gate before merging (runs in worktree CWD and fails closed).
 			if !input.SkipVerify {
 				vres, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:     "verifier",
 					Role:         "Merge Verifier",
 					Prompt:       fmt.Sprintf("Verify changes in worktree %s (branch %s) before squash-merge into %s. Run relevant read-only checks/tests and end with `VERDICT: PASS` or `VERDICT: FAIL`.", wtPath, branch, c.sess.CWD()),
+					CWD:          wtPath,
 					SilentParent: true,
+					OneShot:      true,
 				})
-				if vErr == nil && !verdictPassed(vres.Output) {
+				if vErr != nil {
+					c.updateTaskStatus(input.TaskID, "review", "Verifier failed to run: "+truncateText(vErr.Error(), 180))
+					return textResult("Merge blocked: verifier failed to execute: "+vErr.Error(), map[string]any{"verified": false, "verifierError": vErr.Error()}), nil
+				}
+				if !verdictPassed(vres.Output) {
 					c.updateTaskStatus(input.TaskID, "review", "Verifier rejected merge: "+truncateText(vres.Output, 180))
 					return textResult("Merge blocked by verifier:\n"+vres.Output, map[string]any{"verified": false}), nil
 				}
+			}
+
+			if !c.config().Teamwork.AutoMergeEnabled() {
+				mgr.PreserveWorktree(input.SubagentID, true)
+				c.updateTaskStatus(input.TaskID, "review", "Verified; autoSquashMerge disabled (worktree preserved at "+wtPath+")")
+				return textResult(fmt.Sprintf("Auto squash-merge is disabled by settings. Worktree preserved at %s (branch %s) for manual merge.", wtPath, branch), map[string]any{
+					"verified":  true,
+					"merged":    false,
+					"preserved": true,
+					"worktree":  wtPath,
+					"branch":    branch,
+				}), nil
 			}
 
 			res, err := subagents.SquashMergeWorktree(ctx, c.sess.CWD(), wtPath, branch, input.CommitMessage)
@@ -619,9 +696,17 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 							userDecision = "User instruction: " + ans.WriteIn
 						} else if len(ans.Selected) > 0 {
 							userDecision = "User chose: " + ans.Selected[0]
-							if ans.Selected[0] == "Discard worktree changes" {
+							switch ans.Selected[0] {
+							case "Discard worktree changes":
 								subagents.RemoveWorktree(ctx, c.sess.CWD(), wtPath, branch)
 								mgr.ClearWorktree(input.SubagentID)
+							case "Ask implementer to rebase and retry":
+								rebaseMsg := fmt.Sprintf("Squash-merge of branch %s into main conflicted:\n%s\nPlease rebase/resolve conflicts inside worktree %s, re-run verification, and report back when ready.", branch, truncateText(res.ConflictOutput, 1200), wtPath)
+								if _, sendErr := mgr.SendMessage("root", input.SubagentID, rebaseMsg); sendErr != nil {
+									userDecision += " (failed to notify implementer: " + sendErr.Error() + ")"
+								} else {
+									c.updateTaskStatus(input.TaskID, "in_progress", "Rebase requested on "+branch)
+								}
 							}
 						}
 					}

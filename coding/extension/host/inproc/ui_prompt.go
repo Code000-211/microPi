@@ -344,3 +344,46 @@ func (c *uiPromptContext) EditorWithoutPrefill(ctx context.Context, title string
 	defer c.runner.BeginUIPrompt(extension.UIPromptKindEditor, title)()
 	return omitter.EditorWithoutPrefill(ctx, title)
 }
+
+// µPi: unwrapUI exposes the wrapped UIContext for CallerOnOwnerLoop unwrapping across both
+// *uiPromptContext and *askQuestionsPromptContext (including re-wrapped layers).
+func (c *uiPromptContext) unwrapUI() extension.UIContext { return c.UIContext }
+
+// µPi: askQuestionsPromptContext wraps a UIContext that implements extension.AskQuestionsUIContext
+// so native structured question dialogs survive Runner.SetUIContext and report ui_prompt_start/end.
+type askQuestionsPromptContext struct {
+	*uiPromptContext
+	ask extension.AskQuestionsUIContext
+}
+
+func (c *askQuestionsPromptContext) AskQuestions(ctx context.Context, req extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error) {
+	defer c.runner.BeginUIPrompt(extension.UIPromptKindSelect, req.Title)()
+	return c.ask.AskQuestions(ctx, req)
+}
+
+func wrapUIPromptContext(uiContext extension.UIContext, runner *Runner) extension.UIContext {
+	base := &uiPromptContext{UIContext: uiContext, runner: runner}
+	if ask, ok := uiContext.(extension.AskQuestionsUIContext); ok {
+		return &askQuestionsPromptContext{uiPromptContext: base, ask: ask}
+	}
+	return base
+}
+
+var (
+	_ extension.UIContext                  = (*uiPromptContext)(nil)
+	_ extension.DialogValueUIContext       = (*uiPromptContext)(nil)
+	_ extension.WorkingMessageClearer      = (*uiPromptContext)(nil)
+	_ extension.HiddenThinkingLabelClearer = (*uiPromptContext)(nil)
+	_ extension.StatusClearer              = (*uiPromptContext)(nil)
+	_ extension.PlaceholderOmitter         = (*uiPromptContext)(nil)
+	_ extension.PrefillOmitter             = (*uiPromptContext)(nil)
+
+	_ extension.UIContext                  = (*askQuestionsPromptContext)(nil)
+	_ extension.DialogValueUIContext       = (*askQuestionsPromptContext)(nil)
+	_ extension.WorkingMessageClearer      = (*askQuestionsPromptContext)(nil)
+	_ extension.HiddenThinkingLabelClearer = (*askQuestionsPromptContext)(nil)
+	_ extension.StatusClearer              = (*askQuestionsPromptContext)(nil)
+	_ extension.PlaceholderOmitter         = (*askQuestionsPromptContext)(nil)
+	_ extension.PrefillOmitter             = (*askQuestionsPromptContext)(nil)
+	_ extension.AskQuestionsUIContext      = (*askQuestionsPromptContext)(nil)
+)

@@ -466,7 +466,7 @@ func SearchedName(command string) string {
 			start = i + 2
 		}
 		pattern, found := "", false
-		for j := start; j < len(words) && !strings.Contains("|;&\n", words[j]); j++ {
+		for j := start; j < len(words) && words[j] != "|" && words[j] != ";" && words[j] != "&" && words[j] != "\n"; j++ {
 			arg := words[j]
 			if arg == "-e" || arg == "--regexp" {
 				if j+1 < len(words) {
@@ -624,8 +624,8 @@ func (t *agentTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 	return ExecuteTool(ctx, t.cwd, p)
 }
 
-// NotifyFileChanged tells the open indexes that cover path that it changed (the agent wrote it): their next search checks for changes at
-// once instead of after refreshThrottle.
+// NotifyFileChanged tells the open indexes that cover path that it changed (the agent wrote it): their check is marked due at once
+// and a background refresh starts immediately when the index is already ready.
 func NotifyFileChanged(path string) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -634,16 +634,23 @@ func NotifyFileChanged(path string) {
 	enginesMu.Lock()
 	open := make([]*Engine, 0, len(engines))
 	for _, eng := range engines {
-		open = append(open, eng)
+		if !eng.closed.Load() {
+			open = append(open, eng)
+		}
 	}
 	enginesMu.Unlock()
 	for _, eng := range open {
+		if eng.closed.Load() {
+			continue
+		}
 		for _, root := range eng.roots {
 			if rel, err := filepath.Rel(root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				eng.mu.Lock()
 				eng.lastCheck = time.Time{}
 				eng.notified = true
 				eng.mu.Unlock()
+				// µPi: start the overlay/rebuild refresh eagerly on write so the first search after an edit is fresh.
+				eng.MaybeRefreshAsync()
 				break
 			}
 		}

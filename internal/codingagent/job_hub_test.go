@@ -104,7 +104,7 @@ func TestJobHubRendersHintWithoutJobs(t *testing.T) {
 	defer hub.Dispose()
 	lines := hub.Render(100)
 	text := widthx.StripAnsi(strings.Join(lines, "\n"))
-	for _, want := range []string{"0 running · 0 ended", "No background jobs in this session. A bash command still running after 2 minutes,", "background: true"} {
+	for _, want := range []string{"0 running · 0 ended", "No background jobs or subagents in this session. A bash command still running after 2 minutes,", "background: true", "invoked subagent"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("render has no %q:\n%s", want, text)
 		}

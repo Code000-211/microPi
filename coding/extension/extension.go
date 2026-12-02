@@ -170,6 +170,10 @@ type registeredEventHandler struct {
 	jsonOnly bool
 	// returnsWithoutAwait reports that the handler never awaits before it returns, so its dispatch cannot pend.
 	returnsWithoutAwait bool
+	// µPi: readOnlyTransparent reports that a "tool_call" handler never blocks,
+	// mutates arguments, or requires pre-execution side effects for read-only
+	// EarlyStarter calls.
+	readOnlyTransparent bool
 }
 
 // HasEventHandlersThatMayAwait reports whether e has a handler for event that was not registered as one that returns without awaiting (AddEventHandlerReturningWithoutAwait):
@@ -183,6 +187,27 @@ func (e *Extension) HasEventHandlersThatMayAwait(event string) bool {
 	defer state.mu.RUnlock()
 	for _, handler := range state.handlers[event] {
 		if !handler.returnsWithoutAwait {
+			return true
+		}
+	}
+	return false
+}
+
+// HasNonReadOnlyTransparentEventHandlers reports whether e has any handler for
+// event that was not registered via AddReadOnlyTransparentEventHandler. Legacy
+// e.Handlers entries, subprocess JSON handlers, and regular AddEventHandler
+// registrations all return true so early tool execution stays fail-closed.
+//
+// µPi: used by inproc.HasNonReadOnlyTransparentHandlers for early tool start.
+func (e *Extension) HasNonReadOnlyTransparentEventHandlers(event string) bool {
+	state := e.handlerState
+	if state == nil {
+		return len(e.Handlers[event]) > 0
+	}
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	for _, handler := range state.handlers[event] {
+		if !handler.readOnlyTransparent {
 			return true
 		}
 	}
@@ -227,6 +252,15 @@ func (e *Extension) AddJSONEventHandler(event string, id int, handler HandlerFn)
 // registered with it.
 func (e *Extension) AddEventHandlerReturningWithoutAwait(event string, id int, handler HandlerFn) {
 	e.addEventHandler(event, registeredEventHandler{id: id, handler: handler, returnsWithoutAwait: true})
+}
+
+// AddReadOnlyTransparentEventHandler is AddEventHandler for a handler that is
+// transparent to speculative early execution of read-only EarlyStarter calls.
+//
+// µPi: independent of returnsWithoutAwait so handlers like builtin:mcp keep
+// awaiting slow servers on MCP calls while permitting early read-only tool runs.
+func (e *Extension) AddReadOnlyTransparentEventHandler(event string, id int, handler HandlerFn) {
+	e.addEventHandler(event, registeredEventHandler{id: id, handler: handler, readOnlyTransparent: true})
 }
 
 func (e *Extension) addEventHandler(event string, registered registeredEventHandler) {

@@ -9,6 +9,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/host/inproc"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/prompts"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/remote"
 )
 
 // interactiveRunPrompt is one run's before_agent_start inputs. gen is the runGen of the turn that installed it.
@@ -29,7 +30,8 @@ func (m *InteractiveMode) prepareRunPrompt(ctx context.Context, runner *inproc.R
 		}
 	}
 	run, resolveErr := ResolveBeforeAgentStartRun(base, combined)
-	if resolveErr == nil {
+	// µPi: skip local docsearch auto-recall when SSH remote routing is active.
+	if resolveErr == nil && !m.remoteActive() {
 		run.Messages = DocsearchRecallMessages(ctx, m.opts.CWD, trigger, run.Messages)
 	}
 	// _preparePromptAndToolLoadout replays the transcript's system messages before it builds the run's sections (agent-session.ts:1745-1748), so its TypeError comes first.
@@ -268,4 +270,17 @@ func (m *InteractiveMode) baseSystemPrompt() string {
 	m.turnSystemPromptMu.RLock()
 	defer m.turnSystemPromptMu.RUnlock()
 	return m.opts.SystemPrompt
+}
+
+// µPi: remoteActive reports whether SSH remote routing is active on the live session.
+// Checks SessionHandle first so session replacements (/new, /resume, /fork) stay
+// current even if m.opts.Remote still holds the previous session's manager, and falls
+// back to m.opts.Remote for tests or standalone InteractiveMode construction.
+func (m *InteractiveMode) remoteActive() bool {
+	if session, ok := m.opts.SessionHandle.(interface{ Remote() *remote.Manager }); ok {
+		if mgr := session.Remote(); mgr != nil {
+			return mgr.Active()
+		}
+	}
+	return m.opts.Remote != nil && m.opts.Remote.Active()
 }

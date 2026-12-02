@@ -522,7 +522,12 @@ func runPrintModeIn(ctx context.Context, rt *coding.Runtime, opts printModeOptio
 		}
 		if !reloading {
 			// The system prompt names the docs bundle, and a tool call is how the model reads it.
-			session.Agent().AddBeforeToolCallHook(writeDocsBundleBeforeToolCall)
+			// µPi: writeDocsBundleBeforeToolCall is read-only transparent once the docs bundle
+			// is no longer pending on disk, keeping early tool start active while ensuring a
+			// fresh home's first tool call still sees the materialized docs bundle.
+			session.Agent().AddReadOnlyTransparentBeforeToolCallHook(writeDocsBundleBeforeToolCall, func() bool {
+				return !docsBundlePending()
+			})
 		}
 		// Drive the extension session lifecycle so extensions that initialize on
 		// session_start (and clean up on session_shutdown) run in print mode too,

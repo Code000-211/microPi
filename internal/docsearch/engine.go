@@ -1,6 +1,7 @@
 package docsearch
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -151,9 +152,11 @@ type Engine struct {
 	// same set has nothing new: files that are listed but give no section (blank, binary) would otherwise look changed on every check.
 	lastDiff string
 	// lastScan is how long the last change check's walk took (refreshThrottle).
-	lastScan   atomic.Int64
-	building   atomic.Bool
-	refreshing atomic.Bool
+	lastScan       atomic.Int64
+	building       bool
+	rebuildPending bool
+	rebuildForce   bool
+	refreshing     bool
 
 	readyOnce sync.Once
 	readyCh   chan struct{}
@@ -233,9 +236,28 @@ func (e *Engine) acquireView() *View {
 	return v
 }
 
+// startBg runs fn in a goroutine tracked by bgWG unless the engine is already closed.
+// µPi: holding mu across the closed check and bgWG.Add(1) prevents Add from racing with Close's Wait.
+func (e *Engine) startBg(fn func()) bool {
+	e.mu.Lock()
+	if e.closed.Load() {
+		e.mu.Unlock()
+		return false
+	}
+	e.bgWG.Add(1)
+	e.mu.Unlock()
+	go func() {
+		defer e.bgWG.Done()
+		fn()
+	}()
+	return true
+}
+
 // Close releases mmap resources.
 func (e *Engine) Close() error {
+	e.mu.Lock()
 	e.closed.Store(true)
+	e.mu.Unlock()
 	e.bgWG.Wait()
 	e.mu.Lock()
 	v := e.view
@@ -253,17 +275,56 @@ func (e *Engine) initBuildOrLoad() {
 		return
 	}
 	// Close waits for it too, so nothing writes to the cache directory after the engine is closed.
-	e.bgWG.Add(1)
-	go func() {
-		defer e.bgWG.Done()
-		pruneCacheDir()
-	}()
+	e.startBg(pruneCacheDir)
 
 	if idx, err := Load(e.idxPath, e.roots); err == nil {
 		e.setView(idx, nil)
-		return
+	} else {
+		e.rebuildSync(false)
 	}
-	e.rebuildSync(false)
+	// µPi: if NotifyFileChanged arrived during the initial build/load, kick off an eager refresh now that the view is ready.
+	e.mu.RLock()
+	notified := e.notified && e.view != nil && e.view.Base != nil
+	e.mu.RUnlock()
+	if notified {
+		e.MaybeRefreshAsync()
+	}
+}
+
+// sameBaseFiles reports whether two base indexes cover the exact same indexed file table
+// (paths, mtimes, and sizes). When a rebuild skips unindexable files, the new base has the
+// same file table as the old one so lastDiff must be kept to prevent repeated rebuilds;
+// when the indexed file table actually changed, lastDiff is stale and must be cleared.
+func sameBaseFiles(a, b *Index) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	n := a.Files.Len()
+	if n != b.Files.Len() ||
+		!slices.Equal(a.FileMtimes, b.FileMtimes) ||
+		!slices.Equal(a.FileSizes, b.FileSizes) {
+		return false
+	}
+	if n == 0 {
+		return true
+	}
+	return slices.Equal(a.Files.Offsets, b.Files.Offsets) &&
+		bytes.Equal(a.Files.Data, b.Files.Data)
+}
+
+// overlayHasContent reports whether ov carries any indexed sections, deletions, or base exclusions.
+// An overlay built solely for unindexable (blank/binary) files has none of these, so a same-base
+// rebuild can safely keep lastDiff to avoid rebuilding on every check.
+func overlayHasContent(ov *Overlay) bool {
+	if ov == nil {
+		return false
+	}
+	return (ov.Index != nil && ov.Index.NumSections() > 0) ||
+		len(ov.DeletedRels) > 0 ||
+		slices.Contains(ov.Excluded, true)
 }
 
 func (e *Engine) setView(base *Index, ov *Overlay) {
@@ -283,6 +344,13 @@ func (e *Engine) setView(base *Index, ov *Overlay) {
 		Generation: e.generation,
 		baseRef:    ref,
 	}
+	if ov == nil && old != nil && (!sameBaseFiles(old.Base, base) || overlayHasContent(old.Overlay) || strings.Contains(e.lastDiff, "\x00deleted")) {
+		// µPi: clear lastDiff when a rebuild installs a base with a different indexed file table,
+		// discards a non-empty overlay, or had a pending deletion signature, so a later matching
+		// change or deletion cannot be silenced by a stale signature. Skipped blank/binary files
+		// produce an empty overlay and identical base file table, preserving lastDiff.
+		e.lastDiff = ""
+	}
 	if !e.notified {
 		e.lastCheck = time.Now()
 	}
@@ -291,50 +359,127 @@ func (e *Engine) setView(base *Index, ov *Overlay) {
 	if old != nil && old.baseRef != nil {
 		_ = old.baseRef.release()
 	}
+	e.cacheMu.Lock()
+	clear(e.cache)
+	e.cacheMu.Unlock()
 }
 
 // setViewOnBase is setView for a view computed on base: it is stored only while base is still the current view's base, so a check that
 // read an older base does not put it back over a rebuild that replaced it meanwhile.
-func (e *Engine) setViewOnBase(base *Index, ov *Overlay) {
-	e.mu.RLock()
-	current := e.view != nil && e.view.Base == base
-	e.mu.RUnlock()
-	if current && !e.closed.Load() {
-		e.setView(base, ov)
+// µPi: check closed, e.view.Base == base, and e.building atomically under a single write lock so concurrent Rebuild/Close
+// cannot interleave, allocate a duplicate indexRef, overwrite a newer or closed view, or lose an overlay update against
+// an in-flight or just-completed rebuild. Returns applied (view updated) and needRebuild (stale base replaced while idle).
+func (e *Engine) setViewOnBase(base *Index, ov *Overlay) (applied, needRebuild bool) {
+	e.mu.Lock()
+	if e.closed.Load() || e.view == nil || e.view.Base == nil {
+		e.mu.Unlock()
+		return false, false
 	}
+	if e.view.Base != base {
+		e.lastDiff = ""
+		if e.building {
+			e.rebuildPending = true
+		} else {
+			needRebuild = true
+		}
+		e.mu.Unlock()
+		return false, needRebuild
+	}
+	old := e.view
+	e.generation++
+	ref := old.baseRef
+	if ref != nil {
+		ref.retain()
+	}
+	e.view = &View{
+		Base:       base,
+		Overlay:    ov,
+		Generation: e.generation,
+		baseRef:    ref,
+	}
+	if e.building {
+		// µPi: an in-flight rebuild will replace this view with setView(newBase, nil) when it completes;
+		// queue one final rebuild against the settled disk state so this overlay update is not lost.
+		e.rebuildPending = true
+	}
+	if !e.notified {
+		e.lastCheck = time.Now()
+	}
+	e.mu.Unlock()
+
+	if old.baseRef != nil {
+		_ = old.baseRef.release()
+	}
+	e.cacheMu.Lock()
+	clear(e.cache)
+	e.cacheMu.Unlock()
+	return true, false
 }
 
 // goRebuild runs rebuildSync in the background; Close waits for it.
 func (e *Engine) goRebuild(forceSave bool) {
-	if e.closed.Load() {
-		return
-	}
-	e.bgWG.Add(1)
-	go func() {
-		defer e.bgWG.Done()
+	e.startBg(func() {
 		e.rebuildSync(forceSave)
-	}()
+	})
 }
 
 // Rebuild triggers an asynchronous full rebuild.
 func (e *Engine) Rebuild() {
+	// µPi: clear lastDiff so an explicit rebuild never leaves a stale diff signature
+	// that would silence a later matching change or deletion.
+	e.mu.Lock()
+	e.lastDiff = ""
+	e.mu.Unlock()
 	e.goRebuild(true)
 }
 
 func (e *Engine) rebuildSync(forceSave bool) {
-	if !e.building.CompareAndSwap(false, true) {
+	e.mu.Lock()
+	if e.building {
+		// µPi: coalesce concurrent rebuild requests so back-to-back writes during a fast rebuild are not dropped.
+		e.rebuildPending = true
+		if forceSave {
+			e.rebuildForce = true
+		}
+		e.mu.Unlock()
 		return
 	}
-	defer e.building.Store(false)
+	e.building = true
+	e.mu.Unlock()
 
-	idx, err := Build(Config{Roots: e.roots, Extensions: e.extensions})
-	if err != nil || e.closed.Load() {
-		return
+	holding := true
+	defer func() {
+		if holding {
+			e.mu.Lock()
+			e.building = false
+			e.rebuildPending = false
+			e.rebuildForce = false
+			e.mu.Unlock()
+		}
+	}()
+
+	for {
+		idx, err := Build(Config{Roots: e.roots, Extensions: e.extensions})
+		if err == nil && !e.closed.Load() {
+			if idx.BuildMs >= 100 || forceSave {
+				e.saveWithLock(idx)
+			}
+			e.setView(idx, nil)
+		}
+		e.mu.Lock()
+		if !e.rebuildPending || e.closed.Load() {
+			e.building = false
+			e.rebuildPending = false
+			e.rebuildForce = false
+			holding = false
+			e.mu.Unlock()
+			return
+		}
+		forceSave = forceSave || e.rebuildForce
+		e.rebuildPending = false
+		e.rebuildForce = false
+		e.mu.Unlock()
 	}
-	if idx.BuildMs >= 100 || forceSave {
-		e.saveWithLock(idx)
-	}
-	e.setView(idx, nil)
 }
 
 func (e *Engine) saveWithLock(idx *Index) {
@@ -366,10 +511,6 @@ func (e *Engine) MaybeRefresh() {
 		return
 	}
 	now := time.Now()
-	e.mu.RLock()
-	lastChange := e.lastChange
-	e.mu.RUnlock()
-
 	e.mu.Lock()
 	e.lastCheck = now
 	e.notified = false
@@ -384,18 +525,65 @@ func (e *Engine) MaybeRefresh() {
 	changed, deleted := v.Base.Diff(files)
 	if len(changed) == 0 && len(deleted) == 0 {
 		e.mu.Lock()
+		if e.closed.Load() || e.view == nil || e.view.Base == nil {
+			e.mu.Unlock()
+			return
+		}
 		e.lastDiff = ""
+		needRebuild := false
+		if e.building {
+			// µPi: an in-flight rebuild may have already scanned a file that was just deleted or reverted;
+			// queue one final rebuild against the settled disk state.
+			e.rebuildPending = true
+		} else if e.view.Base != v.Base {
+			// µPi: a rebuild finished and replaced v.Base while we scanned the settled disk;
+			// trigger one rebuild so the newly installed base cannot retain stale files.
+			needRebuild = true
+		}
 		e.mu.Unlock()
+		if needRebuild {
+			e.goRebuild(false)
+			return
+		}
 		if v.Overlay != nil {
-			e.setViewOnBase(v.Base, nil)
+			if _, needRebuild := e.setViewOnBase(v.Base, nil); needRebuild {
+				e.goRebuild(false)
+			}
 		}
 		return
 	}
 
 	diff := diffSignature(changed, deleted)
 	e.mu.Lock()
+	if e.closed.Load() || e.view == nil || e.view.Base == nil {
+		e.mu.Unlock()
+		return
+	}
+	if e.view.Base != v.Base {
+		// µPi: a rebuild replaced v.Base while we scanned disk; do not record a diff computed
+		// against the obsolete base. Queue or trigger one rebuild over the settled disk state.
+		e.lastDiff = ""
+		needRebuild := false
+		if e.building {
+			e.rebuildPending = true
+		} else {
+			needRebuild = true
+		}
+		e.mu.Unlock()
+		if needRebuild {
+			e.goRebuild(false)
+		}
+		return
+	}
 	unchanged := diff == e.lastDiff
-	if !unchanged {
+	lastChange := e.lastChange
+	if unchanged {
+		if e.building {
+			// µPi: an in-flight rebuild may have scanned an intermediate state before disk settled back
+			// to lastDiff; queue one final rebuild against the settled disk state.
+			e.rebuildPending = true
+		}
+	} else {
 		e.lastDiff = diff
 		e.lastChange = now
 		lastChange = now
@@ -425,7 +613,9 @@ func (e *Engine) MaybeRefresh() {
 		// The overlay's age is the age of the oldest change it holds (foldAfter).
 		ov.CreatedAt = v.Overlay.CreatedAt
 	}
-	e.setViewOnBase(v.Base, ov)
+	if _, needRebuild := e.setViewOnBase(v.Base, ov); needRebuild {
+		e.goRebuild(false)
+	}
 }
 
 // diffSignature identifies a change set by every changed file's path, mtime and size and every deleted file's path.
@@ -456,22 +646,44 @@ func (e *Engine) refreshThrottle() time.Duration {
 	return max(checkEvery, 5*time.Duration(e.lastScan.Load()))
 }
 
-// MaybeRefreshAsync triggers MaybeRefresh in the background if the throttle window has elapsed.
+// MaybeRefreshAsync triggers MaybeRefresh in the background if the throttle window has elapsed or a write was notified.
 func (e *Engine) MaybeRefreshAsync() {
-	if e.closed.Load() {
+	e.mu.Lock()
+	if e.closed.Load() || e.view == nil || e.view.Base == nil || e.refreshing {
+		e.mu.Unlock()
 		return
 	}
-	if v := e.CurrentView(); v == nil || v.Base == nil || !e.checkDue() {
+	if !e.notified && time.Since(e.lastCheck) < e.refreshThrottle() {
+		e.mu.Unlock()
 		return
 	}
-	if !e.refreshing.CompareAndSwap(false, true) {
-		return
-	}
+	e.refreshing = true
 	e.bgWG.Add(1)
+	e.mu.Unlock()
+
 	go func() {
 		defer e.bgWG.Done()
-		defer e.refreshing.Store(false)
-		e.MaybeRefresh()
+		holding := true
+		defer func() {
+			if holding {
+				e.mu.Lock()
+				e.refreshing = false
+				e.mu.Unlock()
+			}
+		}()
+		for {
+			e.MaybeRefresh()
+			// µPi: if another NotifyFileChanged arrived while this refresh ran, re-run so back-to-back writes stay fresh.
+			// Safe against spinning: MaybeRefresh clears e.notified unconditionally whenever !closed && view.Base != nil && checkDue().
+			e.mu.Lock()
+			if e.closed.Load() || !e.notified || e.view == nil || e.view.Base == nil {
+				e.refreshing = false
+				holding = false
+				e.mu.Unlock()
+				return
+			}
+			e.mu.Unlock()
+		}
 	}()
 }
 

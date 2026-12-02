@@ -2,6 +2,8 @@ package subagents
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -9,10 +11,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+
+	"github.com/MichaelKinsy/PiG/internal/codingagent/tools"
 )
 
 // ErrNotGitRepo reports that worktree isolation was requested outside a Git repository.
 var ErrNotGitRepo = errors.New("not a git repository")
+
+// ErrDirtyRootRepo reports that squash-merging was refused because the root repository has uncommitted edits.
+var ErrDirtyRootRepo = errors.New("root repository has uncommitted changes")
 
 // MergeResult summarizes the outcome of squash-merging a subagent worktree back into the active branch.
 type MergeResult struct {
@@ -24,7 +32,28 @@ type MergeResult struct {
 	CleanedUp      bool   `json:"cleanedUp"`
 }
 
-var branchSanitizeRE = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+var (
+	branchSanitizeRE = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+	repoMergeMuMap   sync.Map // map[string]*sync.Mutex keyed by canonical git root
+)
+
+func repoMergeMutex(root string) *sync.Mutex {
+	cleaned := filepath.Clean(root)
+	if v, ok := repoMergeMuMap.Load(cleaned); ok {
+		return v.(*sync.Mutex)
+	}
+	mu := &sync.Mutex{}
+	actual, _ := repoMergeMuMap.LoadOrStore(cleaned, mu)
+	return actual.(*sync.Mutex)
+}
+
+func randomHexSuffix(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "0000"
+	}
+	return hex.EncodeToString(b)
+}
 
 func sanitizeBranchSegment(s string) string {
 	s = strings.TrimSpace(strings.ToLower(s))
@@ -55,24 +84,36 @@ func GitRepoRoot(ctx context.Context, cwd string) (string, error) {
 	return out, nil
 }
 
-// CreateWorktree creates an isolated git worktree and branch for a subagent.
+// CreateWorktree creates an isolated git worktree and unique branch for a subagent.
 // Returns ErrNotGitRepo when repoCWD is not inside a git repository.
 func CreateWorktree(ctx context.Context, repoCWD, subagentID, role string) (wtPath, branch string, err error) {
+	return CreateWorktreeIn(ctx, repoCWD, "", subagentID, role)
+}
+
+// CreateWorktreeIn creates an isolated git worktree under baseDir (when non-empty, e.g.
+// <agentDir>/worktrees/<sessionID>) and a collision-free branch name.
+func CreateWorktreeIn(ctx context.Context, repoCWD, baseDir, subagentID, role string) (wtPath, branch string, err error) {
 	root, err := GitRepoRoot(ctx, repoCWD)
 	if err != nil {
 		return "", "", err
 	}
-	branch = fmt.Sprintf("wt/sub-%s-%s", sanitizeBranchSegment(subagentID), sanitizeBranchSegment(role))
-	wtRoot := filepath.Join(os.TempDir(), "micropi-worktrees")
-	if err := os.MkdirAll(wtRoot, 0o700); err != nil {
-		return "", "", fmt.Errorf("create worktree root: %w", err)
+	nonce := randomHexSuffix(4)
+	branch = fmt.Sprintf("wt/sub-%s-%s-%s", sanitizeBranchSegment(subagentID), sanitizeBranchSegment(role), nonce)
+
+	wtRoot := baseDir
+	if wtRoot == "" {
+		wtRoot, err = os.MkdirTemp("", "micropi-worktrees-*")
+		if err != nil {
+			return "", "", fmt.Errorf("create worktree root: %w", err)
+		}
+	} else {
+		if err := os.MkdirAll(wtRoot, 0o700); err != nil {
+			return "", "", fmt.Errorf("create worktree root: %w", err)
+		}
 	}
-	wtPath, err = os.MkdirTemp(wtRoot, sanitizeBranchSegment(subagentID)+"-*")
-	if err != nil {
-		return "", "", fmt.Errorf("create worktree temp dir: %w", err)
-	}
-	// git worktree add requires a non-existent or empty target directory; remove the temp dir first so git creates it cleanly.
-	_ = os.RemoveAll(wtPath)
+	// Allocate a unique directory name directly inside our private wtRoot so git worktree add
+	// creates it atomically without a remove-then-recreate TOCTOU window.
+	wtPath = filepath.Join(wtRoot, fmt.Sprintf("%s-%s", sanitizeBranchSegment(subagentID), nonce))
 
 	if out, gitErr := runGit(ctx, root, "worktree", "add", "-b", branch, wtPath, "HEAD"); gitErr != nil {
 		_ = os.RemoveAll(wtPath)
@@ -81,9 +122,19 @@ func CreateWorktree(ctx context.Context, repoCWD, subagentID, role string) (wtPa
 	return wtPath, branch, nil
 }
 
+func cleanupSquashMsg(ctx context.Context, root string) {
+	if squashPath, err := runGit(ctx, root, "rev-parse", "--git-path", "SQUASH_MSG"); err == nil && squashPath != "" {
+		if !filepath.IsAbs(squashPath) {
+			squashPath = filepath.Join(root, squashPath)
+		}
+		_ = os.Remove(squashPath)
+	}
+}
+
 // SquashMergeWorktree commits any pending worktree edits onto its temporary branch,
 // squash-merges that branch into repoCWD's active branch, and cleans up the worktree and branch.
-// On merge conflict, repoCWD is left clean and the worktree is preserved for inspection/escalation.
+// Refuses to merge if repoCWD has uncommitted changes. Serializes merges per repository.
+// On merge conflict, repoCWD is left clean (including SQUASH_MSG removal) and the worktree is preserved.
 func SquashMergeWorktree(ctx context.Context, repoCWD, wtPath, branch, commitMessage string) (MergeResult, error) {
 	res := MergeResult{Branch: branch}
 	if wtPath == "" || branch == "" {
@@ -112,6 +163,10 @@ func SquashMergeWorktree(ctx context.Context, repoCWD, wtPath, branch, commitMes
 		}
 	}
 
+	mu := repoMergeMutex(root)
+	mu.Lock()
+	defer mu.Unlock()
+
 	// Check if branch has commits ahead of root HEAD.
 	aheadOut, err := runGit(ctx, root, "rev-list", "--count", "HEAD.."+branch)
 	if err != nil {
@@ -123,11 +178,22 @@ func SquashMergeWorktree(ctx context.Context, repoCWD, wtPath, branch, commitMes
 		return res, nil
 	}
 
+	// Refuse to squash-merge into a dirty root working tree so uncommitted user edits are never
+	// accidentally committed or discarded by git reset --merge.
+	rootStatus, err := runGit(ctx, root, "status", "--porcelain")
+	if err != nil {
+		return res, fmt.Errorf("inspect root repo status: %s (%w)", rootStatus, err)
+	}
+	if rootStatus != "" {
+		return res, fmt.Errorf("%w: stash or commit local edits in %s before merging %s", ErrDirtyRootRepo, root, branch)
+	}
+
 	// Perform squash merge into root.
 	mergeOut, mergeErr := runGit(ctx, root, "merge", "--squash", branch)
 	if mergeErr != nil {
 		// Restore root cleanly and keep worktree intact for escalation.
 		_, _ = runGit(ctx, root, "reset", "--merge")
+		cleanupSquashMsg(ctx, root)
 		res.Conflict = true
 		res.ConflictOutput = mergeOut
 		return res, nil
@@ -139,6 +205,7 @@ func SquashMergeWorktree(ctx context.Context, repoCWD, wtPath, branch, commitMes
 	res.CommitMessage = commitMessage
 	if out, cErr := runGit(ctx, root, "-c", "user.name=microPi", "-c", "user.email=micropi@local", "commit", "-m", commitMessage); cErr != nil {
 		_, _ = runGit(ctx, root, "reset", "--merge")
+		cleanupSquashMsg(ctx, root)
 		return res, fmt.Errorf("commit squash merge: %s (%w)", out, cErr)
 	}
 	res.Changed = true
@@ -168,33 +235,11 @@ func RemoveWorktree(ctx context.Context, repoCWD, wtPath, branch string) {
 	}
 }
 
-// IsSafeReadOnlyBash reports whether a bash command is safe for read-only subagent roles
-// (blocks redirections, destructive utilities, git mutations, package installs, etc.).
+// IsSafeReadOnlyBash reports whether a bash command is safe for read-only subagent roles,
+// delegating to microPi's quote- and pipeline-aware shell tokenizer (tools.IsReadOnlyCommand).
 func IsSafeReadOnlyBash(cmd string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
+	if strings.TrimSpace(cmd) == "" {
 		return true
 	}
-	// Reject file redirections and destructive chaining patterns.
-	if strings.Contains(trimmed, ">") || strings.Contains(trimmed, "tee ") {
-		return false
-	}
-	for _, pat := range destructiveBashPatterns {
-		if pat.MatchString(trimmed) {
-			return false
-		}
-	}
-	return safeReadOnlyCommandRE.MatchString(trimmed)
+	return tools.IsReadOnlyCommand(cmd)
 }
-
-var destructiveBashPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(rm|rmdir|mv|cp|mkdir|touch|chmod|chown|chgrp|ln|install|dd|mkfs|truncate)\b`),
-	regexp.MustCompile(`(?i)\bgit\s+(add|commit|push|pull|merge|rebase|reset|checkout|switch|restore|clean|stash|cherry-pick|revert|tag|branch\s+-[dDmM]|worktree)\b`),
-	regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun)\s+(install|add|remove|uninstall|update|publish|link)\b`),
-	regexp.MustCompile(`(?i)\b(pip|pip3|uv|cargo|go)\s+(install|add|remove|get)\b`),
-	regexp.MustCompile(`(?i)\bsed\s+(-[a-zA-Z]*i|--in-place)\b`),
-	regexp.MustCompile(`(?i)\b(sudo|su|kill|pkill|killall|reboot|shutdown)\b`),
-	regexp.MustCompile(`(?i)\b(curl|wget)\b.*\s(-o|-O|--output|-X\s*(POST|PUT|PATCH|DELETE))\b`),
-}
-
-var safeReadOnlyCommandRE = regexp.MustCompile(`^\s*(cat|head|tail|less|more|grep|rg|ag|find|fd|ls|tree|pwd|wc|sort|uniq|cut|tr|awk|jq|yq|diff|stat|file|du|df|env|printenv|uname|whoami|id|date|which|whereis|type|echo|printf|git\s+(status|log|diff|show|branch|tag|rev-parse|ls-files|blame|shortlog)|go\s+(doc|list|version|env)|node\s+-v|python3?\s+--version)\b`)

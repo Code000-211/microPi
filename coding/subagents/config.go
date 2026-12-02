@@ -249,11 +249,12 @@ func parseMarkdownRole(filename, content string) (RoleSpec, bool) {
 		Name:         strings.ToLower(strings.TrimSpace(base)),
 		ReadOnlyBash: true,
 	}
-	trimmed := strings.TrimSpace(content)
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	trimmed := strings.TrimSpace(normalized)
 	body := trimmed
 	if strings.HasPrefix(trimmed, "---") {
 		rest := strings.TrimPrefix(trimmed, "---")
-		rest = strings.TrimLeft(rest, "\r\n")
+		rest = strings.TrimLeft(rest, "\n")
 		if idx := strings.Index(rest, "\n---"); idx >= 0 {
 			fm := rest[:idx]
 			body = strings.TrimSpace(rest[idx+4:])
@@ -284,6 +285,8 @@ func parseMarkdownRole(filename, content string) (RoleSpec, bool) {
 					if spec.EnableWrite {
 						spec.ReadOnlyBash = false
 					}
+				case "readonlybash", "read_only_bash":
+					spec.ReadOnlyBash = parseBoolString(v)
 				case "subagents", "enablesubagents", "enable_subagent_tools":
 					spec.EnableSubagents = parseBoolString(v)
 				case "mcp", "enablemcp", "enable_mcp_tools":
@@ -337,21 +340,34 @@ func ResolveModel(runtime *coding.ModelRuntime, cfg Config, roleName, requested 
 	if candidate == "" || strings.EqualFold(candidate, "inherit") {
 		return parentModel
 	}
-	if mapped, ok := cfg.Tiers[strings.ToLower(candidate)]; ok && mapped != "" {
+	lowerTier := strings.ToLower(candidate)
+	if mapped, ok := cfg.Tiers[lowerTier]; ok {
+		if mapped == "" || strings.EqualFold(mapped, "inherit") {
+			return parentModel
+		}
 		candidate = mapped
+	} else if lowerTier == "fast" || lowerTier == "balanced" || lowerTier == "strong" {
+		return parentModel
 	}
 	if runtime == nil {
 		return parentModel
 	}
 	if prov, id, ok := strings.Cut(candidate, "/"); ok {
-		if m := runtime.GetModel(strings.TrimSpace(prov), strings.TrimSpace(id)); m != nil {
-			return m
+		prov = strings.TrimSpace(prov)
+		id = strings.TrimSpace(id)
+		if runtime.HasConfiguredAuth(prov) {
+			if m := runtime.GetModel(prov, id); m != nil {
+				return m
+			}
 		}
 	}
-	// Match by exact ID or case-insensitive substring among runtime models.
+	// Match by exact ID or case-insensitive substring among authenticated runtime models.
 	models := runtime.RuntimeModels()
 	lower := strings.ToLower(candidate)
 	for _, rm := range models {
+		if !runtime.HasConfiguredAuth(rm.Provider) {
+			continue
+		}
 		if strings.EqualFold(rm.ID, candidate) {
 			if m := runtime.GetModel(rm.Provider, rm.ID); m != nil {
 				return m
@@ -359,6 +375,9 @@ func ResolveModel(runtime *coding.ModelRuntime, cfg Config, roleName, requested 
 		}
 	}
 	for _, rm := range models {
+		if !runtime.HasConfiguredAuth(rm.Provider) {
+			continue
+		}
 		if strings.Contains(strings.ToLower(rm.ID), lower) || strings.Contains(strings.ToLower(rm.Provider+"/"+rm.ID), lower) {
 			if m := runtime.GetModel(rm.Provider, rm.ID); m != nil {
 				return m

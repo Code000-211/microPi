@@ -199,9 +199,11 @@ func parseFileForIndex(meta FileMeta, maxBytes int64) (parsedFile, bool) {
 
 func extractDefSymbol(heading string) string {
 	// Take the last segment after " › " if merged, then last "::" or "." segment.
+	// µPi: advance by len(mergedSep) (5 UTF-8 bytes), not 3, so merged class/impl method headings keep valid ASCII names.
+	const mergedSep = " › "
 	seg := heading
-	if idx := strings.LastIndex(seg, " › "); idx >= 0 {
-		seg = seg[idx+3:]
+	if idx := strings.LastIndex(seg, mergedSep); idx >= 0 {
+		seg = seg[idx+len(mergedSep):]
 	}
 	if idx := strings.LastIndex(seg, "::"); idx >= 0 {
 		seg = seg[idx+2:]
@@ -215,7 +217,7 @@ func extractDefSymbol(heading string) string {
 	}
 	for i := 0; i < len(seg); i++ {
 		c := seg[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
 			return ""
 		}
 	}
@@ -745,6 +747,23 @@ func SearchCombined(base *Index, ov *Overlay, query string, opts SearchOpts) Res
 	}
 
 	ovEntities := queryEntities(ov.Index, query)
+	// µPi: include entities introduced or updated in overlay files, deduplicated against base.
+	if len(ovEntities) > 0 {
+		seen := make(map[string]struct{}, len(entNames)+len(ovEntities))
+		for _, name := range entNames {
+			seen[name] = struct{}{}
+		}
+		for _, eid := range ovEntities {
+			name := ov.Index.EntityNames.Get(eid)
+			if name == "" {
+				continue
+			}
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				entNames = append(entNames, name)
+			}
+		}
+	}
 	// µPi: the overlay (the files changed since the base was built) is scored on the base's scale, not as a corpus of its own: its best hit
 	// would otherwise always score like the base's best, and its coverage would count only the query terms it happens to hold.
 	ovRes := searchSingle(ov.Index, nil, true, query, qterms, ovEntities, opts, k, maxPerFile, useGraph, base, baseRes.topLex)
@@ -1053,8 +1072,12 @@ func searchSingle(
 	for _, w := range qWords {
 		if singleWord || looksLikeName(w) {
 			last := w
-			if idxColon := strings.LastIndex(w, "::"); idxColon >= 0 {
-				last = w[idxColon+2:]
+			if idxColon := strings.LastIndex(last, "::"); idxColon >= 0 {
+				last = last[idxColon+2:]
+			}
+			// µPi: strip dot qualifiers (Type.Method, pkg.Func, foo.bar) to match extractDefSymbol.
+			if idxDot := strings.LastIndex(last, "."); idxDot >= 0 {
+				last = last[idxDot+1:]
 			}
 			last = strings.ToLower(last)
 			if sid, ok := idx.DefMap.Lookup(last); ok {
@@ -1173,6 +1196,10 @@ func searchSingle(
 
 func looksLikeName(w string) bool {
 	if strings.ContainsAny(w, "_:") {
+		return true
+	}
+	// µPi: treat dot-qualified identifiers (Type.Method, pkg.Func, foo.bar) as names while ignoring leading/trailing dots.
+	if strings.Contains(strings.Trim(w, "."), ".") {
 		return true
 	}
 	if hasASCIIDigit(w) {

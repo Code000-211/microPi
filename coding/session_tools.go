@@ -8,6 +8,7 @@ import (
 
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding/extension"
 	icodingagent "github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/prompts"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
@@ -60,6 +61,12 @@ func (s *Session) setActiveToolsByName(names []string) {
 		valid[i] = tool.Name()
 	}
 	s.pendingToolNames = slices.DeleteFunc(s.pendingToolNames, func(name string) bool { return slices.Contains(valid, name) })
+	// µPi: if remote became active while applyToolLoadout dropped toolRegistryMu (or before an
+	// ad-hoc SetActiveToolsByName), strip <project> before rebuildSystemPrompt publishes so
+	// baseSystemPrompt and baseSystemPromptOptions never expose <project> while remote.
+	if s.remoteActive() {
+		s.stripRemoteProjectSectionLocked()
+	}
 	s.agent.SetTools(declared)
 	s.rebuildSystemPrompt(valid)
 }
@@ -181,6 +188,15 @@ func (s *Session) SetSystemPromptSections(sections ai.OrderedSections) {
 	s.structuredSystemPrompt = true
 	s.defaultSystemPrompt = false
 	s.baseSystemSections = cloneSystemSections(sections)
+	// µPi: replacing the structured prompt discards any previously saved remote <project> section;
+	// while remote is active, suppress (and save for /remote off) any caller <project> before
+	// rebuildSystemPrompt publishes baseSystemPrompt and baseSystemPromptOptions.
+	s.remoteSavedProjectSection = nil
+	if s.remoteActive() {
+		s.stripRemoteProjectSectionLocked()
+	} else {
+		s.remotePromptActive = false
+	}
 	s.rebuildSystemPrompt(s.ActiveToolNames())
 	s.baseSystemPrompt.Store(new(ai.GetCurrentSystemPrompt([]ai.Message{ai.SystemMessage{Sections: s.baseSystemSections}})))
 }
@@ -241,6 +257,51 @@ func (s *Session) applyTranscriptTools(messages []agent.AgentMessage, modifiers 
 		}
 	}
 	names = icodingagent.ApplyToolModifiers(names, modifiers)
+	// µPi: reconcile SSH remote tool suppression atomically under loadout.applyMu -> toolRegistryMu
+	// before calling setActiveToolsByName so neither PrepareLoadout hooks nor concurrent ActiveToolNames
+	// readers observe unsuppressed local-only tools while remote, and stale remoteSavedLocalTools from
+	// a prior branch are cleared when navigating after Disconnect().
+	if s.remoteActive() {
+		var pending []string
+		for _, name := range names {
+			if s.toolRegistry.isAllowedTool(name) && !isRemoteDisabledLocalTool(name) {
+				pending = append(pending, name)
+			}
+		}
+		s.addPendingTools(pending)
+		admitted := s.toolRegistry.selectTools(names)
+		kept := make([]string, 0, len(admitted))
+		var saved []string
+		for _, tool := range admitted {
+			name := tool.Name()
+			if def, ok := s.toolDefinitionLocked(name); ok && (toolExposureOf(def) == extension.ToolExposureHidden || !s.toolMayBeActiveLocked(def)) {
+				continue
+			}
+			if isRemoteDisabledLocalTool(name) {
+				saved = append(saved, name)
+				continue
+			}
+			kept = append(kept, name)
+		}
+		s.remoteToolsActive = true
+		s.remoteSavedLocalTools = saved
+		// µPi: strip and publish <project>-free prompt state before setActiveToolsByName so
+		// PrepareLoadout hooks (e.g. after bare Connect + NavigateTree) never see <project>;
+		// re-sync against live remoteActive() after applyToolLoadout re-locks toolRegistryMu.
+		s.syncRemoteSystemPromptLocked(true)
+		s.setActiveToolsByName(kept)
+		s.syncRemoteSystemPromptLocked(s.remoteActive())
+		return
+	}
+	wasRemote := s.remoteToolsActive || s.remotePromptActive || s.remoteSavedProjectSection != nil
+	s.remoteToolsActive = false
+	s.remoteSavedLocalTools = nil
+	if wasRemote {
+		// µPi: consume any saved <project> into baseSystemSections before setActiveToolsByName
+		// drops toolRegistryMu for PrepareLoadout, without prematurely publishing alongside old
+		// remote rules; trailing sync checks live remoteActive() so concurrent hostB state is safe.
+		s.restoreRemoteProjectSectionLocked()
+	}
 	var pending []string
 	for _, name := range names {
 		if s.toolRegistry.isAllowedTool(name) {
@@ -249,6 +310,11 @@ func (s *Session) applyTranscriptTools(messages []agent.AgentMessage, modifiers 
 	}
 	s.addPendingTools(pending)
 	s.setActiveToolsByName(names)
+	if wasRemote {
+		s.syncRemoteSystemPromptLocked(s.remoteActive())
+	} else if s.remoteActive() {
+		s.syncRemoteSystemPromptLocked(true)
+	}
 }
 
 // DiscardAddedDefaultTools drops the tools ReloadSettings staged for the next RefreshTools. A reload that stops before it rebuilds the runtime calls it, because upstream's list is local to one reload() call and a later registry refresh must not activate it (agent-session.ts:3592-3609).

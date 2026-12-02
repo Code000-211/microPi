@@ -33,6 +33,8 @@ type preparedToolCall struct {
 	call pendingToolCall
 	tool AgentTool
 	args json.RawMessage
+	// µPi: true when a before-tool-call hook replaced args, so any speculative early run must be discarded.
+	argsMutated bool
 }
 
 // finalizedToolCall is a call's final result. executed is false for calls
@@ -93,18 +95,34 @@ func (r *loopRun) executeToolCallsSequential(ctx context.Context, calls []pendin
 		r.h.emitToolExecutionStart(call)
 		var f finalizedToolCall
 		if outcome := r.h.prepareToolCall(ctx, call); outcome.prepared != nil {
-			executed, ok := early.takeResult(call.id, call.args)
-			if ok {
-				r.h.timings.RecordTool(call.name, executed.duration)
+			var executed finalizedToolCall
+			var ok bool
+			// µPi: discard speculative run if a before hook mutated args; otherwise reuse if post-hook args match.
+			if outcome.prepared.argsMutated {
+				early.discard(outcome.prepared.call.id)
 			} else {
+				executed, ok = early.takeResult(ctx, outcome.prepared.call.id, outcome.prepared.args)
+			}
+			switch {
+			case ok:
+				executed.call = outcome.prepared.call
+				r.h.timings.RecordTool(call.name, executed.duration)
+			case ctx.Err() != nil:
+				executed = immediateToolCall(outcome.prepared.call, errorToolResult("Operation aborted"))
+			default:
 				var err error
 				executed, err = r.h.executePreparedToolCall(ctx, *outcome.prepared)
 				if err != nil {
 					panic(runFailure{err: err})
 				}
 			}
-			f = r.h.finalizeExecutedToolCall(ctx, *outcome.prepared, executed)
+			if executed.executed {
+				f = r.h.finalizeExecutedToolCall(ctx, *outcome.prepared, executed)
+			} else {
+				f = executed
+			}
 		} else {
+			early.discard(call.id)
 			f = *outcome.finalized
 		}
 		r.h.emitToolExecutionEnd(f)
@@ -164,6 +182,7 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 			}
 		}
 		if outcome.finalized != nil {
+			early.discard(call.id)
 			r.h.emitToolExecutionEnd(*outcome.finalized)
 		}
 		outcomes = append(outcomes, outcome)
@@ -209,13 +228,8 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 					defer window.Close()
 				}
 				callCtx := enterRegistrationOrder(callCtx, outcome.prepared.call.id)
-				if executed, ok := early.takeResult(outcome.prepared.call.id, outcome.prepared.call.args); ok {
-					r.h.timings.RecordTool(outcome.prepared.call.name, executed.duration)
-					finalized[i] = r.h.finalizeExecutedToolCall(callCtx, *outcome.prepared, executed)
-					return
-				}
 				var err error
-				finalized[i], err = r.h.runPreparedToolCall(callCtx, *outcome.prepared)
+				finalized[i], err = r.h.runPreparedToolCallWithEarly(callCtx, *outcome.prepared, early)
 				if err != nil {
 					failureMu.Lock()
 					if failure == nil {
@@ -244,8 +258,35 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 // then emits its tool_execution_end. It runs on its own goroutine, so a sink
 // failure is returned for the run to raise.
 func (h *loopHost) runPreparedToolCall(ctx context.Context, prepared preparedToolCall) (finalizedToolCall, error) {
+	return h.runPreparedToolCallWithEarly(ctx, prepared, nil)
+}
+
+func (h *loopHost) runPreparedToolCallWithEarly(ctx context.Context, prepared preparedToolCall, early *earlyToolExecutor) (finalizedToolCall, error) {
 	var finalized finalizedToolCall
-	if ctx.Err() != nil {
+	var earlyExecuted finalizedToolCall
+	var tookEarly bool
+	if ctx.Err() == nil {
+		if prepared.argsMutated {
+			early.discard(prepared.call.id)
+		} else {
+			earlyExecuted, tookEarly = early.takeResult(ctx, prepared.call.id, prepared.args)
+		}
+	} else {
+		early.discard(prepared.call.id)
+	}
+	switch {
+	case tookEarly:
+		// µPi: reuse the speculative early run, routing through finalizeCalledTool and
+		// slot.Run(deliver) below so SettleGate ordering, after-hooks, and ToolExecutionEndEvent
+		// match normal execution.
+		if ticket, ok := MutationTicketFromContext(ctx); ok {
+			ticket.Wait()
+			ticket.Release()
+		}
+		earlyExecuted.call = prepared.call
+		h.timings.RecordTool(prepared.call.name, earlyExecuted.duration)
+		finalized = h.finalizeCalledTool(ctx, prepared, earlyExecuted)
+	case ctx.Err() != nil:
 		// This call never reaches Execute, so a mutation ticket reserved for
 		// it (executeToolCallsParallel's ReserveMutationOrder) must still be
 		// retired here, or the chain's tail stays open and strands every
@@ -262,7 +303,7 @@ func (h *loopHost) runPreparedToolCall(ctx context.Context, prepared preparedToo
 			ticket.Release()
 		}
 		finalized = immediateToolCall(prepared.call, errorToolResult("Operation aborted"))
-	} else {
+	default:
 		executed, err := h.executePreparedToolCall(ctx, prepared)
 		if err != nil {
 			return finalizedToolCall{}, err
@@ -420,6 +461,7 @@ func prepareToolCall(ctx context.Context, tools []AgentTool, hooks ToolCallHooks
 	if validationErr != nil {
 		return immediateOutcome(call, errorToolResult(validationErr.Error()))
 	}
+	argsMutated := false
 	for _, hook := range hooks.before() {
 		hookResult := hook(ctx, call.id, call.name, args)
 		// upstream awaits the hook to its end and then finds the signal aborted (agent-loop.ts:747-753): the answer is the abort's. A Go hook
@@ -442,9 +484,10 @@ func prepareToolCall(ctx context.Context, tools []AgentTool, hooks ToolCallHooks
 		}
 		if hookResult.Args != nil {
 			args = hookResult.Args
+			argsMutated = true
 		}
 	}
-	return toolCallOutcome{prepared: &preparedToolCall{call: call, tool: tool, args: args}}
+	return toolCallOutcome{prepared: &preparedToolCall{call: call, tool: tool, args: args, argsMutated: argsMutated}}
 }
 
 // executePreparedToolCall runs the tool for the loop: every accepted update
@@ -546,12 +589,18 @@ func executeTool(ctx context.Context, prepared preparedToolCall, onUpdate ToolUp
 	}()
 	// A tool awaits real work, so the task of Pi's loop that started it ends here (jsloop.Task). What the tool runs is not the run's own, so it sees no Task.
 	if task := jsloop.TaskFrom(ctx); task != nil {
-		task.End()
+		// µPi: speculative early runs execute during streaming; takeResult owns the
+		// real turn's task.End() and jsloop.Turns wait boundary instead.
+		if !StartedEarly(ctx) {
+			task.End()
+		}
 		ctx = jsloop.WithTask(ctx, nil)
 	}
 	// Pi's loop turns while a tool awaits its I/O, so the timer callbacks an extension queued run (jsloop.Turns). A tool that runs in an extension (ExtensionTool) turns the loop only if its own code awaits, which the extension runtime reports itself: it marks the calls of a timer that fires after the handler returned.
-	if extension, ok := prepared.tool.(ExtensionTool); !ok || !extension.RunsInExtension() {
-		defer jsloop.TurnsFrom(ctx).Wait()()
+	if !StartedEarly(ctx) {
+		if extension, ok := prepared.tool.(ExtensionTool); !ok || !extension.RunsInExtension() {
+			defer jsloop.TurnsFrom(ctx).Wait()()
+		}
 	}
 	return prepared.tool.Execute(ctx, prepared.call.id, prepared.args, onUpdate)
 }

@@ -25,7 +25,7 @@ func (t *FindTool) StartsEarly(json.RawMessage) bool          { return true }
 func (t *ProjectSearchTool) StartsEarly(json.RawMessage) bool { return true }
 
 func (t *BashTool) StartsEarly(args json.RawMessage) bool {
-	if t.CommandPrefix != "" || t.SpawnHook != nil {
+	if t.CommandPrefix != "" || t.SpawnHook != nil || t.remoteActive() {
 		return false
 	}
 	var p shellParams

@@ -262,9 +262,10 @@ type SessionTreeNode = icodingagent.SessionTreeNode
 func (s *Session) DispatchSlash(line string) ([]string, error) {
 	var output []string
 	sc := &SlashContextHandle{
-		Args:           "",
-		BackgroundJobs: s.backgroundJobs,
-		Remote:         s.remoteMgr,
+		Args:            "",
+		BackgroundJobs:  s.backgroundJobs,
+		Remote:          s.remoteMgr,
+		OnRemoteChanged: s.OnRemoteStateChanged,
 		Append: func(msg string) {
 			output = append(output, msg)
 		},
@@ -375,6 +376,7 @@ type SlashContextHandle struct {
 	RenderTree       func() string
 	BackgroundJobs   *jobs.Manager
 	Remote           *remote.Manager
+	OnRemoteChanged  func()
 	PickSession      func() (string, bool)
 	PickUserMessage  func() (string, bool)
 	PickTreeEntry    func(initialSelectedID string) (string, bool)
@@ -405,6 +407,7 @@ func (h *SlashContextHandle) toInternal() *icodingagent.SlashContext {
 		RenderTree:       h.RenderTree,
 		BackgroundJobs:   h.BackgroundJobs,
 		Remote:           h.Remote,
+		OnRemoteChanged:  h.OnRemoteChanged,
 		PickSession:      h.PickSession,
 		PickUserMessage:  h.PickUserMessage,
 		PickTreeEntry:    h.PickTreeEntry,

@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,9 @@ type BackgroundChecksOptions struct {
 	CWD      string
 	Report   func(text string)
 	Checkers []Checker
+	// µPi: Disabled starts BackgroundChecks paused; InitCheckers initializes checkers lazily on the first SetEnabled(true).
+	Disabled     bool
+	InitCheckers func() []Checker
 }
 
 // SnapshotDiagnostic is one diagnostic captured in a CheckSnapshot, tagged with its checker name
@@ -92,18 +96,25 @@ type CheckSnapshot struct {
 // Errors are reported through Report as soon as a check finds them, against the unit's errors at its check before. Lint findings are
 // collected against the unit's findings before the agent first changed it and reported once, when the model would end its run (Settle).
 type BackgroundChecks struct {
-	cwd      string
-	checkers []Checker
+	cwd string
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu        sync.Mutex
-	disabled  bool
-	runCtx    context.Context
-	runCancel context.CancelFunc
-	report    func(text string)
-	units     map[string]*unitState
+	// initMu serializes lazy InitCheckers calls outside mu.
+	// Lock order: initMu -> mu (never acquire initMu while holding mu).
+	initMu sync.Mutex
+
+	mu           sync.Mutex
+	checkers     []Checker
+	initCheckers func() []Checker
+	initDone     bool
+	disableSeq   uint64
+	disabled     bool
+	runCtx       context.Context
+	runCancel    context.CancelFunc
+	report       func(text string)
+	units        map[string]*unitState
 	// order holds the units in the order they were first seen, as the Map of background-checks.ts iterates them: lint reports list
 	// their findings in that order.
 	order       []*unitState
@@ -115,22 +126,31 @@ type BackgroundChecks struct {
 
 // NewBackgroundChecks creates a BackgroundChecks coordinator.
 func NewBackgroundChecks(opts BackgroundChecksOptions) *BackgroundChecks {
-	checkers := opts.Checkers
-	if checkers == nil {
+	checkers := slices.Clone(opts.Checkers)
+	initCheckers := opts.InitCheckers
+	initDone := false
+	if opts.Checkers == nil && initCheckers == nil {
 		checkers = EnabledCheckersFromEnv()
+	} else if !opts.Disabled && len(checkers) == 0 && initCheckers != nil {
+		checkers = slices.Clone(initCheckers())
+		initDone = true
+		initCheckers = nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	runCtx, runCancel := context.WithCancel(ctx)
 	return &BackgroundChecks{
-		cwd:         opts.CWD,
-		report:      opts.Report,
-		checkers:    checkers,
-		ctx:         ctx,
-		cancel:      cancel,
-		runCtx:      runCtx,
-		runCancel:   runCancel,
-		units:       make(map[string]*unitState),
-		subscribers: make(map[uint64]func()),
+		cwd:          opts.CWD,
+		report:       opts.Report,
+		checkers:     checkers,
+		initCheckers: initCheckers,
+		initDone:     initDone,
+		disabled:     opts.Disabled,
+		ctx:          ctx,
+		cancel:       cancel,
+		runCtx:       runCtx,
+		runCancel:    runCancel,
+		units:        make(map[string]*unitState),
+		subscribers:  make(map[uint64]func()),
 	}
 }
 
@@ -152,8 +172,32 @@ func (b *BackgroundChecks) Enabled() bool {
 	return len(b.checkers) > 0 && !b.disabled
 }
 
+func (b *BackgroundChecks) ensureCheckersInitialized() {
+	b.initMu.Lock()
+	defer b.initMu.Unlock()
+
+	b.mu.Lock()
+	if b.disposed || len(b.checkers) > 0 || b.initDone || b.initCheckers == nil {
+		b.mu.Unlock()
+		return
+	}
+	initFn := b.initCheckers
+	b.mu.Unlock()
+
+	loaded := slices.Clone(initFn())
+
+	b.mu.Lock()
+	b.initDone = true
+	b.initCheckers = nil
+	if len(b.checkers) == 0 && len(loaded) > 0 {
+		b.checkers = loaded
+	}
+	b.mu.Unlock()
+}
+
 // SetEnabled enables or disables background checks at runtime and returns the resulting Enabled state.
 // Disabling cancels pending timers and in-flight checks, clears current diagnostics, and notifies subscribers.
+// Enabling lazily invokes InitCheckers once when no checkers have been initialized yet.
 func (b *BackgroundChecks) SetEnabled(enabled bool) bool {
 	if b == nil {
 		return false
@@ -163,13 +207,14 @@ func (b *BackgroundChecks) SetEnabled(enabled bool) bool {
 		b.mu.Unlock()
 		return false
 	}
-	prev := len(b.checkers) > 0 && !b.disabled
-	changed := false
 	if !enabled {
+		prev := len(b.checkers) > 0 && !b.disabled
+		changed := false
 		if !b.disabled {
 			changed = true
 		}
 		b.disabled = true
+		b.disableSeq++
 		if b.runCancel != nil {
 			b.runCancel()
 		}
@@ -188,7 +233,37 @@ func (b *BackgroundChecks) SetEnabled(enabled bool) bool {
 			state.lastUpdated = time.Time{}
 		}
 		b.notifyIfIdleLocked()
-	} else {
+		next := len(b.checkers) > 0 && !b.disabled
+		var subs []func()
+		if (next != prev || changed) && !b.disposed {
+			subs = b.snapshotSubscribersLocked()
+		}
+		b.mu.Unlock()
+		notifySubscribers(subs)
+		return next
+	}
+
+	// µPi: run lazy InitCheckers outside b.mu, guarding against concurrent SetEnabled(false) or Dispose.
+	seq := b.disableSeq
+	needInit := len(b.checkers) == 0 && !b.initDone && b.initCheckers != nil
+	if needInit {
+		b.mu.Unlock()
+		b.ensureCheckersInitialized()
+		b.mu.Lock()
+		if b.disposed {
+			b.mu.Unlock()
+			return false
+		}
+		if b.disableSeq != seq {
+			res := len(b.checkers) > 0 && !b.disabled
+			b.mu.Unlock()
+			return res
+		}
+	}
+
+	prev := len(b.checkers) > 0 && !b.disabled
+	changed := false
+	if len(b.checkers) > 0 {
 		if b.disabled {
 			changed = true
 		}
@@ -213,12 +288,13 @@ func (b *BackgroundChecks) Runs(name string) bool {
 		return false
 	}
 	b.mu.Lock()
-	disabled := b.disabled
-	b.mu.Unlock()
-	if disabled {
+	if b.disabled {
+		b.mu.Unlock()
 		return false
 	}
-	for _, c := range b.checkers {
+	checkers := b.checkers
+	b.mu.Unlock()
+	for _, c := range checkers {
 		if c.Name() == name {
 			return true
 		}
@@ -266,16 +342,34 @@ func newAgainst(diags []Diagnostic, before map[string]int, hasBefore bool, files
 	return fresh
 }
 
-func (b *BackgroundChecks) unitsForLocked(path string) []*unitState {
-	var states []*unitState
-	for _, checker := range b.checkers {
+// µPi: run checker.Matches and checker.Unit outside b.mu so filesystem/config probing never blocks Snapshot, Busy, or SetEnabled.
+func (b *BackgroundChecks) discoverUnits(path string) []*CheckUnit {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	if b.disposed || b.disabled || b.ctx.Err() != nil || len(b.checkers) == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	checkers := b.checkers
+	b.mu.Unlock()
+
+	var units []*CheckUnit
+	for _, checker := range checkers {
 		if !checker.Matches(path) {
 			continue
 		}
-		unit := checker.Unit(path)
-		if unit == nil {
-			continue
+		if unit := checker.Unit(path); unit != nil {
+			units = append(units, unit)
 		}
+	}
+	return units
+}
+
+func (b *BackgroundChecks) registerUnitsLocked(units []*CheckUnit) []*unitState {
+	states := make([]*unitState, 0, len(units))
+	for _, unit := range units {
 		state, ok := b.units[unit.Key]
 		if !ok {
 			state = &unitState{
@@ -295,12 +389,16 @@ func (b *BackgroundChecks) unitsForLocked(path string) []*unitState {
 // OnRead starts a 0ms baseline check for any matching unit that has not yet been checked.
 // Baseline checks do not mark BackgroundChecks as busy.
 func (b *BackgroundChecks) OnRead(path string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.disposed || b.disabled {
+	units := b.discoverUnits(path)
+	if len(units) == 0 {
 		return
 	}
-	for _, state := range b.unitsForLocked(path) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.disposed || b.disabled || b.ctx.Err() != nil {
+		return
+	}
+	for _, state := range b.registerUnitsLocked(units) {
 		if !state.hasErrors && !state.running && state.timer == nil {
 			b.scheduleLocked(state, 0)
 		}
@@ -319,13 +417,17 @@ func (b *BackgroundChecks) AwaitBaseline(ctx context.Context, path string) {
 	if wait <= 0 {
 		return
 	}
+	units := b.discoverUnits(path)
+	if len(units) == 0 {
+		return
+	}
 	b.mu.Lock()
 	if b.disposed || b.disabled || b.ctx.Err() != nil {
 		b.mu.Unlock()
 		return
 	}
 	var pending []chan struct{}
-	for _, state := range b.unitsForLocked(path) {
+	for _, state := range b.registerUnitsLocked(units) {
 		if state.hasErrors || len(state.editedEver) > 0 {
 			continue
 		}
@@ -357,12 +459,16 @@ func (b *BackgroundChecks) AwaitBaseline(ctx context.Context, path string) {
 
 // OnEdited marks path as edited and schedules a debounced check after SettleDelay (150ms).
 func (b *BackgroundChecks) OnEdited(path string) {
+	units := b.discoverUnits(path)
+	if len(units) == 0 {
+		return
+	}
 	b.mu.Lock()
-	if b.disposed || b.disabled {
+	if b.disposed || b.disabled || b.ctx.Err() != nil {
 		b.mu.Unlock()
 		return
 	}
-	states := b.unitsForLocked(path)
+	states := b.registerUnitsLocked(units)
 	for _, state := range states {
 		state.edited[path] = struct{}{}
 		state.editedEver[path] = struct{}{}

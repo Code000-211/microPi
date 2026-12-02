@@ -704,6 +704,7 @@ func settingsConfig(sc *SlashContext) (SettingsConfig, error) {
 		FullscreenWheelScrollLines: sm.GetFullscreenWheelScrollLines(),
 		Warnings:                   sm.GetWarnings(),
 		MaskSecretInput:            settings.GetMaskSecretInput(),
+		ChecksEnabled:              sm.GetChecksEnabled(),
 	}, nil
 }
 
@@ -761,6 +762,15 @@ func settingsHandlerTUI(sc *SlashContext, config SettingsConfig) error {
 			OnCompactionMaxContextTokensChange: func(tokens int) {
 				if applied("compaction-limit", formatCompactionLimit(tokens), sm.SetCompactionMaxContextTokens(tokens)) {
 					showStatusOrAppend(sc, "Compaction limit: "+formatCompactionLimit(tokens))
+				}
+			},
+			OnChecksEnabledChange: func(enabled bool) {
+				if applied("checks-enabled", boolSettingValue(enabled), sm.SetChecksEnabled(enabled)) {
+					if enabled {
+						showStatusOrAppend(sc, "Background checks: enabled")
+					} else {
+						showStatusOrAppend(sc, "Background checks: disabled")
+					}
 				}
 			},
 			OnShowImagesChange: func(enabled bool) {

@@ -235,16 +235,30 @@ func refuseOrWatch(command string, cfg shellToolConfig, background bool) ([]File
 // than a message after it.
 func sleepUntilJobEnds(ctx context.Context, backgroundJobs *jobs.Manager, seconds float64) (string, error) {
 	start := time.Now()
-	outcome := backgroundJobs.WaitForEnd(ctx, time.Duration(seconds*float64(time.Second)))
+	// µPi: atomically wait and claim unreported completions so JobReporter cannot steal them.
+	outcome, ended := backgroundJobs.WaitAndTakeUnreported(ctx, time.Duration(seconds*float64(time.Second)), jobs.ReportedBash)
+	if len(ended) > 0 {
+		slept := strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64)
+		return "[The sleep of " + jsNumber(seconds) + " s ended after " + slept + " s: a background job ended.]\n" + jobs.FormatJobReport(ended) + "\n\n", nil
+	}
 	if outcome == jobs.OutcomeAborted {
 		return "", errors.New("Command aborted")
 	}
-	ended := backgroundJobs.TakeUnreported(jobs.ReportedBash)
-	if len(ended) == 0 {
-		return "", nil
+	return "", nil
+}
+
+func hasEnvKey(env []string, key string) bool {
+	fold := runtime.GOOS == "windows"
+	for _, kv := range env {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if name == key || (fold && strings.EqualFold(name, key)) {
+			return true
+		}
 	}
-	slept := strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64)
-	return "[The sleep of " + jsNumber(seconds) + " s ended after " + slept + " s: a background job ended.]\n" + jobs.FormatJobReport(ended) + "\n\n", nil
+	return false
 }
 
 // expandHome is microPi's expandHome for the paths of a leading `cd` and the files cat printed.
@@ -338,6 +352,10 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	}
 	// upstream: bash.ts resolveSpawnContext runs the hook after the session variables are in the environment.
 	spawn := BashSpawnContext{Command: fullCommand, CWD: cwd, Env: sessionEnvironment(ctx, cfg.exposeSessionEnvironment, cfg.binDir)}
+	if agent.StartedEarly(ctx) && !hasEnvKey(spawn.Env, "GIT_OPTIONAL_LOCKS") {
+		// µPi: prevent speculative/cancellable early git reads (e.g. git status) from creating .git/index.lock.
+		spawn.Env = append(spawn.Env, "GIT_OPTIONAL_LOCKS=0")
+	}
 	if cfg.spawnHook != nil {
 		spawn = cfg.spawnHook(spawn)
 	}
@@ -371,10 +389,22 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	var watched []FileSnapshot
 	if cfg.local {
 		watched = WatchFiles(cwd, writes)
+		if cfg.checks != nil && len(watched) > 0 {
+			// µPi: wait for baseline checks on watched files before a local shell command modifies them.
+			for _, snap := range watched {
+				if ctx.Err() != nil {
+					break
+				}
+				cfg.checks.AwaitBaseline(ctx, snap.AbsolutePath)
+			}
+			if ctx.Err() != nil {
+				return finishForegroundShell(time.Now(), BashOperationsResult{}, errBashAborted, output, finishOutput)
+			}
+		}
 	}
 	finish := func(result BashOperationsResult, err error, startedAt time.Time) (agent.AgentToolResult, error) {
 		res, fErr := finishForegroundShell(startedAt, result, err, output, finishOutput)
-		return finalizeForegroundShell(command, fullCommand, res, fErr, cwd, watched, cfg)
+		return finalizeForegroundShell(ctx, command, fullCommand, res, fErr, cwd, watched, cfg)
 	}
 
 	startedAt := time.Now()
@@ -489,7 +519,9 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 			}
 		}
 		p.kill()
-		InvalidateSearchCache(p.cwd)
+		if p.cfg.local && p.cwd != "" {
+			InvalidateSearchCache(p.cwd)
+		}
 		p.acceptingOutput.Store(false)
 		output.Finish()
 		snapshot := output.Snapshot(true)
@@ -537,15 +569,15 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 // finalizeForegroundShell is what microPi's execute does after the command ended in the foreground: the search
 // caches learn of the change, a watched file the command changed is reported and taken as read and edited, and files
 // a successful command printed whole with `cat` count as read.
-func finalizeForegroundShell(command, fullCommand string, res agent.AgentToolResult, err error, cwd string, snapshots []FileSnapshot, cfg shellToolConfig) (agent.AgentToolResult, error) {
-	if cwd != "" && !IsReadOnlyCommand(fullCommand) {
+func finalizeForegroundShell(ctx context.Context, command, fullCommand string, res agent.AgentToolResult, err error, cwd string, snapshots []FileSnapshot, cfg shellToolConfig) (agent.AgentToolResult, error) {
+	if cfg.local && cwd != "" && !IsReadOnlyCommand(fullCommand) {
 		InvalidateSearchCache(cwd)
 	}
 	if err != nil || res.Thrown {
 		return res, err
 	}
 	if changes := CheckChangedFiles(snapshots, cfg.tracker); len(changes) > 0 {
-		if cfg.checks != nil {
+		if cfg.local && cfg.checks != nil {
 			for _, ch := range changes {
 				cfg.checks.OnEdited(ch.AbsolutePath)
 			}
@@ -557,9 +589,20 @@ func finalizeForegroundShell(command, fullCommand string, res agent.AgentToolRes
 			}
 		}
 	}
-	if cfg.tracker != nil && !res.IsError {
+	if cfg.local && cfg.tracker != nil && !res.IsError {
 		if details, ok := res.Details.(*BashDetails); !ok || details == nil || details.Truncation == nil {
-			markCatFilesRead(command, cwd, cfg.tracker)
+			if agent.StartedEarly(ctx) {
+				// µPi: defer cat-read tracking until the speculative early bash run is committed.
+				tracker := cfg.tracker
+				agent.DeferEarlyCommit(ctx, func(committed *agent.AgentToolResult) {
+					if committed != nil && committed.IsError {
+						return
+					}
+					markCatFilesRead(command, cwd, tracker)
+				})
+			} else {
+				markCatFilesRead(command, cwd, cfg.tracker)
+			}
 		}
 	}
 	return res, nil

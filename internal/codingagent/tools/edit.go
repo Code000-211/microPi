@@ -40,8 +40,33 @@ type EditOperations struct {
 	WriteFile func(string, string) error
 	Access    func(string) error
 
-	remoteActive func() bool
-	remoteBase   *EditOperations
+	remoteActive  func() bool
+	remoteBase    *EditOperations
+	resolveRemote func(string) string
+	readFileCtx   func(ctx context.Context, path string) ([]byte, error)
+	writeFileCtx  func(ctx context.Context, path, content string) error
+	accessCtx     func(ctx context.Context, path string) error
+}
+
+func (o EditOperations) access(ctx context.Context, p string) error {
+	if o.accessCtx != nil {
+		return o.accessCtx(ctx, p)
+	}
+	return o.Access(p)
+}
+
+func (o EditOperations) readFile(ctx context.Context, p string) ([]byte, error) {
+	if o.readFileCtx != nil {
+		return o.readFileCtx(ctx, p)
+	}
+	return o.ReadFile(p)
+}
+
+func (o EditOperations) writeFile(ctx context.Context, p, content string) error {
+	if o.writeFileCtx != nil {
+		return o.writeFileCtx(ctx, p, content)
+	}
+	return o.WriteFile(p, content)
 }
 
 // EditTool performs exact-text-replacement edits on files.
@@ -58,18 +83,27 @@ type EditTool struct {
 // computeEditDiff is generateEditDiff; tests replace it to fail the diff.
 var computeEditDiff = generateEditDiff
 
-func (t *EditTool) activeOperations() *EditOperations {
-	if t.Operations != nil && t.Operations.remoteActive != nil && !t.Operations.remoteActive() {
-		return t.Operations.remoteBase
+func (t *EditTool) activeOperations() (*EditOperations, bool) {
+	ops := t.Operations
+	for ops != nil && ops.remoteActive != nil {
+		if ops.remoteActive() {
+			return ops, true
+		}
+		ops = ops.remoteBase
 	}
-	return t.Operations
+	return ops, false
 }
 
-func (t *EditTool) operations() EditOperations {
-	if active := t.activeOperations(); active != nil {
+func (t *EditTool) operationsFor(active *EditOperations) EditOperations {
+	if active != nil {
 		return *active
 	}
 	return EditOperations{ReadFile: nodefs.ReadFile, WriteFile: writeFileString, Access: accessReadWrite}
+}
+
+func (t *EditTool) operations() EditOperations {
+	active, _ := t.activeOperations()
+	return t.operationsFor(active)
 }
 
 func (t *EditTool) Name() string  { return "edit" }
@@ -114,6 +148,10 @@ func (t *EditTool) RegistersInFileMutationQueue() bool { return true }
 // params or no edits), so no reservation is ever left un-awaited.
 func (t *EditTool) ReserveMutationOrder(rawParams json.RawMessage) (*agent.MutationTicket, bool) {
 	if t.Queue == nil {
+		return nil, false
+	}
+	if _, isRemote := t.activeOperations(); isRemote {
+		// µPi: skip local FileMutationQueue for remote paths so canonicalKey/os.Stat never probes local disk or fails with local EACCES.
 		return nil, false
 	}
 	var p editReservation
@@ -313,14 +351,26 @@ func (t *EditTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 	if err != nil {
 		return agent.AgentToolResult{}, err
 	}
-	absPath, err := resolvePath(cwd, p.Path)
-	if err != nil {
-		return agent.AgentToolResult{}, err
+	activeOps, isRemote := t.activeOperations()
+	var opPath, trackPath string
+	if isRemote {
+		// µPi: preserve remote ~ and relative paths without expanding local $HOME or joining local CWD.
+		opPath, trackPath = resolveRemoteToolPaths(p.Path, activeOps.resolveRemote)
+	} else {
+		resolved, err := resolvePath(cwd, p.Path)
+		if err != nil {
+			return agent.AgentToolResult{}, err
+		}
+		opPath, trackPath = resolved, resolved
 	}
 
+	queue := t.Queue
+	if isRemote {
+		queue = nil
+	}
 	var result agent.AgentToolResult
-	err = runQueued(ctx, t.Queue, absPath, func() error {
-		result = t.editLocked(ctx, cwd, absPath, p)
+	err = runQueued(ctx, queue, trackPath, func() error {
+		result = t.editLocked(ctx, cwd, opPath, trackPath, activeOps, isRemote, p)
 		return nil
 	})
 	if err != nil {
@@ -358,14 +408,13 @@ func statMtimeMs(path string) (float64, bool) {
 	return float64(info.ModTime().UnixNano()) / 1e6, true
 }
 
-func (t *EditTool) editLocked(ctx context.Context, cwd, absPath string, p editParams) agent.AgentToolResult {
+func (t *EditTool) editLocked(ctx context.Context, cwd, opPath, trackPath string, activeOps *EditOperations, isRemote bool, p editParams) agent.AgentToolResult {
 	aborted := func() bool { return ctx.Err() != nil }
 	if aborted() {
 		return editError("Operation aborted")
 	}
-	activeOps := t.activeOperations()
-	ops := t.operations()
-	if err := ops.Access(absPath); err != nil {
+	ops := t.operationsFor(activeOps)
+	if err := ops.access(ctx, opPath); err != nil {
 		if aborted() {
 			return editError("Operation aborted")
 		}
@@ -378,8 +427,11 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, absPath string, p editPa
 	if aborted() {
 		return editError("Operation aborted")
 	}
-	data, err := ops.ReadFile(absPath)
+	data, err := ops.readFile(ctx, opPath)
 	if err != nil {
+		if aborted() {
+			return editError("Operation aborted")
+		}
 		return editError(NodeFSError(err, "read", ""))
 	}
 	if aborted() {
@@ -399,21 +451,28 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, absPath string, p editPa
 		var beforeMtimePtr *float64
 		beforeMtimeMs := float64(time.Now().UnixMilli())
 		if activeOps == nil {
-			if m, ok := statMtimeMs(absPath); ok {
+			if m, ok := statMtimeMs(trackPath); ok {
 				beforeMtimeMs = m
 				beforeMtimePtr = &m
 			}
 		}
-		if !t.Tracker.StateTracker().HasBeenRead(absPath) {
+		if !t.Tracker.StateTracker().HasBeenRead(trackPath) {
 			if !editsMatchExactlyOnce(normalized, p.Edits) {
-				if err := t.Tracker.AssertCanModifyExistingFile(absPath, nil, &rawContent); err != nil {
+				if err := t.Tracker.AssertCanModifyExistingFile(trackPath, nil, &rawContent); err != nil {
 					return editError(err.Error())
 				}
 			}
 			hasReadHere = true
-			readHere = t.Tracker.OnFileRead(absPath, rawContent, beforeMtimeMs, cwd, data, true)
+			trackCWD := cwd
+			if isRemote {
+				trackCWD = trackPath
+			}
+			readHere = t.Tracker.OnFileRead(trackPath, rawContent, beforeMtimeMs, trackCWD, data, true)
+			if isRemote {
+				readHere = ""
+			}
 		}
-		if err := t.Tracker.AssertCanModifyExistingFile(absPath, beforeMtimePtr, &rawContent); err != nil {
+		if err := t.Tracker.AssertCanModifyExistingFile(trackPath, beforeMtimePtr, &rawContent); err != nil {
 			if errors.Is(err, filetracking.ErrStaleFile) && editsMatchExactlyOnce(normalized, p.Edits) {
 				changedOnDisk = true
 			} else {
@@ -446,11 +505,18 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, absPath string, p editPa
 	if content != normalized {
 		final = bom + applyReplacementsToOriginal(content, applied.replacements)
 	}
-	if t.Checks != nil {
-		t.Checks.AwaitBaseline(ctx, absPath)
+	// µPi: gate local background checks dynamically on local execution and abort before writing if cancelled during baseline wait.
+	if t.Checks != nil && activeOps == nil {
+		t.Checks.AwaitBaseline(ctx, trackPath)
+		if aborted() {
+			return editError("Operation aborted")
+		}
 	}
-	if err := ops.WriteFile(absPath, final); err != nil {
-		return editError(NodeFSError(err, "open", absPath))
+	if err := ops.writeFile(ctx, opPath, final); err != nil {
+		if aborted() {
+			return editError("Operation aborted")
+		}
+		return editError(NodeFSError(err, "open", opPath))
 	}
 	if aborted() {
 		return editError("Operation aborted")
@@ -460,12 +526,12 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, absPath string, p editPa
 	if t.Tracker != nil {
 		afterMtimeMs := float64(time.Now().UnixMilli())
 		if activeOps == nil {
-			if m, ok := statMtimeMs(absPath); ok {
+			if m, ok := statMtimeMs(trackPath); ok {
 				afterMtimeMs = m
 			}
 		}
 		suffix = t.Tracker.OnFileModified(filetracking.FileModifiedParams{
-			AbsolutePath:           absPath,
+			AbsolutePath:           trackPath,
 			NewContent:             final,
 			DisplayContent:         applied.newContent,
 			NewMtimeMs:             afterMtimeMs,
@@ -473,8 +539,8 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, absPath string, p editPa
 			IncludePostEditSnippet: !t.DisablePostEditSnippet,
 		})
 	}
-	if t.Checks != nil {
-		t.Checks.OnEdited(absPath)
+	if t.Checks != nil && activeOps == nil {
+		t.Checks.OnEdited(trackPath)
 	}
 
 	msg := fmt.Sprintf("Successfully replaced %d block(s) in %s.", len(p.Edits), p.Path)

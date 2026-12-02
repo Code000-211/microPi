@@ -39,6 +39,9 @@ type CreateAgentSessionFromServicesOptions struct {
 	// µPi: BackgroundJobs and SharedBackgroundJobs allow child subagent sessions to share the root session's hub.
 	BackgroundJobs       *jobs.Manager
 	SharedBackgroundJobs bool
+	// µPi: SkipDocsearchWarm disables eager background docsearch indexing at session start
+	// (e.g. for ephemeral child subagent git worktrees).
+	SkipDocsearchWarm bool
 }
 
 // CreateAgentSessionResult mirrors sdk.ts CreateAgentSessionResult.
@@ -140,6 +143,7 @@ func createAgentSessionOver(options CreateAgentSessionFromServicesOptions, resou
 		ResourceLoader:         resourceLoader,
 		BackgroundJobs:         options.BackgroundJobs,
 		SharedBackgroundJobs:   options.SharedBackgroundJobs,
+		SkipDocsearchWarm:      options.SkipDocsearchWarm,
 	})
 	if err != nil {
 		return CreateAgentSessionResult{}, err

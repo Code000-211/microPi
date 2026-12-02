@@ -22,6 +22,7 @@ Workflow:
 4. Keep your final summary concise — the user will review and approve the plan before execution begins.`
 
 func (c *Controller) startPlan(task string) {
+	c.deactivateOtherModes("plan")
 	c.mu.Lock()
 	c.activeMode = "plan"
 	if c.plan == nil {
@@ -35,6 +36,7 @@ func (c *Controller) startPlan(task string) {
 	}
 	c.persistPlanLocked()
 	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
 	c.notify()
 }
 
@@ -50,10 +52,12 @@ func (c *Controller) exitPlan() {
 		c.activeMode = ""
 	}
 	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
 	c.notify()
 }
 
 func (c *Controller) refinePlan(feedback string) {
+	c.deactivateOtherModes("plan")
 	c.mu.Lock()
 	if c.plan == nil {
 		c.plan = &coding.PlanSnapshot{}
@@ -64,6 +68,7 @@ func (c *Controller) refinePlan(feedback string) {
 	c.activeMode = "plan"
 	c.persistPlanLocked()
 	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
 	c.notify()
 
 	if feedback != "" && c.pi != nil {
@@ -121,6 +126,7 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		c.activeMode = "plan"
 		c.persistPlanLocked()
 		c.mu.Unlock()
+		c.syncActiveWorkflowTools()
 		c.notify()
 		if c.pi != nil {
 			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the steps in order and mark each completed step via plan_update(completed_steps: [...]).\nPlan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), nil)
@@ -175,23 +181,39 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 		return false, ""
 	}
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "edit", "write":
+	case "edit", "write", "powershell":
 		return true, fmt.Sprintf("Tool %q is blocked while /plan read-only mode is active. Finalize your plan with plan_update and wait for user approval.", toolName)
+	case "define_subagent":
+		return true, "Defining new subagent roles is blocked while /plan read-only mode is active."
 	case "bash":
 		cmd, _ := input["command"].(string)
 		if !subagents.IsSafeReadOnlyBash(cmd) {
 			return true, fmt.Sprintf("Mutating bash command %q is blocked in /plan read-only mode. Only read-only inspection commands are allowed.", cmd)
 		}
+	case "send_message":
+		recipient, _ := input["recipient"].(string)
+		if recipient != "" && !strings.EqualFold(strings.TrimSpace(recipient), "root") {
+			mgr := subagents.ForSession(c.sess)
+			if mgr == nil || !mgr.IsSubagentReadOnly(recipient) {
+				return true, fmt.Sprintf("Sending messages to write-capable subagent %q is blocked while /plan read-only mode is active.", recipient)
+			}
+		}
 	case "invoke_subagent":
+		mgr := subagents.ForSession(c.sess)
 		if list, ok := input["subagents"].([]any); ok {
 			for _, raw := range list {
 				if m, ok := raw.(map[string]any); ok {
 					roleName, _ := m["type_name"].(string)
-					switch strings.ToLower(strings.TrimSpace(roleName)) {
-					case "research", "architect", "challenger", "verifier":
-						// Read-only roles allowed in /plan mode.
-					default:
-						return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only research, architect, challenger, verifier are allowed).", roleName)
+					if mgr != nil {
+						if !mgr.IsRoleReadOnly(roleName) {
+							return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only strictly read-only roles are allowed).", roleName)
+						}
+					} else {
+						switch strings.ToLower(strings.TrimSpace(roleName)) {
+						case "research", "architect", "challenger":
+						default:
+							return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only research, architect, challenger are allowed).", roleName)
+						}
 					}
 				}
 			}
@@ -200,7 +222,7 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 	return false, ""
 }
 
-func (c *Controller) onPlanAgentEnd(ctx context.Context) {
+func (c *Controller) onPlanAgentSettled(ctx context.Context) {
 	c.mu.Lock()
 	shouldPrompt := c.activeMode == "plan" && c.plan != nil && c.plan.Active && !c.plan.Executing && !c.plan.AwaitApprove &&
 		(len(c.plan.Steps) > 0 || strings.TrimSpace(c.plan.Markdown) != "")
@@ -293,6 +315,7 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 			}
 		}`),
 		ExecutionMode: "sequential",
+		DefaultActive: new(false),
 		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -344,6 +367,7 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 					}
 				}
 			}
+			modeCleared := false
 			if ctrl.plan.Executing && len(ctrl.plan.Steps) > 0 {
 				allDone := true
 				for _, st := range ctrl.plan.Steps {
@@ -356,12 +380,16 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 					ctrl.plan.Executing = false
 					if ctrl.activeMode == "plan" {
 						ctrl.activeMode = ""
+						modeCleared = true
 					}
 				}
 			}
 			ctrl.persistPlanLocked()
 			snap := *ctrl.plan
 			ctrl.mu.Unlock()
+			if modeCleared {
+				ctrl.syncActiveWorkflowTools()
+			}
 			ctrl.notify()
 
 			return textResult(fmt.Sprintf("Updated plan artifact (%s): %d steps.\n%s", snap.ArtifactPath, len(snap.Steps), formatPlanSteps(snap.Steps)), snap), nil

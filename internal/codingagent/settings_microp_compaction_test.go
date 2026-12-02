@@ -2,6 +2,8 @@ package codingagent
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -47,6 +49,12 @@ func TestCompactionMaxContextTokensSetting(t *testing.T) {
 		{`{"compaction":{"reserveTokens":16384,"maxContextTokens":64000}}`, 64000},
 		{`{"compaction":{"modelOverrides":{"provider/model-1000000":{"maxContextTokens":80000}}}}`, 80000},
 		{`{"compaction":{"modelOverrides":{"provider/model-1000000":{"reserveTokens":1000}}}}`, 0},
+		{`{"compaction":{"disableMaxContextCap":true}}`, 0},
+		{`{"compaction":{"disableMaxContextCap":false}}`, 128000},
+		{`{"compaction":{"maxContextTokens":null,"disableMaxContextCap":true}}`, 0},
+		{`{"compaction":{"maxContextTokens":128000,"disableMaxContextCap":null}}`, 128000},
+		{`{"compaction":{"maxContextTokens":200000,"disableMaxContextCap":true}}`, 200000},
+		{`{"compaction":{"disableMaxContextCap":true,"modelOverrides":{"provider/model-1000000":{"maxContextTokens":80000}}}}`, 80000},
 	}
 	for _, tc := range cases {
 		got, err := settingsManagerOf(t, tc.settings).GetCompactionMaxContextTokens(model)
@@ -56,6 +64,19 @@ func TestCompactionMaxContextTokensSetting(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("%s: maxContextTokens = %d, want %d", tc.settings, got, tc.want)
 		}
+	}
+	// Model override applies only to the matching model; without a model or for another model, disableMaxContextCap removes the cap.
+	overrideSM := settingsManagerOf(t, `{"compaction":{"disableMaxContextCap":true,"modelOverrides":{"provider/model-1000000":{"maxContextTokens":80000}}}}`)
+	if got, err := overrideSM.GetCompactionMaxContextTokens(); err != nil || got != 0 {
+		t.Fatalf("disableMaxContextCap without model = %d, %v; want 0", got, err)
+	}
+	otherModel := &ai.Model{ID: "other-model", Provider: cycleTestProvider{id: "provider"}}
+	if got, err := overrideSM.GetCompactionMaxContextTokens(otherModel); err != nil || got != 0 {
+		t.Fatalf("disableMaxContextCap for other model = %d, %v; want 0", got, err)
+	}
+	// disableMaxContextCap must preserve scaleWithContextWindow == true.
+	if summaryMax, scale, err := settingsManagerOf(t, `{"compaction":{"disableMaxContextCap":true}}`).GetCompactionSummaryMaxTokens(model); err != nil || summaryMax != 0 || !scale {
+		t.Fatalf("disableMaxContextCap GetCompactionSummaryMaxTokens = (%d, %v, %v), want (0, true, nil)", summaryMax, scale, err)
 	}
 	for _, invalid := range []string{
 		`{"compaction":{"maxContextTokens":0}}`,
@@ -77,11 +98,26 @@ func TestCompactionMaxContextTokensSetting(t *testing.T) {
 	}
 }
 
+func readPersistedCompactionObject(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	comp, _ := root["compaction"].(map[string]any)
+	return comp
+}
+
 // µPi: guards SettingsManager compaction token setters and the /settings "compaction-limit" row,
-// including 0 ("model window" = no cap), custom values, and persistence across reloads.
+// including 0 ("model window" = no cap via disableMaxContextCap without writing reserveTokens), custom values, and persistence across reloads.
 func TestSetCompactionTokenSettersAndSettingsRow(t *testing.T) {
 	dir := t.TempDir()
 	sm := NewSettingsManager(dir, dir)
+	settingsPath := filepath.Join(dir, "settings.json")
 
 	if err := sm.SetCompactionMaxContextTokens(250_000); err != nil {
 		t.Fatalf("SetCompactionMaxContextTokens(250000): %v", err)
@@ -99,23 +135,48 @@ func TestSetCompactionTokenSettersAndSettingsRow(t *testing.T) {
 		t.Fatalf("compaction-limit CurrentValue = %q, want 250k", row.CurrentValue)
 	}
 
-	// Setting 0 removes the cap ("model window") without writing invalid maxContextTokens: 0.
+	// Setting 0 removes the cap ("model window") via disableMaxContextCap: true without writing invalid maxContextTokens: 0 or synthetic reserveTokens.
 	if err := sm.SetCompactionMaxContextTokens(0); err != nil {
 		t.Fatalf("SetCompactionMaxContextTokens(0): %v", err)
 	}
+	compJSON := readPersistedCompactionObject(t, settingsPath)
+	if compJSON["disableMaxContextCap"] != true {
+		t.Fatalf("persisted compaction after 0 = %+v, want disableMaxContextCap=true", compJSON)
+	}
+	if _, hasMax := compJSON["maxContextTokens"]; hasMax {
+		t.Fatalf("persisted compaction after 0 unexpectedly contains maxContextTokens: %+v", compJSON)
+	}
+	if _, hasReserve := compJSON["reserveTokens"]; hasReserve {
+		t.Fatalf("persisted compaction after 0 unexpectedly wrote synthetic reserveTokens: %+v", compJSON)
+	}
+
 	reloaded := NewSettingsManager(dir, dir)
 	if got, err := reloaded.GetCompactionMaxContextTokens(); err != nil || got != 0 {
 		t.Fatalf("reloaded GetCompactionMaxContextTokens() = %d, %v; want 0", got, err)
+	}
+	if summaryMax, scale, err := reloaded.GetCompactionSummaryMaxTokens(); err != nil || summaryMax != 0 || !scale {
+		t.Fatalf("reloaded GetCompactionSummaryMaxTokens() = (%d, %v, %v), want (0, true, nil)", summaryMax, scale, err)
 	}
 	rows, _ = settingsRowsFor(t, reloaded)
 	if got := rows["compaction-limit"].CurrentValue; got != "model window" {
 		t.Fatalf("reloaded compaction-limit CurrentValue = %q, want %q", got, "model window")
 	}
 
-	// Setting a positive limit again restores the cap even though reserveTokens is present.
+	// Setting a positive limit again restores the cap, clears disableMaxContextCap, and keeps summary window scaling enabled.
 	if err := reloaded.SetCompactionMaxContextTokens(96_000); err != nil {
 		t.Fatalf("SetCompactionMaxContextTokens(96000): %v", err)
 	}
+	compJSON = readPersistedCompactionObject(t, settingsPath)
+	if compJSON["maxContextTokens"] != float64(96_000) {
+		t.Fatalf("persisted compaction after 96000 = %+v, want maxContextTokens=96000", compJSON)
+	}
+	if _, hasDisable := compJSON["disableMaxContextCap"]; hasDisable {
+		t.Fatalf("persisted compaction after 96000 still contains disableMaxContextCap: %+v", compJSON)
+	}
+	if summaryMax, scale, err := reloaded.GetCompactionSummaryMaxTokens(); err != nil || summaryMax != 0 || !scale {
+		t.Fatalf("GetCompactionSummaryMaxTokens after 96000 = (%d, %v, %v), want (0, true, nil)", summaryMax, scale, err)
+	}
+
 	if err := reloaded.SetCompactionReserveTokens(12_000); err != nil {
 		t.Fatalf("SetCompactionReserveTokens(12000): %v", err)
 	}
@@ -142,5 +203,188 @@ func TestSetCompactionTokenSettersAndSettingsRow(t *testing.T) {
 	}
 	if err := final.SetCompactionKeepRecentTokens(-1); err == nil {
 		t.Fatal("expected error for negative keepRecentTokens")
+	}
+}
+
+// µPi: guards global+project layer merging, deep-clone isolation, and persistence cleanup for compaction.disableMaxContextCap.
+func TestCompactionDisableMaxContextCapLayerMergeAndClone(t *testing.T) {
+	mergeCases := []struct {
+		name      string
+		global    string
+		project   string
+		wantCap   int
+		wantScale bool
+	}{
+		{
+			name:      "global cap overridden by project disableMaxContextCap true",
+			global:    `{"compaction":{"maxContextTokens":256000}}`,
+			project:   `{"compaction":{"disableMaxContextCap":true}}`,
+			wantCap:   0,
+			wantScale: true,
+		},
+		{
+			name:      "global cap overridden by project maxContextTokens null plus disableMaxContextCap true",
+			global:    `{"compaction":{"maxContextTokens":256000}}`,
+			project:   `{"compaction":{"maxContextTokens":null,"disableMaxContextCap":true}}`,
+			wantCap:   0,
+			wantScale: true,
+		},
+		{
+			name:      "global cap cleared back to default by project maxContextTokens null",
+			global:    `{"compaction":{"maxContextTokens":256000}}`,
+			project:   `{"compaction":{"maxContextTokens":null}}`,
+			wantCap:   128000,
+			wantScale: true,
+		},
+		{
+			name:      "global disableMaxContextCap overridden by project maxContextTokens",
+			global:    `{"compaction":{"disableMaxContextCap":true}}`,
+			project:   `{"compaction":{"maxContextTokens":200000}}`,
+			wantCap:   200000,
+			wantScale: true,
+		},
+		{
+			name:      "global disableMaxContextCap overridden by project maxContextTokens plus disableMaxContextCap null",
+			global:    `{"compaction":{"disableMaxContextCap":true}}`,
+			project:   `{"compaction":{"maxContextTokens":200000,"disableMaxContextCap":null}}`,
+			wantCap:   200000,
+			wantScale: true,
+		},
+		{
+			name:      "global disableMaxContextCap overridden by project disableMaxContextCap false",
+			global:    `{"compaction":{"disableMaxContextCap":true}}`,
+			project:   `{"compaction":{"disableMaxContextCap":false}}`,
+			wantCap:   128000,
+			wantScale: true,
+		},
+		{
+			name:      "global disableMaxContextCap cleared by project disableMaxContextCap null",
+			global:    `{"compaction":{"disableMaxContextCap":true}}`,
+			project:   `{"compaction":{"disableMaxContextCap":null}}`,
+			wantCap:   128000,
+			wantScale: true,
+		},
+		{
+			name:      "global disableMaxContextCap preserved when project sets unrelated compaction key",
+			global:    `{"compaction":{"disableMaxContextCap":true}}`,
+			project:   `{"compaction":{"enabled":false}}`,
+			wantCap:   0,
+			wantScale: true,
+		},
+		{
+			name:      "same-layer project explicit maxContextTokens beats disableMaxContextCap true",
+			global:    `{"compaction":{"maxContextTokens":256000}}`,
+			project:   `{"compaction":{"maxContextTokens":200000,"disableMaxContextCap":true}}`,
+			wantCap:   200000,
+			wantScale: true,
+		},
+		// µPi: project disableMaxContextCap: true uniformly clears inherited global invalid maxContextTokens (numeric or non-numeric).
+		{
+			name:      "global invalid string maxContextTokens overridden by project disableMaxContextCap true",
+			global:    `{"compaction":{"maxContextTokens":"many"}}`,
+			project:   `{"compaction":{"disableMaxContextCap":true}}`,
+			wantCap:   0,
+			wantScale: true,
+		},
+		{
+			name:      "global invalid zero maxContextTokens overridden by project disableMaxContextCap true",
+			global:    `{"compaction":{"maxContextTokens":0}}`,
+			project:   `{"compaction":{"disableMaxContextCap":true}}`,
+			wantCap:   0,
+			wantScale: true,
+		},
+		{
+			name:      "global invalid string maxContextTokens overridden by project maxContextTokens null plus disableMaxContextCap true",
+			global:    `{"compaction":{"maxContextTokens":"many"}}`,
+			project:   `{"compaction":{"maxContextTokens":null,"disableMaxContextCap":true}}`,
+			wantCap:   0,
+			wantScale: true,
+		},
+	}
+
+	for _, tc := range mergeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := writeSettingsLayers(t, tc.global, tc.project)
+			gotCap, err := sm.GetCompactionMaxContextTokens()
+			if err != nil {
+				t.Fatalf("GetCompactionMaxContextTokens error: %v", err)
+			}
+			if gotCap != tc.wantCap {
+				t.Fatalf("GetCompactionMaxContextTokens = %d, want %d", gotCap, tc.wantCap)
+			}
+			_, scale, err := sm.GetCompactionSummaryMaxTokens()
+			if err != nil {
+				t.Fatalf("GetCompactionSummaryMaxTokens error: %v", err)
+			}
+			if scale != tc.wantScale {
+				t.Fatalf("GetCompactionSummaryMaxTokens scale = %v, want %v", scale, tc.wantScale)
+			}
+		})
+	}
+
+	// µPi: same-layer project invalid maxContextTokens must still fail validation even when disableMaxContextCap is true.
+	invalidProjectCases := []struct {
+		name    string
+		global  string
+		project string
+	}{
+		{
+			name:    "same-layer project invalid string maxContextTokens with disableMaxContextCap true",
+			global:  `{"compaction":{"maxContextTokens":256000}}`,
+			project: `{"compaction":{"maxContextTokens":"many","disableMaxContextCap":true}}`,
+		},
+		{
+			name:    "same-layer project invalid zero maxContextTokens with disableMaxContextCap true",
+			global:  `{"compaction":{"maxContextTokens":256000}}`,
+			project: `{"compaction":{"maxContextTokens":0,"disableMaxContextCap":true}}`,
+		},
+	}
+	for _, tc := range invalidProjectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := writeSettingsLayers(t, tc.global, tc.project)
+			_, err := sm.GetCompactionMaxContextTokens()
+			if err == nil || !strings.Contains(err.Error(), "maxContextTokens setting:") || !strings.HasSuffix(err.Error(), "Expected an integer from 1 to 9007199254740991.") {
+				t.Fatalf("GetCompactionMaxContextTokens error = %v, want maxContextTokens validation error", err)
+			}
+		})
+	}
+
+	t.Run("deep clone isolation for DisableMaxContextCap", func(t *testing.T) {
+		sm := settingsManagerOf(t, `{"compaction":{"disableMaxContextCap":true}}`)
+		snap := sm.Get()
+		if snap.Compaction == nil || snap.Compaction.DisableMaxContextCap == nil || !*snap.Compaction.DisableMaxContextCap {
+			t.Fatalf("unexpected cloned compaction settings: %+v", snap.Compaction)
+		}
+		*snap.Compaction.DisableMaxContextCap = false
+		if got, err := sm.GetCompactionMaxContextTokens(); err != nil || got != 0 {
+			t.Fatalf("mutating Get() clone altered manager state: got %d, %v; want 0", got, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		initial string
+	}{
+		{name: "maxContextTokens null plus disableMaxContextCap true", initial: `{"compaction":{"maxContextTokens":null,"disableMaxContextCap":true}}`},
+		{name: "disableMaxContextCap null", initial: `{"compaction":{"disableMaxContextCap":null}}`},
+	} {
+		t.Run("persistence cleanup from "+tc.name, func(t *testing.T) {
+			agentDir, cwd := t.TempDir(), t.TempDir()
+			settingsPath := filepath.Join(agentDir, "settings.json")
+			if err := os.WriteFile(settingsPath, []byte(tc.initial), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sm := NewSettingsManager(cwd, agentDir)
+			if err := sm.SetCompactionMaxContextTokens(256_000); err != nil {
+				t.Fatalf("SetCompactionMaxContextTokens(256000): %v", err)
+			}
+			compJSON := readPersistedCompactionObject(t, settingsPath)
+			if compJSON["maxContextTokens"] != float64(256_000) {
+				t.Fatalf("persisted compaction = %+v, want maxContextTokens=256000", compJSON)
+			}
+			if _, hasDisable := compJSON["disableMaxContextCap"]; hasDisable {
+				t.Fatalf("persisted compaction still has disableMaxContextCap: %+v", compJSON)
+			}
+		})
 	}
 }

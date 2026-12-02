@@ -3,7 +3,7 @@ package checks
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -181,6 +181,7 @@ func runCommand(ctx context.Context, argv []string, cwd string, extraEnv map[str
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	//nolint:gosec // G204: argv is built by built-in language checkers from fixed tool names/PATH binaries and workspace paths.
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	ownProcessGroup(cmd)
@@ -550,10 +551,11 @@ var (
 func runRuff(ctx context.Context, unit *CheckUnit) ([]Diagnostic, error) {
 	dir := filepath.Dir(unit.File)
 	uses := configured(dir, []string{"ruff.toml", ".ruff.toml"}) || mentions(dir, "pyproject.toml", ruffToolRE)
-	if !uses || OnPath("ruff") == "" {
+	ruff := OnPath("ruff")
+	if !uses || ruff == "" {
 		return nil, nil
 	}
-	ran, err := runCommand(ctx, []string{"ruff", "check", "--output-format", "concise", "--no-cache", "--quiet", unit.File}, unit.CWD, nil, 0)
+	ran, err := runCommand(ctx, []string{ruff, "check", "--output-format", "concise", "--no-cache", "--quiet", unit.File}, unit.CWD, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -587,8 +589,8 @@ var pythonChecker Checker = &simpleChecker{
 		}
 	},
 	run: func(ctx context.Context, unit *CheckUnit) ([]Diagnostic, error) {
-		if OnPath("ty") != "" {
-			ran, err := runCommand(ctx, []string{"ty", "check", "--output-format", "concise", "--no-progress", unit.File}, unit.CWD, nil, 0)
+		if ty := OnPath("ty"); ty != "" {
+			ran, err := runCommand(ctx, []string{ty, "check", "--output-format", "concise", "--no-progress", unit.File}, unit.CWD, nil, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -601,12 +603,15 @@ var pythonChecker Checker = &simpleChecker{
 			ruffDiags, err := runRuff(ctx, unit)
 			if err == nil {
 				found = append(found, ruffDiags...)
+			} else if ctx.Err() != nil {
+				return nil, err
 			}
 			return found, nil
 		}
 		py3 := OnPath("python3")
 		if py3 == "" {
-			return nil, nil
+			// µPi: run ruff even when neither ty nor python3 is installed.
+			return runRuff(ctx, unit)
 		}
 		// The script prints the error's own line, column and message: a traceback's first "line N" is the -c script's, not the file's.
 		ran, err := runCommand(ctx, []string{
@@ -615,16 +620,23 @@ var pythonChecker Checker = &simpleChecker{
 		if err != nil {
 			return nil, err
 		}
+		var found []Diagnostic
 		if m := pythonAstResultRE.FindStringSubmatch(ran.stdout); m != nil {
 			ln, _ := strconv.Atoi(m[1])
 			col, _ := strconv.Atoi(m[2])
-			return []Diagnostic{diag(unit.File, max(ln, 1), max(col, 1), m[3], "", SeverityError)}, nil
-		}
-		if m := pythonAstErrorRE.FindStringSubmatch(ran.stderr); m != nil {
+			found = append(found, diag(unit.File, max(ln, 1), max(col, 1), m[3], "", SeverityError))
+		} else if m := pythonAstErrorRE.FindStringSubmatch(ran.stderr); m != nil {
 			// An error the script did not catch (a file it cannot read or decode) is reported at line 1.
-			return []Diagnostic{diag(unit.File, 1, 1, m[2], "", SeverityError)}, nil
+			found = append(found, diag(unit.File, 1, 1, m[2], "", SeverityError))
 		}
-		return nil, nil
+		// µPi: run ruff in the python3 fallback path too so configured projects still get ruff lints without ty.
+		ruffDiags, err := runRuff(ctx, unit)
+		if err == nil {
+			found = append(found, ruffDiags...)
+		} else if ctx.Err() != nil {
+			return nil, err
+		}
+		return found, nil
 	},
 }
 
@@ -679,7 +691,7 @@ var typescriptChecker Checker = &simpleChecker{
 		if tsc == "" {
 			return nil, nil
 		}
-		h := sha1.Sum([]byte(unit.CWD))
+		h := sha256.Sum256([]byte(unit.CWD))
 		buildInfo := filepath.Join(os.TempDir(), "pi-checks", hex.EncodeToString(h[:8])+".tsbuildinfo")
 		ran, err := runCommand(ctx, []string{
 			tsc, "--noEmit", "--pretty", "false", "--incremental", "--tsBuildInfoFile", buildInfo,
@@ -862,7 +874,12 @@ func offsetToLineCol(data []byte, offset int64) (int, int) {
 var jsonChecker Checker = &simpleChecker{
 	name: "json",
 	matches: func(path string) bool {
-		return extLower(path) == "json" && !strings.HasSuffix(path, "tsconfig.json")
+		if extLower(path) != "json" {
+			return false
+		}
+		// µPi: tsconfig*.json and jsconfig*.json allow JSONC comments and trailing commas.
+		base := strings.ToLower(filepath.Base(path))
+		return !strings.HasPrefix(base, "tsconfig") && !strings.HasPrefix(base, "jsconfig")
 	},
 	unit: func(path string, self Checker) *CheckUnit {
 		return &CheckUnit{Key: "json:" + path, Checker: self, CWD: filepath.Dir(path), File: path}
@@ -1000,9 +1017,57 @@ func compileDbForRadisa(file string) string {
 	return ""
 }
 
+type cachedOffloadArchs struct {
+	mtimeNano int64
+	size      int64
+	archs     map[string][]string
+}
+
+var (
+	offloadArchsCacheMu sync.Mutex
+	offloadArchsCache   = make(map[string]cachedOffloadArchs)
+)
+
+func cloneOffloadArchs(src map[string][]string) map[string][]string {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string][]string, len(src))
+	for k, v := range src {
+		dst[k] = slices.Clone(v)
+	}
+	return dst
+}
+
+// µPi: cache parsed compile_commands.json offload-arch entries keyed by (path, mtimeNano, size).
 func offloadArchsForDb(db string) map[string][]string {
-	raw, err := os.ReadFile(db)
+	dbKey, err := filepath.Abs(db)
 	if err != nil {
+		dbKey = filepath.Clean(db)
+	}
+	info, err := os.Stat(dbKey)
+	if err != nil {
+		offloadArchsCacheMu.Lock()
+		delete(offloadArchsCache, dbKey)
+		offloadArchsCacheMu.Unlock()
+		return nil
+	}
+	mtimeNano := info.ModTime().UnixNano()
+	size := info.Size()
+
+	offloadArchsCacheMu.Lock()
+	if cached, ok := offloadArchsCache[dbKey]; ok && cached.mtimeNano == mtimeNano && cached.size == size {
+		archs := cached.archs
+		offloadArchsCacheMu.Unlock()
+		return cloneOffloadArchs(archs)
+	}
+	offloadArchsCacheMu.Unlock()
+
+	raw, err := os.ReadFile(dbKey)
+	if err != nil {
+		offloadArchsCacheMu.Lock()
+		delete(offloadArchsCache, dbKey)
+		offloadArchsCacheMu.Unlock()
 		return nil
 	}
 	var entries []struct {
@@ -1012,8 +1077,12 @@ func offloadArchsForDb(db string) map[string][]string {
 		Arguments []string `json:"arguments"`
 	}
 	if json.Unmarshal(raw, &entries) != nil {
+		offloadArchsCacheMu.Lock()
+		delete(offloadArchsCache, dbKey)
+		offloadArchsCacheMu.Unlock()
 		return nil
 	}
+	dbDir := filepath.Dir(dbKey)
 	out := make(map[string][]string)
 	for _, e := range entries {
 		text := e.Command
@@ -1023,12 +1092,31 @@ func offloadArchsForDb(db string) map[string][]string {
 		matches := offloadArchRE.FindAllStringSubmatch(text, -1)
 		base := e.Directory
 		if base == "" {
-			base = filepath.Dir(db)
+			base = dbDir
+		} else if !filepath.IsAbs(base) {
+			base = resolveAbs(dbDir, base)
 		}
 		abs := resolveAbs(base, e.File)
 		for _, m := range matches {
 			out[abs] = append(out[abs], m[1])
 		}
+	}
+	cur, statErr := os.Stat(dbKey)
+	if statErr != nil {
+		offloadArchsCacheMu.Lock()
+		delete(offloadArchsCache, dbKey)
+		offloadArchsCacheMu.Unlock()
+		return out
+	}
+	if cur.ModTime().UnixNano() == mtimeNano && cur.Size() == size {
+		offloadArchsCacheMu.Lock()
+		offloadArchsCache[dbKey] = cachedOffloadArchs{
+			mtimeNano: mtimeNano,
+			size:      size,
+			archs:     out,
+		}
+		offloadArchsCacheMu.Unlock()
+		return cloneOffloadArchs(out)
 	}
 	return out
 }
@@ -1520,18 +1608,30 @@ func EnabledCheckersFromEnv() []Checker {
 	return EnabledCheckers(val, DefaultCheckers())
 }
 
+// AllSessionCheckers returns all checkers a session can run (DefaultCheckers, then CppChecker where
+// clang is available), ignoring PI_CHECKS.
+//
+// µPi: used for lazy checker initialization when a session starts with PI_CHECKS=off and is enabled later.
+func AllSessionCheckers(state *filetracking.FileStateTracker, workspaceCwd string) []Checker {
+	all := DefaultCheckers()
+	if cpp := CppChecker(state, workspaceCwd); cpp != nil {
+		all = append(all, cpp)
+	}
+	return all
+}
+
 // SessionCheckers returns the checkers a session runs, as PI_CHECKS allows them: DefaultCheckers, then C, C++ and HIP (CppChecker) where
 // clang is there, as agent-session.ts registers `[...CHECKERS, cpp]`. state is the session's file state, which finds the source a header is
 // checked in.
 //
 // µPi: the C/C++/HIP check runs the clang binary (-fsyntax-only) instead of libclang through a native bridge.
 func SessionCheckers(state *filetracking.FileStateTracker, workspaceCwd string) []Checker {
-	all := DefaultCheckers()
-	if cpp := CppChecker(state, workspaceCwd); cpp != nil {
-		all = append(all, cpp)
-	}
 	val, _ := os.LookupEnv("PI_CHECKS")
-	return EnabledCheckers(val, all)
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "off" || trimmed == "0" || trimmed == "false" {
+		return nil
+	}
+	return EnabledCheckers(val, AllSessionCheckers(state, workspaceCwd))
 }
 
 // EnabledCheckers filters all by a PI_CHECKS setting:

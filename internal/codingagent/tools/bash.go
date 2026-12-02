@@ -100,17 +100,47 @@ func (t *BashTool) PrepareArguments(raw json.RawMessage) (json.RawMessage, error
 // command that tests it can come in one response (the system prompt's rule).
 func (t *BashTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeSequential }
 
+func (t *BashTool) remoteActive() bool {
+	if t.Remote != nil && t.Remote.Active() {
+		return true
+	}
+	if remoteOps, ok := t.Operations.(*RemoteBashOperations); ok && remoteOps.Remote != nil && remoteOps.Remote.Active() {
+		return true
+	}
+	return false
+}
+
 // Execute runs the command through the shared shell tool execution (upstream
 // createShellToolDefinition with the bash config: getShellConfig-resolved
 // bash, the settings command prefix, and pig-bash temp files).
 func (t *BashTool) Execute(ctx context.Context, _ string, rawParams json.RawMessage, onUpdate agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
 	operations := t.Operations
 	local := operations == nil
-	if remoteOps, ok := operations.(*RemoteBashOperations); ok {
-		local = remoteOps.Remote == nil || !remoteOps.Remote.Active()
-	}
 	if operations == nil {
-		operations = &LocalShellOperations{ShellName: "bash", ResolveShell: func() (ShellConfig, error) { return resolveShellConfig(t.Settings) }}
+		localOps := &LocalShellOperations{ShellName: "bash", ResolveShell: func() (ShellConfig, error) { return resolveShellConfig(t.Settings) }}
+		if t.Remote != nil && t.Remote.Active() {
+			// µPi: honor BashTool.Remote and pin to remote-only (Local: nil) so mid-call Disconnect fails closed
+			// instead of executing locally without selfKillPattern or WatchFiles/AwaitBaseline.
+			operations = &RemoteBashOperations{Remote: t.Remote}
+			local = false
+		} else {
+			// µPi: pin to localOps so mid-call Connect cannot execute a local-prepared command remotely.
+			operations = localOps
+			local = true
+		}
+	} else if remoteOps, ok := operations.(*RemoteBashOperations); ok {
+		if remoteOps.Remote != nil && remoteOps.Remote.Active() {
+			// µPi: pin to remote-only (Local: nil) so mid-call Disconnect fails closed instead of running locally.
+			operations = &RemoteBashOperations{Remote: remoteOps.Remote}
+			local = false
+		} else {
+			local = true
+			if remoteOps.Local != nil {
+				operations = remoteOps.Local
+			} else {
+				operations = &LocalShellOperations{ShellName: "bash", ResolveShell: func() (ShellConfig, error) { return resolveShellConfig(t.Settings) }}
+			}
+		}
 	}
 	autoBackground := t.autoBackgroundSeconds()
 	if agent.StartedEarly(ctx) {

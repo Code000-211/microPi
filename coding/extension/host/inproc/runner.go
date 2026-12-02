@@ -733,7 +733,8 @@ func (r *Runner) SetUIContext(uiContext extension.UIContext, mode ...extension.E
 	}
 	ui := extension.NoopUIContext
 	if uiContext != nil {
-		ui = &uiPromptContext{UIContext: uiContext, runner: r}
+		// µPi: preserve extension.AskQuestionsUIContext when the bound UI implements it.
+		ui = wrapUIPromptContext(uiContext, r)
 	}
 	r.uiMu.Lock()
 	r.uiContext = ui
@@ -1110,6 +1111,24 @@ func (r *Runner) HasHandlers(eventType string) bool {
 func (r *Runner) HasHandlersThatMayAwait(eventType string) bool {
 	for i := range r.extensions {
 		if r.extensions[i].HasEventHandlersThatMayAwait(eventType) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasNonReadOnlyTransparentHandlers reports whether r has any handler for
+// eventType that was not registered as read-only transparent
+// (Extension.AddReadOnlyTransparentEventHandler). Returns false when r is nil.
+//
+// µPi: package-level function rather than a *Runner method to keep Runner's
+// method table aligned with upstream ExtensionRunner parity tests.
+func HasNonReadOnlyTransparentHandlers(r *Runner, eventType string) bool {
+	if r == nil {
+		return false
+	}
+	for i := range r.extensions {
+		if r.extensions[i].HasNonReadOnlyTransparentEventHandlers(eventType) {
 			return true
 		}
 	}

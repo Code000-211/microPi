@@ -130,6 +130,11 @@ func (s *Session) compactOnCachedPrefix(ctx context.Context, prep compaction.Com
 		return nil, nil
 	}
 	options := next.options
+	// µPi: Agent.ProviderRequest forwards OnPayload for direct callers, but Pi
+	// summarization/compaction requests emit only before_provider_headers and never
+	// before_provider_request (TestSummarizationRequestsEmitOnlyProviderHeaders,
+	// TestRPCCompactionEmitsOnlyProviderHeadersEvent).
+	options.OnPayload = nil
 	options.APIKey = request.apiKey
 	options.Headers = ai.ProviderHeadersFromStrings(request.headers)
 	options.Env = maps.Clone(request.env)

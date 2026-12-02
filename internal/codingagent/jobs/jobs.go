@@ -172,22 +172,31 @@ const (
 )
 
 type waiterEntry struct {
-	ch chan WaitOutcome
+	endCh  chan struct{}
+	wakeCh chan struct{}
 }
 
 // Manager tracks background bash jobs, subagents, and hub mailbox messages for a session.
 type Manager struct {
-	mu        sync.Mutex
-	jobs      []*Job
-	specs     map[string]JobSpec
-	killing   map[string]bool
-	listeners map[int]func(Event)
-	nextLisID int
-	waiters   map[*waiterEntry]struct{}
-	count     int
-	subCount  int
-	messages  []HubMessage
-	msgSeq    uint64
+	mu           sync.Mutex
+	jobs         []*Job
+	specs        map[string]JobSpec
+	killing      map[string]bool
+	listeners    map[int]func(Event)
+	nextLisID    int
+	waiters      map[*waiterEntry]struct{}
+	count        int
+	subCount     int
+	messages     []HubMessage
+	msgSeq       uint64
+	settleWindow time.Duration
+}
+
+func (m *Manager) settleDuration() time.Duration {
+	if m.settleWindow > 0 {
+		return m.settleWindow
+	}
+	return JobSettleWindow
 }
 
 // NewManager creates an empty background job Manager.
@@ -411,11 +420,15 @@ func (m *Manager) KillAll() {
 
 // TakeUnreported returns ended jobs and subagents with pending parent reports, marking them as reported by `by`.
 func (m *Manager) TakeUnreported(by ReportedBy) []Job {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.takeUnreportedLocked(by)
+}
+
+func (m *Manager) takeUnreportedLocked(by ReportedBy) []Job {
 	if by == "" {
 		by = ReportedWait
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	var out []Job
 	for _, j := range m.jobs {
 		if (j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != "" {
@@ -426,6 +439,28 @@ func (m *Manager) TakeUnreported(by ReportedBy) []Job {
 		}
 	}
 	return out
+}
+
+// takeUnreportedIfNoWaiters atomically checks for active waiters and claims unreported jobs under m.mu.
+// µPi: prevents JobReporter from stealing completions between HasWaiters and TakeUnreported.
+func (m *Manager) takeUnreportedIfNoWaiters(by ReportedBy) ([]Job, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.waiters) > 0 {
+		return nil, true
+	}
+	return m.takeUnreportedLocked(by), false
+}
+
+func (m *Manager) hasRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.jobs {
+		if j.Status == StatusRunning {
+			return true
+		}
+	}
+	return false
 }
 
 // HasUnreported reports whether any ended job or subagent report has not been reported yet.
@@ -445,70 +480,103 @@ func (m *Manager) HasWaiters() bool {
 // WaitForEnd blocks until a job ends or a subagent posts a parent report (plus JobSettleWindow if more are still running),
 // or until d elapses, Wake is called, or ctx is canceled.
 func (m *Manager) WaitForEnd(ctx context.Context, d time.Duration) WaitOutcome {
+	outcome, _ := m.waitForEnd(ctx, d, false, "")
+	return outcome
+}
+
+// WaitAndTakeUnreported blocks like WaitForEnd and atomically claims all unreported jobs
+// before unregistering its waiter, preventing JobReporter from stealing completions during
+// the settle window or between wait completion and TakeUnreported.
+// µPi: atomic wait+take closing the WaitForEnd/TakeUnreported TOCTOU windows against JobReporter.
+func (m *Manager) WaitAndTakeUnreported(ctx context.Context, d time.Duration, by ReportedBy) (WaitOutcome, []Job) {
+	return m.waitForEnd(ctx, d, true, by)
+}
+
+func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by ReportedBy) (WaitOutcome, []Job) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if ctx.Err() != nil {
-		return OutcomeAborted
+		return OutcomeAborted, nil
 	}
-	if m.HasUnreported() {
-		return OutcomeEnded
-	}
-	w := &waiterEntry{ch: make(chan WaitOutcome, 1)}
+
 	m.mu.Lock()
-	if m.hasUnreportedLocked() {
+	if take {
+		if ended := m.takeUnreportedLocked(by); len(ended) > 0 {
+			m.mu.Unlock()
+			return OutcomeEnded, ended
+		}
+	} else if m.hasUnreportedLocked() {
 		m.mu.Unlock()
-		return OutcomeEnded
+		return OutcomeEnded, nil
+	}
+	if d <= 0 {
+		m.mu.Unlock()
+		return OutcomeTimeout, nil
+	}
+	w := &waiterEntry{
+		endCh:  make(chan struct{}, 1),
+		wakeCh: make(chan struct{}, 1),
 	}
 	m.waiters[w] = struct{}{}
 	m.mu.Unlock()
 
-	remove := func() {
-		m.mu.Lock()
-		delete(m.waiters, w)
-		m.mu.Unlock()
-	}
+	removed := false
+	defer func() {
+		if !removed {
+			m.mu.Lock()
+			delete(m.waiters, w)
+			m.mu.Unlock()
+		}
+	}()
 
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 
 	var outcome WaitOutcome
 	select {
-	case outcome = <-w.ch:
+	case <-w.endCh:
+		outcome = OutcomeEnded
+	case <-w.wakeCh:
+		outcome = OutcomeWoken
 	case <-timer.C:
 		outcome = OutcomeTimeout
 	case <-ctx.Done():
 		outcome = OutcomeAborted
 	}
-	remove()
 
-	if outcome != OutcomeEnded || len(m.Running()) == 0 {
-		return outcome
-	}
-
-	// Settle window: collect concurrent job completions into one report.
-	w2 := &waiterEntry{ch: make(chan WaitOutcome, 1)}
-	m.mu.Lock()
-	m.waiters[w2] = struct{}{}
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		delete(m.waiters, w2)
-		m.mu.Unlock()
-	}()
-
-	settleTimer := time.NewTimer(JobSettleWindow)
-	defer settleTimer.Stop()
-	for len(m.Running()) > 0 {
-		select {
-		case <-w2.ch:
-			if len(m.Running()) == 0 {
-				return outcome
+	if outcome == OutcomeEnded && m.hasRunning() {
+		// Settle window: keep the same waiter w registered so concurrent completions
+		// batch into one report without opening a gap for JobReporter.
+		settleTimer := time.NewTimer(m.settleDuration())
+		defer settleTimer.Stop()
+	settleLoop:
+		for m.hasRunning() {
+			select {
+			case <-w.endCh:
+			case <-w.wakeCh:
+				break settleLoop
+			case <-settleTimer.C:
+				break settleLoop
+			case <-ctx.Done():
+				break settleLoop
 			}
-		case <-settleTimer.C:
-			return outcome
-		case <-ctx.Done():
-			return outcome
 		}
 	}
-	return outcome
+
+	m.mu.Lock()
+	var ended []Job
+	if take && outcome != OutcomeAborted {
+		ended = m.takeUnreportedLocked(by)
+		if len(ended) > 0 {
+			outcome = OutcomeEnded
+		}
+	}
+	delete(m.waiters, w)
+	removed = true
+	m.mu.Unlock()
+
+	return outcome, ended
 }
 
 func (m *Manager) hasUnreportedLocked() bool {
@@ -690,23 +758,26 @@ func (r *JobReporter) schedule() {
 	if r.disposed || r.timer != nil {
 		return
 	}
-	r.timer = time.AfterFunc(JobSettleWindow, r.report)
+	r.timer = time.AfterFunc(r.mgr.settleDuration(), r.report)
 }
 
 func (r *JobReporter) report() {
 	r.mu.Lock()
-	r.timer = nil
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
 	if r.disposed {
 		r.mu.Unlock()
 		return
 	}
 	r.mu.Unlock()
 
-	if r.mgr.HasWaiters() {
+	ended, hadWaiters := r.mgr.takeUnreportedIfNoWaiters(ReportedMessage)
+	if hadWaiters {
 		r.schedule()
 		return
 	}
-	ended := r.mgr.TakeUnreported(ReportedMessage)
 	if len(ended) > 0 && r.send != nil {
 		// The send is counted under mu, after disposed is checked again: Dispose waits for it, and a reporter disposed meanwhile sends nothing.
 		r.mu.Lock()

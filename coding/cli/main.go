@@ -1426,8 +1426,9 @@ func Main(args []string, options *MainOptions) {
 	showBanner := !flags.Print && flags.Mode != "rpc" && (settings.QuietStartup != codingagent.QuietStartupTrue || flags.Verbose)
 	var loginOperationalLines []string
 	if showBanner {
-		identityLine := fmt.Sprintf("PiG %s • config=%s • bin=%s",
-			Version, codingagent.ConfigRoot(), binaryPath)
+		// µPi: brand the startup identity line as upi with MicroPiVersion.
+		identityLine := fmt.Sprintf("upi %s • config=%s • bin=%s",
+			MicroPiVersion, codingagent.ConfigRoot(), binaryPath)
 		startupHints := codingagent.StartupKeybindHints(codingagent.NewKeybindingsManager(agentDir))
 		loginOperationalLines = append(loginOperationalLines, identityLine, "", startupHints)
 	}

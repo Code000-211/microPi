@@ -8,16 +8,17 @@
 
 <p align="center">
   <b>12–18× faster start</b> · <b>4–7× less CPU per turn</b> · <b>30–50% of Pi's memory</b> · fewer turns<br>
-  <sub>Harness cost against Pi 1.3.0 on Node, same scripted model. <a href="#benchmarks">How it was measured</a></sub>
+  <sub>Harness cost against Pi 1.3.0 on Node, same scripted model. <a href="#benchmarks">How it was measured</a> · <a href="https://code000-211.github.io/microPi/"><b>Interactive Demo</b></a></sub>
 </p>
 
 ---
 
 Most of a coding agent's time is the model, not the program around it. µPi works on the program anyway, because it
 decides **how many turns the model needs**: what it learns after an edit, how it waits for a build, how fast it finds
-code and how much context it sends again. And the program itself should cost next to nothing: µPi 0.2 is
+code and how much context it sends again. And the program itself should cost next to nothing: µPi 0.3.0 is
 **[PiG](https://github.com/MichaelKinsy/PiG)** (Pi in Go) with µPi's features built in, one executable with no
-runtime to install. Every claim below has a measurement, or says it has none.
+runtime to install. Explore the architecture and live feature walkthrough on the
+[interactive demo page](https://code000-211.github.io/microPi/). Every claim below has a measurement, or says it has none.
 
 ## What you get
 
@@ -444,6 +445,22 @@ run's time was the model's. So:
 </details>
 
 <details>
+<summary><b>Subagents and Native Workflows</b>: Hub, /grill-me, /plan, /goal, /teamwork, /deep</summary>
+
+### Subagents and Native Workflows
+
+µPi ships built-in in-process `builtin:subagents` and `builtin:workflows` extensions alongside PiG's stock built-ins (`builtin:mcp`, `builtin:codemode`, `builtin:tool-search`). Disable any built-in via `settings.json` (`"extensions": ["-builtin:workflows"]`).
+
+- **Subagent Hub (`alt+j` / `/jobs`)**: Spawn specialized child agents (`research`, `architect`, `implementer`, `challenger`, `verifier`, `orchestrator`) or custom roles via `invoke_subagent` and `define_subagent`. Parallel write-capable workers run in isolated git worktrees; communicate via `send_message`, inspect live trees and transcripts in the Hub, and press `m` to steer or `x` to stop a subagent tree.
+- **`/grill-me`**: Structured design interview using `ask_question` (multi-choice, multi-select, recommended choice, write-in `Other`, `Skip`), auto-exiting once a handoff decision is chosen.
+- **`/plan`**: Strict read-only planning mode (blocks `edit`, `write`, `powershell`, mutating `bash`, `define_subagent`, and write-capable subagents). Persists the plan artifact and prompts for approval (`Execute now`, `/goal`, `/teamwork`, or refine) once the turn settles.
+- **`/goal`**: Autonomous execution loop with persisted round, duration, and cost guardrails (`maxRounds`, `maxDurationMin`, `maxCostUSD`). `goal_complete` runs configured verification commands and an independent read-only `verifier` subagent (fail-closed) before finalizing.
+- **`/teamwork`**: 3-tier orchestration (read-only Sentinel, Orchestrator with shared task board `team_task_*` and `team_merge_worktree`, and parallel workers in isolated worktrees) with a bounded liveness watchdog.
+- **`/deep`**: Elevates thinking level and runs an independent `challenger` critic pass before settling (`/deep on|off|<prompt>`).
+
+</details>
+
+<details>
 <summary><b>Melious provider</b>: built-in provider with live prices</summary>
 
 ### Melious provider
@@ -463,10 +480,11 @@ Everything above is on by default.
 
 | Setting or variable | Effect |
 |---|---|
-| `compaction.maxContextTokens` | Cap for the compaction threshold (default 128000) |
+| `compaction.maxContextTokens` | Cap for the compaction threshold (default 128000; configurable live in `/settings` -> `Compaction limit`) |
+| `checks.enabled` | Toggle post-edit background compiler/linter checks live (configurable in `/settings` -> `Background checks`) |
 | `toolResultPruning` | Shortening old tool results: `enabled`, `triggerTokens` (40000), `keepRecent` (8), `minChars` (2000) |
 | `PI_PROJECT_SNAPSHOT=off` | No project listing in the system prompt |
-| `--remote <host>[:<folder>]`, `PI_REMOTE` | Start working on that machine (as `/remote`) |
+| `--remote <host>[:<folder>]`, `PI_REMOTE` | Start working on that machine (as `/remote`; dynamically hides local-only tools `grep`/`find`/`ls`/`project_search` and pauses local checks while connected) |
 | `PI_SSH_COMMAND` | The ssh program (default `ssh`) |
 | `PI_CHECKS` | `off`, or the background checks to keep (`go,cpp,rust,python,typescript,javascript,shell,luau,json,toml,yaml,rdna4-isa`, and the linters `js-lint,markdown,yaml-lint,luau-lint,cpp-lint`) |
 | `PI_CHECKS_WAIT` | Seconds a run that would end waits for the checks of its edits (default 30) |
@@ -475,7 +493,7 @@ Everything above is on by default.
 | `PI_RADISA`, `PI_RADISA_TIMEOUT`, `PI_RADISA_JOBS`, `RADISA_COMPILE_COMMANDS` | The RDNA4 check (above) |
 | `UPI_NODE_RUNTIME_SHARED=off` | Keep the extensions' Node side in the home folder instead of next to `upi` |
 | `MICROPI_USE_PI_DIRS=1` | Use Pi's `~/.pi` folders instead of `~/.micropi` |
-| `app.jobs.hub` keybinding | Opens the job hub (default `alt+j`) |
+| `app.jobs.hub` keybinding | Opens the job & subagent hub (default `alt+j`) |
 
 </details>
 

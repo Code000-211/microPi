@@ -4,8 +4,12 @@
 package micropiext
 
 import (
+	"os"
+	"path/filepath"
+
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 	"github.com/MichaelKinsy/PiG/coding/workflows"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
@@ -27,23 +31,44 @@ func BuiltInExtensions() []extension.InlineExtension {
 	}
 }
 
-// DesktopResourceLoaderOptions returns DefaultResourceLoaderOptions enabling microPi's
-// built-in extensions in microPi-Desktop while honoring `-builtin:subagents` / `-builtin:workflows`
-// exclusions in global or project settings.json.
+// DesktopResourceLoaderOptions returns DefaultResourceLoaderOptions enabling both PiG's stock
+// built-in extensions (codemode, tool-search, mcp) and microPi's native built-ins (subagents,
+// workflows) in microPi-Desktop while honoring `-builtin:*` exclusions in global or project settings.json.
 func DesktopResourceLoaderOptions(cwd, agentDir string) *coding.DefaultResourceLoaderOptions {
 	if agentDir == "" {
 		agentDir = coding.DefaultAgentDir()
 	}
+	var opts builtin.Options
+	if cacheDir, err := os.UserCacheDir(); err == nil {
+		opts.ConfigureCodemode(filepath.Join(cacheDir, "micropi", "wazero"))
+	}
+	opts.ConfigureMcp(agentDir, codingagent.ConfigDirName(), nil, nil)
+
+	stockEntries := builtin.All(opts)
+	allNames := make([]string, 0, len(stockEntries)+len(BuiltInNames))
+	allFactories := make([]extension.InlineExtension, 0, len(stockEntries)+len(BuiltInNames))
+	for _, entry := range stockEntries {
+		allNames = append(allNames, entry.Name)
+		allFactories = append(allFactories, extension.NamedInlineExtension{
+			Name:        entry.Name,
+			Factory:     entry.Factory,
+			Replaceable: entry.Replaceable,
+			Builtin:     true,
+		})
+	}
+	allNames = append(allNames, BuiltInNames...)
+	allFactories = append(allFactories, BuiltInExtensions()...)
+
 	sm := codingagent.NewSettingsManager(cwd, agentDir)
-	items, _ := packagemanager.ResolveBuiltinExtensions(sm, BuiltInNames)
-	paths := make([]string, 0, len(BuiltInNames))
+	items, _ := packagemanager.ResolveBuiltinExtensions(sm, allNames)
+	paths := make([]string, 0, len(allNames))
 	for _, item := range items {
 		if item.Enabled {
 			paths = append(paths, item.Path)
 		}
 	}
 	return &coding.DefaultResourceLoaderOptions{
-		ExtensionFactories:       BuiltInExtensions(),
+		ExtensionFactories:       allFactories,
 		AdditionalExtensionPaths: paths,
 	}
 }

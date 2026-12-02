@@ -40,6 +40,8 @@ func (a *Agent) createLoopConfig(skipInitialSteeringPoll bool) AgentLoopConfig {
 	transformContext := a.transformContext
 	beforeToolCallHooks, afterToolCallHooks := slices.Clone(a.opts.BeforeToolCallHooks), slices.Clone(a.opts.AfterToolCallHooks)
 	beforeToolCall, afterToolCall := a.BeforeToolCall, a.AfterToolCall
+	beforeToolCallOpaque := a.beforeToolCallOpaque
+	beforeToolCallEarlyChecks := slices.Clone(a.beforeToolCallEarlyChecks)
 	finishTurn, prepareRequest, prepareNextTurn := a.opts.FinishTurn, a.opts.PrepareRequest, a.nextTurnHook()
 	transformLLMMessages, prepareToolResult, sessionFile := a.opts.TransformLLMMessages, a.opts.PrepareToolResult, a.opts.SessionFile
 	a.stateMu.RUnlock()
@@ -53,6 +55,19 @@ func (a *Agent) createLoopConfig(skipInitialSteeringPoll bool) AgentLoopConfig {
 				return nil, nil
 			}
 			return current(ctx, turn)
+		}
+	}
+	// µPi: allow early tool execution when every registered before-tool-call hook was
+	// marked read-only transparent and its predicates hold for the turn.
+	var allowEarlyStart func() bool
+	if len(beforeToolCallHooks) > 0 && beforeToolCall == nil && !beforeToolCallOpaque {
+		allowEarlyStart = func() bool {
+			for _, check := range beforeToolCallEarlyChecks {
+				if !check() {
+					return false
+				}
+			}
+			return true
 		}
 	}
 	return AgentLoopConfig{
@@ -70,18 +85,19 @@ func (a *Agent) createLoopConfig(skipInitialSteeringPoll bool) AgentLoopConfig {
 			}
 			return a.steeringQueue.Drain()
 		},
-		GetFollowUpMessages: a.followUpQueue.Drain,
-		FinishTurn:          finishTurn,
-		PrepareRequest:      prepareRequest,
-		PrepareNextTurn:     prepareNextTurn,
-		ToolExecution:       toolExecution,
-		BeforeToolCall:      beforeToolCall,
-		AfterToolCall:       afterToolCall,
-		BeforeToolCallHooks: beforeToolCallHooks,
-		AfterToolCallHooks:  afterToolCallHooks,
-		PrepareToolResult:   prepareToolResult,
-		MaxTurns:            a.opts.MaxTurns,
-		SessionFile:         sessionFile,
+		GetFollowUpMessages:            a.followUpQueue.Drain,
+		FinishTurn:                     finishTurn,
+		PrepareRequest:                 prepareRequest,
+		PrepareNextTurn:                prepareNextTurn,
+		ToolExecution:                  toolExecution,
+		BeforeToolCall:                 beforeToolCall,
+		AfterToolCall:                  afterToolCall,
+		BeforeToolCallHooks:            beforeToolCallHooks,
+		AfterToolCallHooks:             afterToolCallHooks,
+		PrepareToolResult:              prepareToolResult,
+		MaxTurns:                       a.opts.MaxTurns,
+		SessionFile:                    sessionFile,
+		allowEarlyStartWithBeforeHooks: allowEarlyStart,
 	}
 }
 
@@ -316,6 +332,9 @@ type completedTurn struct {
 // (hard exit on an error or aborted response).
 func (r *loopRun) runTurn() (completedTurn, bool, error) {
 	early := newEarlyToolExecutor(r.toolCtx(), r.h)
+	// µPi: guarantee speculative early tool goroutines are canceled and joined even when
+	// an event sink, OnMessagePersist, or AfterEvent panics with runFailure.
+	defer early.cancelAll()
 	assistant, toolCalls, err := r.streamAssistantResponseWithEarly(early)
 	if err != nil {
 		early.cancelAll()

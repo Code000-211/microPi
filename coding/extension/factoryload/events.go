@@ -73,15 +73,19 @@ func onEvent[E any](a *api, event string, handler extension.ExtensionHandlerNoRe
 	return a.on(event, noResultCall(event, handler))
 }
 
-func onResult[E, R any](a *api, event string, handler func(ctx context.Context, evt E) (R, error)) func() {
-	return a.on(event, func(args ...any) (any, error) {
+func resultCall[E, R any](event string, handler func(ctx context.Context, evt E) (R, error)) extension.HandlerFn {
+	return func(args ...any) (any, error) {
 		evt, ctx, _, err := handlerEvent[E](event, args)
 		if err != nil {
 			return nil, err
 		}
 		result, err := handler(ctx, evt)
 		return resultOrNil(result), err
-	})
+	}
+}
+
+func onResult[E, R any](a *api, event string, handler func(ctx context.Context, evt E) (R, error)) func() {
+	return a.on(event, resultCall(event, handler))
 }
 
 func (a *api) OnProjectTrust(handler extension.ProjectTrustHandler) func() {
@@ -260,6 +264,15 @@ func (a *api) OnThinkingLevelSelect(handler extension.ExtensionHandlerNoResult[e
 
 func (a *api) OnToolCall(handler func(ctx context.Context, evt extension.ToolCallEvent) (extension.ToolCallEventResult, error)) func() {
 	return onResult(a, "tool_call", handler)
+}
+
+var _ extension.ReadOnlyTransparentToolCallRegistrar = (*api)(nil)
+
+// OnReadOnlyTransparentToolCall implements extension.ReadOnlyTransparentToolCallRegistrar.
+//
+// µPi: registers a read-only-transparent tool_call handler without expanding extension.API.
+func (a *api) OnReadOnlyTransparentToolCall(handler func(ctx context.Context, evt extension.ToolCallEvent) (extension.ToolCallEventResult, error)) func() {
+	return a.register("tool_call", resultCall("tool_call", handler), a.ext.AddReadOnlyTransparentEventHandler)
 }
 
 func (a *api) OnToolResult(handler func(ctx context.Context, evt extension.ToolResultEvent) (extension.ToolResultEventResult, error)) func() {

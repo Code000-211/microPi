@@ -60,6 +60,10 @@ type AgentLoopConfig struct {
 
 	// agentStarted is set when the owning Agent already emitted agent_start.
 	agentStarted bool
+
+	// µPi: allowEarlyStartWithBeforeHooks, when non-nil, reports whether all registered
+	// before-tool-call hooks are currently transparent for read-only EarlyStarter calls.
+	allowEarlyStartWithBeforeHooks func() bool
 }
 
 // loopHost is what one run reads and writes besides its transcript: the event sink, the tools, the stream function, and the owner's live state. A standalone run keeps these constant; the Agent supplies accessors for state that changes while a run is active.

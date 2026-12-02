@@ -15,6 +15,7 @@ import (
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/remote"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/tools"
 	"github.com/MichaelKinsy/PiG/internal/jsstring"
 	"github.com/MichaelKinsy/PiG/internal/nodeerrno"
@@ -233,6 +234,43 @@ func resolveModelFromItems(input string, items []tui.ModelSelectorItem) (string,
 	return match.Provider + "/" + match.ID, true
 }
 
+const remoteStatusKey = "pi-remote"
+
+func (m *InteractiveMode) remoteManager() *remote.Manager {
+	if session, ok := m.opts.SessionHandle.(interface{ Remote() *remote.Manager }); ok {
+		if mgr := session.Remote(); mgr != nil {
+			return mgr
+		}
+	}
+	return m.opts.Remote
+}
+
+// updateRemoteStatus updates the TUI footer status pill (`⇄ host:dir`) for SSH remote mode.
+// µPi: keeps the interactive footer synchronized with --remote, PI_REMOTE, and /remote.
+func (m *InteractiveMode) updateRemoteStatus() {
+	mgr := m.remoteManager()
+	text := ""
+	if mgr != nil {
+		if tgt, ok := mgr.Target(); ok {
+			t := tui.ActiveTheme()
+			label := tgt.Host
+			if tgt.Dir != "" {
+				label += ":" + tgt.Dir
+			}
+			text = t.Fg("accent", "⇄ "+label)
+		}
+	}
+	m.updateStatusOnOwner(func() {
+		if m.statusLine == nil {
+			return
+		}
+		m.statusLine.SetExtensionStatus(remoteStatusKey, text)
+		if m.tuiInst != nil {
+			m.requestRender()
+		}
+	})
+}
+
 // buildSlashContext assembles the SlashContext for one dispatch.
 // Accessors capture references to interactive state so handlers see
 // live values.
@@ -243,7 +281,13 @@ func (m *InteractiveMode) buildSlashContext(ctx context.Context) *SlashContext {
 	sc = &SlashContext{
 		BackgroundJobs: m.opts.BackgroundJobs,
 		OpenJobHub:     m.showJobHub,
-		Remote:         m.opts.Remote,
+		Remote:         m.remoteManager(),
+		OnRemoteChanged: func() {
+			if session, ok := m.opts.SessionHandle.(interface{ OnRemoteStateChanged() }); ok {
+				session.OnRemoteStateChanged()
+			}
+			m.updateRemoteStatus()
+		},
 		Append: func(s string) {
 			block := tui.NewMarkdown(s)
 			block.FinishStreaming()
@@ -1107,9 +1151,20 @@ func (m *InteractiveMode) buildSlashContext(ctx context.Context) *SlashContext {
 				// Sync the session's auto-compaction flag via settings.
 				// The session reads compaction settings dynamically from the
 				// settings manager, so UpdateGlobal (already done in settingsHandler)
-				// is sufficient. Also update the footer indicator.
+				// is sufficient. Also update the footer indicator and cancel stale compaction-ahead.
 				if m.statusLine != nil {
 					m.statusLine.SetAutoCompactEnabled(value == "true")
+				}
+				if session, ok := m.opts.SessionHandle.(interface{ OnCompactionSettingsChanged() }); ok {
+					session.OnCompactionSettingsChanged()
+				}
+			case "compaction-limit":
+				if session, ok := m.opts.SessionHandle.(interface{ OnCompactionSettingsChanged() }); ok {
+					session.OnCompactionSettingsChanged()
+				}
+			case "checks-enabled":
+				if session, ok := m.opts.SessionHandle.(interface{ SetChecksEnabledBool(bool) }); ok {
+					session.SetChecksEnabledBool(value == "true")
 				}
 			case "theme":
 				m.themeState.currentThemeSetting.Store(&value)

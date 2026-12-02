@@ -2094,7 +2094,7 @@
         },
         {
           color: 'teal', badge: '-60% size', title: 'Prompt-Cache-Safe Context Hygiene',
-          what: 'Three coordinated context optimizations — 128k cap, 8-step tool-result pruning, and background compaction-ahead — engineered specifically so the LLM provider prompt cache stays warm.',
+          what: 'Three coordinated context optimizations — configurable 128k compaction limit (compaction.maxContextTokens), 8-step tool-result pruning, and background compaction-ahead — engineered specifically so the LLM provider prompt cache stays warm.',
           problem: 'Large 1M context windows let sessions silently balloon to hundreds of KB per turn. Standard compaction then freezes the agent for 14–95 s, pays 54k uncached input tokens, and drops ~83% of task constraints.',
           solution: 'microPi prunes old tool outputs in 8-turn blocks (60% smaller requests), pre-builds compaction summaries in the background off the cached prefix (8.4k vs. 54k tokens), and pins your original task word-for-word.',
           steps: [
@@ -2182,7 +2182,7 @@
             '</div>' +
           '</div>' +
           '<div class="code-box">' +
-            '<div class="code-box-head mono"><span>' + escapeHtml(p.traceTitle) + '</span><span>upi 0.2</span></div>' +
+            '<div class="code-box-head mono"><span>' + escapeHtml(p.traceTitle) + '</span><span>upi 0.3.0</span></div>' +
             '<pre class="mono">' + p.traceHtml + '</pre>' +
           '</div>' +
           '<div class="callout">' +

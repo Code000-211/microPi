@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"time"
 	"unicode/utf8"
@@ -44,8 +45,33 @@ type WriteOperations struct {
 	Mkdir        func(string) error
 	ReadExisting func(string) (string, bool, error)
 
-	remoteActive func() bool
-	remoteBase   *WriteOperations
+	remoteActive    func() bool
+	remoteBase      *WriteOperations
+	resolveRemote   func(string) string
+	writeFileCtx    func(ctx context.Context, path, content string) error
+	mkdirCtx        func(ctx context.Context, dir string) error
+	readExistingCtx func(ctx context.Context, path string) (string, bool, error)
+}
+
+func (o WriteOperations) writeFile(ctx context.Context, p, content string) error {
+	if o.writeFileCtx != nil {
+		return o.writeFileCtx(ctx, p, content)
+	}
+	return o.WriteFile(p, content)
+}
+
+func (o WriteOperations) mkdir(ctx context.Context, dir string) error {
+	if o.mkdirCtx != nil {
+		return o.mkdirCtx(ctx, dir)
+	}
+	return o.Mkdir(dir)
+}
+
+func (o WriteOperations) readExisting(ctx context.Context, p string) (string, bool, error) {
+	if o.readExistingCtx != nil {
+		return o.readExistingCtx(ctx, p)
+	}
+	return o.ReadExisting(p)
 }
 
 // WriteTool creates or overwrites files.
@@ -57,18 +83,22 @@ type WriteTool struct {
 	Checks     *checks.BackgroundChecks
 }
 
-func (t *WriteTool) activeOperations() *WriteOperations {
-	if t.Operations != nil && t.Operations.remoteActive != nil && !t.Operations.remoteActive() {
-		return t.Operations.remoteBase
+func (t *WriteTool) activeOperations() (*WriteOperations, bool) {
+	ops := t.Operations
+	for ops != nil && ops.remoteActive != nil {
+		if ops.remoteActive() {
+			return ops, true
+		}
+		ops = ops.remoteBase
 	}
-	return t.Operations
+	return ops, false
 }
 
-func (t *WriteTool) operations() WriteOperations {
-	if active := t.activeOperations(); active != nil {
+func (t *WriteTool) operationsFor(active *WriteOperations) WriteOperations {
+	if active != nil {
 		return *active
 	}
-	return WriteOperations{WriteFile: writeFileString, Mkdir: func(path string) error { return os.MkdirAll(path, 0o755) }}
+	return WriteOperations{WriteFile: writeFileString, Mkdir: func(dir string) error { return os.MkdirAll(dir, 0o755) }}
 }
 
 // writeFileString is os.WriteFile(path, []byte(content), 0o644) without copying content: File.WriteString writes the string's bytes.
@@ -146,15 +176,19 @@ func (t *WriteTool) ReserveMutationOrder(rawParams json.RawMessage) (*agent.Muta
 	if t.Queue == nil {
 		return nil, false
 	}
+	if _, isRemote := t.activeOperations(); isRemote {
+		// µPi: skip local FileMutationQueue for remote paths so canonicalKey/os.Stat never probes local disk or fails with local EACCES.
+		return nil, false
+	}
 	var p writeReservation
 	if err := json.Unmarshal(NormalizeToolArguments(rawParams, FilePathAlias), &p); err != nil {
 		return nil, false
 	}
-	path, err := resolvePath(t.CWD, p.Path)
+	resolved, err := resolvePath(t.CWD, p.Path)
 	if err != nil {
 		return nil, false
 	}
-	ticket, err := t.Queue.Reserve(path)
+	ticket, err := t.Queue.Reserve(resolved)
 	if err != nil {
 		return nil, false
 	}
@@ -173,29 +207,41 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 	if err != nil {
 		return agent.AgentToolResult{}, err
 	}
-	path, err := resolvePath(cwd, p.Path)
-	if err != nil {
-		return agent.AgentToolResult{}, err
+
+	activeOps, isRemote := t.activeOperations()
+	var opPath, trackPath string
+	if isRemote {
+		// µPi: preserve remote ~ and relative paths without expanding local $HOME or joining local CWD.
+		opPath, trackPath = resolveRemoteToolPaths(p.Path, activeOps.resolveRemote)
+	} else {
+		resolved, err := resolvePath(cwd, p.Path)
+		if err != nil {
+			return agent.AgentToolResult{}, err
+		}
+		opPath, trackPath = resolved, resolved
 	}
 
-	activeOps := t.activeOperations()
-	ops := t.operations()
+	ops := t.operationsFor(activeOps)
+	queue := t.Queue
+	if isRemote {
+		queue = nil
+	}
 	var failure string
-	if err := runQueued(ctx, t.Queue, path, func() error {
+	if err := runQueued(ctx, queue, trackPath, func() error {
 		if ctx.Err() != nil {
 			failure = "Operation aborted"
 			return nil
 		}
 		if t.Tracker != nil {
 			if activeOps == nil {
-				if existingInfo, statErr := os.Stat(path); statErr == nil {
+				if existingInfo, statErr := os.Stat(trackPath); statErr == nil {
 					if ctx.Err() != nil {
 						failure = "Operation aborted"
 						return nil
 					}
 					mtimeMs := float64(existingInfo.ModTime().UnixNano()) / 1e6
-					if !t.Tracker.StateTracker().HasBeenRead(path) {
-						existingBytes, readErr := os.ReadFile(path)
+					if !t.Tracker.StateTracker().HasBeenRead(trackPath) {
+						existingBytes, readErr := os.ReadFile(trackPath)
 						if ctx.Err() != nil {
 							failure = "Operation aborted"
 							return nil
@@ -205,14 +251,14 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 							if !utf8.Valid(existingBytes) {
 								existing = string([]rune(existing))
 							}
-							t.Tracker.OnFileRead(path, existing, mtimeMs, cwd, existingBytes, true)
+							t.Tracker.OnFileRead(trackPath, existing, mtimeMs, cwd, existingBytes, true)
 							failure = unreadWriteRefusal(p.Path, existing)
 							return nil
 						}
 					}
 					var currentContent *string
-					if tracked, ok := t.Tracker.StateTracker().GetTrackedState(path); ok && (tracked.ContentComplete || t.Tracker.StateTracker().NeedsContentCompare(path, mtimeMs)) && existingInfo.Size() < 10<<20 {
-						if existingBytes, readErr := os.ReadFile(path); readErr == nil {
+					if tracked, ok := t.Tracker.StateTracker().GetTrackedState(trackPath); ok && (tracked.ContentComplete || t.Tracker.StateTracker().NeedsContentCompare(trackPath, mtimeMs)) && existingInfo.Size() < 10<<20 {
+						if existingBytes, readErr := os.ReadFile(trackPath); readErr == nil {
 							s := string(existingBytes)
 							currentContent = &s
 						}
@@ -221,43 +267,68 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 						failure = "Operation aborted"
 						return nil
 					}
-					if err := t.Tracker.AssertCanModifyExistingFile(path, &mtimeMs, currentContent); err != nil {
+					if err := t.Tracker.AssertCanModifyExistingFile(trackPath, &mtimeMs, currentContent); err != nil {
 						failure = err.Error()
 						return nil
 					}
 				}
-			} else if ops.ReadExisting != nil {
-				existing, exists, readErr := ops.ReadExisting(path)
+			} else if ops.readExistingCtx != nil || ops.ReadExisting != nil {
+				existing, exists, readErr := ops.readExisting(ctx, opPath)
 				if ctx.Err() != nil {
 					failure = "Operation aborted"
 					return nil
 				}
+				if isRemote && readErr != nil {
+					failure = readErr.Error()
+					return nil
+				}
 				if readErr == nil && exists {
-					if !t.Tracker.StateTracker().HasBeenRead(path) {
-						t.Tracker.OnFileRead(path, existing, float64(time.Now().UnixMilli()), cwd, []byte(existing), true)
+					if !t.Tracker.StateTracker().HasBeenRead(trackPath) {
+						trackCWD := cwd
+						if isRemote {
+							trackCWD = trackPath
+						}
+						t.Tracker.OnFileRead(trackPath, existing, float64(time.Now().UnixMilli()), trackCWD, []byte(existing), true)
 						failure = unreadWriteRefusal(p.Path, existing)
 						return nil
 					}
-					if err := t.Tracker.AssertCanModifyExistingFile(path, nil, &existing); err != nil {
+					if err := t.Tracker.AssertCanModifyExistingFile(trackPath, nil, &existing); err != nil {
 						failure = err.Error()
 						return nil
 					}
 				}
 			}
 		}
-		if err := ops.Mkdir(filepath.Dir(path)); err != nil {
-			failure = NodeFSError(err, "mkdir", filepath.Dir(path))
+		mkdirDir := filepath.Dir(opPath)
+		if isRemote {
+			mkdirDir = path.Dir(opPath)
+		}
+		if err := ops.mkdir(ctx, mkdirDir); err != nil {
+			if ctx.Err() != nil {
+				failure = "Operation aborted"
+				return nil
+			}
+			failure = NodeFSError(err, "mkdir", mkdirDir)
 			return nil
 		}
 		if ctx.Err() != nil {
 			failure = "Operation aborted"
 			return nil
 		}
-		if t.Checks != nil {
-			t.Checks.AwaitBaseline(ctx, path)
+		// µPi: gate local background checks dynamically on local execution and abort before writing if cancelled during baseline wait.
+		if t.Checks != nil && activeOps == nil {
+			t.Checks.AwaitBaseline(ctx, trackPath)
+			if ctx.Err() != nil {
+				failure = "Operation aborted"
+				return nil
+			}
 		}
-		if err := ops.WriteFile(path, p.Content); err != nil {
-			failure = NodeFSError(err, "open", path)
+		if err := ops.writeFile(ctx, opPath, p.Content); err != nil {
+			if ctx.Err() != nil {
+				failure = "Operation aborted"
+				return nil
+			}
+			failure = NodeFSError(err, "open", opPath)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -267,18 +338,18 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 		if t.Tracker != nil {
 			afterMtimeMs := float64(time.Now().UnixMilli())
 			if activeOps == nil {
-				if m, ok := statMtimeMs(path); ok {
+				if m, ok := statMtimeMs(trackPath); ok {
 					afterMtimeMs = m
 				}
 			}
 			t.Tracker.OnFileModified(filetracking.FileModifiedParams{
-				AbsolutePath: path,
+				AbsolutePath: trackPath,
 				NewContent:   p.Content,
 				NewMtimeMs:   afterMtimeMs,
 			})
 		}
-		if t.Checks != nil {
-			t.Checks.OnEdited(path)
+		if t.Checks != nil && activeOps == nil {
+			t.Checks.OnEdited(trackPath)
 		}
 		return nil
 	}); err != nil {

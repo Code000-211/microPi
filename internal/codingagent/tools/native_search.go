@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -69,8 +70,11 @@ type cachedTreeEntry struct {
 	// ignoreMtimes holds the ignore files the walk read (.gitignore, .ignore, git's info/exclude and global excludes) with their mtimes:
 	// editing one in place leaves its folder's mtime alone, so a revalidation checks them too.
 	ignoreMtimes map[string]int64
-	partial      bool
-	timestamp    time.Time
+	// µPi: ignoreKeys holds normalizeCacheKey forms of tracked ignore files and candidate git exclude files so
+	// NotifySearchFileTouched matches case-insensitively on Windows and catches newly created info/exclude files.
+	ignoreKeys map[string]struct{}
+	partial    bool
+	timestamp  time.Time
 }
 
 type cachedFileBuffer struct {
@@ -98,6 +102,22 @@ func normalizeCacheKey(p string) string {
 		return strings.ToLower(cleaned)
 	}
 	return cleaned
+}
+
+// µPi: isPathWithin reports whether normalized path equals dir or lies underneath dir,
+// handling filesystem and volume roots (e.g. "/" or "c:\") that already end with a separator.
+func isPathWithin(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	if path == dir {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(dir, sep) {
+		return strings.HasPrefix(path, dir)
+	}
+	return strings.HasPrefix(path, dir+sep)
 }
 
 // ClearNativeSearchCache clears both the file tree cache and content cache.
@@ -152,16 +172,36 @@ func NotifySearchFileTouched(filePath string, content []byte, mtime time.Time) {
 		removeContentLocked(key)
 	}
 
+	base := filepath.Base(key)
+	isIgnoreName := base == ".gitignore" || base == ".ignore" || base == ".fdignore"
+	ignoreDir := ""
+	if isIgnoreName {
+		ignoreDir = filepath.Dir(key)
+	}
 	for tk, tree := range treeCache {
-		if _, known := tree.knownAbsKeys[key]; known {
+		// µPi: editing an existing ignore file in place (or creating/editing .git/info/exclude) leaves it in
+		// knownAbsKeys or outside rootKey; match normalized ignoreKeys so Windows path casing cannot miss.
+		if _, tracked := tree.ignoreKeys[key]; tracked {
+			delete(treeCache, tk)
 			continue
 		}
-		if key != tree.rootKey && !strings.HasPrefix(key, tree.rootKey+string(filepath.Separator)) {
+		// µPi: creating or touching an ancestor .gitignore/.ignore/.fdignore affects cached subdirectory trees
+		// even when that ignore file did not exist during the initial walk.
+		if isIgnoreName && isPathWithin(tree.rootKey, ignoreDir) {
+			delete(treeCache, tk)
 			continue
+		}
+		if !isPathWithin(key, tree.rootKey) {
+			continue
+		}
+		if !isIgnoreName {
+			if _, known := tree.knownAbsKeys[key]; known {
+				continue
+			}
 		}
 		underIgnored := false
 		for igDir := range tree.ignoredDirKeys {
-			if key == igDir || strings.HasPrefix(key, igDir+string(filepath.Separator)) {
+			if isPathWithin(key, igDir) {
 				underIgnored = true
 				break
 			}
@@ -239,6 +279,22 @@ func contentCacheAdmitsLocked(n int64, now time.Time) bool {
 // readBufPool holds buffers for files a search reads without caching them.
 var readBufPool = sync.Pool{New: func() any { b := make([]byte, 0, 64<<10); return &b }}
 
+type grepWorkerBuf struct {
+	evs     []nativeGrepEvent
+	lineBuf []byte
+}
+
+// µPi: pool per-worker event and line buffers in parallel nativeGrep so large context windows reuse
+// backing storage instead of reallocating slices per file on every run.
+var grepWorkerBufPool = sync.Pool{
+	New: func() any {
+		return &grepWorkerBuf{
+			evs:     make([]nativeGrepEvent, 0, 1024),
+			lineBuf: make([]byte, 0, 64<<10),
+		}
+	},
+}
+
 // readWholeFile reads the size bytes of f into buf's storage when it is large enough, else into a new buffer.
 func readWholeFile(f *os.File, size int64, buf []byte) ([]byte, error) {
 	if int64(cap(buf)) < size+1 {
@@ -264,10 +320,9 @@ func readWholeFile(f *os.File, size int64, buf []byte) ([]byte, error) {
 // ─── Ignore & Git Repository Discovery ───────────────────────────────────────
 
 type taggedIgnoreRule struct {
-	patterns []string
-	isGit    bool
-	root     string
-	rules    []ignorerules.Rule
+	isGit bool
+	root  string
+	rules []ignorerules.Rule
 }
 
 func readSmallFile(path string) (string, bool) {
@@ -307,23 +362,22 @@ func recordIgnoreFileMtimes(into map[string]int64, paths ...string) {
 	}
 }
 
-func excludeFileOf(repoDir string) string {
+// µPi: excludeCandidatesOf returns candidate git info/exclude paths in precedence order
+// (worktree commondir before per-worktree gitdir) without requiring them to already exist,
+// so walkTree can track both existing files and info directories for newly created excludes.
+func excludeCandidatesOf(repoDir string) []string {
 	dotGit := filepath.Join(repoDir, ".git")
 	info, err := os.Stat(dotGit)
 	if err != nil {
-		return ""
+		return nil
 	}
 	if info.IsDir() {
-		p := filepath.Join(dotGit, "info", "exclude")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-		return ""
+		return []string{filepath.Join(dotGit, "info", "exclude")}
 	}
 	// .git is a file (worktree / submodule): "gitdir: <path>"
 	content, ok := readSmallFile(dotGit)
 	if !ok {
-		return ""
+		return nil
 	}
 	var gitDir string
 	for line := range strings.SplitSeq(content, "\n") {
@@ -334,28 +388,23 @@ func excludeFileOf(repoDir string) string {
 		}
 	}
 	if gitDir == "" {
-		return ""
+		return nil
 	}
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(repoDir, gitDir)
 	}
+	var cands []string
 	if commonRaw, ok := readSmallFile(filepath.Join(gitDir, "commondir")); ok {
 		common := strings.TrimSpace(commonRaw)
 		if common != "" {
 			if !filepath.IsAbs(common) {
 				common = filepath.Join(gitDir, common)
 			}
-			p := filepath.Join(common, "info", "exclude")
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
+			cands = append(cands, filepath.Join(common, "info", "exclude"))
 		}
 	}
-	p := filepath.Join(gitDir, "info", "exclude")
-	if _, err := os.Stat(p); err == nil {
-		return p
-	}
-	return ""
+	cands = append(cands, filepath.Join(gitDir, "info", "exclude"))
+	return cands
 }
 
 func globalExcludesFile() string {
@@ -404,7 +453,9 @@ func globalExcludesFile() string {
 	return ""
 }
 
-func loadIgnorePatternsFromFile(path, prefix string) []string {
+// µPi: passes raw non-comment lines to ignorerules.AppendPatterns without stripping leading `/` or `\!`,
+// because each taggedIgnoreRule is rooted at the ignore file's own directory.
+func loadIgnorePatternsFromFile(path string) []string {
 	content, ok := readSmallFile(path)
 	if !ok {
 		return nil
@@ -412,61 +463,48 @@ func loadIgnorePatternsFromFile(path, prefix string) []string {
 	var patterns []string
 	for line := range strings.SplitSeq(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || (strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, `\#`)) {
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		pat := line
-		negated := false
-		if rest, ok := strings.CutPrefix(pat, "!"); ok {
-			negated, pat = true, rest
-		} else if strings.HasPrefix(pat, `\!`) {
-			pat = pat[1:]
-		}
-		pat = strings.TrimPrefix(pat, "/")
-		if prefix != "" {
-			pat = prefix + pat
-		}
-		if negated {
-			pat = "!" + pat
-		}
-		patterns = append(patterns, pat)
+		patterns = append(patterns, line)
 	}
 	return patterns
 }
 
 // isIgnoredByStack is asked only by walkTree, which does not enter ignored directories, so each layer matches the entry alone
-// (ignorerules.IgnoredInWalk).
+// (ignorerules.MatchInWalk).
+// µPi: tri-state matching lets later layers (.ignore after .gitignore, or child ignore files after parent ones) negate earlier ignores
+// without an unrelated layer (MatchNone) clearing the ignored state.
 func isIgnoredByStack(absPath string, isDir bool, stack []taggedIgnoreRule) bool {
 	ignored := false
 	for _, layer := range stack {
 		if len(layer.rules) == 0 {
 			continue
 		}
-		if ignorerules.IgnoredInWalk(absPath, isDir, layer.root, layer.rules) {
+		switch ignorerules.MatchInWalk(absPath, isDir, layer.root, layer.rules) {
+		case ignorerules.MatchIgnored:
 			ignored = true
+		case ignorerules.MatchNegated:
+			ignored = false
 		}
 	}
 	return ignored
 }
 
-func appendIgnoreLayer(stack []taggedIgnoreRule, dir, baseRoot string, includeGit bool) []taggedIgnoreRule {
-	relDir, err := filepath.Rel(baseRoot, dir)
-	if err != nil {
-		return stack
-	}
-	prefix := ""
-	if relDir != "." {
-		prefix = filepath.ToSlash(relDir) + "/"
-	}
+// µPi: each ignore file layer is rooted at dir (its own directory) rather than baseRoot+prefix so anchored patterns
+// (`/dist/`, `/*`) stay anchored to dir and unanchored patterns (`*.log`, `!important.log`) apply at any depth under dir.
+func appendIgnoreLayer(stack []taggedIgnoreRule, dir string, includeGit bool) []taggedIgnoreRule {
 	if includeGit {
-		if pats := loadIgnorePatternsFromFile(filepath.Join(dir, ".gitignore"), prefix); len(pats) > 0 {
-			rules := ignorerules.AppendPatterns(nil, pats)
-			stack = append(stack, taggedIgnoreRule{isGit: true, root: baseRoot, rules: rules})
+		if pats := loadIgnorePatternsFromFile(filepath.Join(dir, ".gitignore")); len(pats) > 0 {
+			if rules := ignorerules.AppendPatterns(nil, pats); len(rules) > 0 {
+				stack = append(stack, taggedIgnoreRule{isGit: true, root: dir, rules: rules})
+			}
 		}
 	}
-	if pats := loadIgnorePatternsFromFile(filepath.Join(dir, ".ignore"), prefix); len(pats) > 0 {
-		rules := ignorerules.AppendPatterns(nil, pats)
-		stack = append(stack, taggedIgnoreRule{isGit: false, root: baseRoot, rules: rules})
+	if pats := loadIgnorePatternsFromFile(filepath.Join(dir, ".ignore")); len(pats) > 0 {
+		if rules := ignorerules.AppendPatterns(nil, pats); len(rules) > 0 {
+			stack = append(stack, taggedIgnoreRule{isGit: false, root: dir, rules: rules})
+		}
 	}
 	return stack
 }
@@ -501,7 +539,7 @@ func getCachedTree(ctx context.Context, root string, requireGit bool) (*cachedTr
 		if !changedSince && now.Sub(cachedAt) < treeCacheVerifyWindow {
 			return cached, nil
 		}
-		valid := !(changedSince && cached.partial)
+		valid := !changedSince || !cached.partial
 		if valid {
 			for _, mtimes := range []map[string]int64{cached.dirMtimes, cached.ignoreMtimes} {
 				for path, prevMtime := range mtimes {
@@ -549,27 +587,68 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 
 	var initRules []taggedIgnoreRule
 	ignoreMtimes := make(map[string]int64)
+	ignoreKeys := make(map[string]struct{})
+	dirMtimes := make(map[string]int64)
+	recordDirMtime := func(dir string) {
+		if len(dirMtimes) >= maxVerifiedDirs {
+			return
+		}
+		if fi, err := os.Stat(dir); err == nil {
+			dirMtimes[dir] = fi.ModTime().UnixNano()
+		}
+	}
+	recordIgnoreKey := func(path string) {
+		if path == "" {
+			return
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			ignoreKeys[normalizeCacheKey(abs)] = struct{}{}
+			return
+		}
+		ignoreKeys[normalizeCacheKey(path)] = struct{}{}
+	}
 	if inGit {
-		recordIgnoreFileMtimes(ignoreMtimes, globalExcludesFile(), excludeFileOf(repo))
 		if gex := globalExcludesFile(); gex != "" {
-			if pats := loadIgnorePatternsFromFile(gex, ""); len(pats) > 0 {
-				initRules = append(initRules, taggedIgnoreRule{isGit: true, root: top, rules: ignorerules.AppendPatterns(nil, pats)})
+			recordIgnoreFileMtimes(ignoreMtimes, gex)
+			if pats := loadIgnorePatternsFromFile(gex); len(pats) > 0 {
+				if rules := ignorerules.AppendPatterns(nil, pats); len(rules) > 0 {
+					initRules = append(initRules, taggedIgnoreRule{isGit: true, root: top, rules: rules})
+				}
 			}
 		}
-		if rex := excludeFileOf(repo); rex != "" {
-			if pats := loadIgnorePatternsFromFile(rex, ""); len(pats) > 0 {
-				initRules = append(initRules, taggedIgnoreRule{isGit: true, root: top, rules: ignorerules.AppendPatterns(nil, pats)})
+		// µPi: record candidate .git/info/exclude keys and existing info directories before walking
+		// descendants so newly created exclude files invalidate cached trees cleanly.
+		var rex string
+		for _, cand := range excludeCandidatesOf(repo) {
+			recordIgnoreKey(cand)
+			recordDirMtime(filepath.Dir(cand))
+			if rex == "" {
+				if fi, err := os.Stat(cand); err == nil {
+					rex = cand
+					ignoreMtimes[cand] = fi.ModTime().UnixNano()
+				}
+			}
+		}
+		if rex != "" {
+			if pats := loadIgnorePatternsFromFile(rex); len(pats) > 0 {
+				if rules := ignorerules.AppendPatterns(nil, pats); len(rules) > 0 {
+					initRules = append(initRules, taggedIgnoreRule{isGit: true, root: top, rules: rules})
+				}
 			}
 		}
 		// Ancestor .gitignore and .ignore from repo down to root's parent.
 		if rel, err := filepath.Rel(repo, root); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 			parts := strings.Split(filepath.ToSlash(rel), "/")
 			cur := repo
-			initRules = appendIgnoreLayer(initRules, cur, top, applyGit)
+			// µPi: record visited ancestor directories in dirMtimes before walking descendants so
+			// newly created ancestor .gitignore/.ignore files invalidate cached subdirectory trees on revalidation.
+			recordDirMtime(cur)
+			initRules = appendIgnoreLayer(initRules, cur, applyGit)
 			recordIgnoreFileMtimes(ignoreMtimes, filepath.Join(cur, ".gitignore"), filepath.Join(cur, ".ignore"))
 			for i := 0; i < len(parts)-1; i++ {
 				cur = filepath.Join(cur, parts[i])
-				initRules = appendIgnoreLayer(initRules, cur, top, applyGit)
+				recordDirMtime(cur)
+				initRules = appendIgnoreLayer(initRules, cur, applyGit)
 				recordIgnoreFileMtimes(ignoreMtimes, filepath.Join(cur, ".gitignore"), filepath.Join(cur, ".ignore"))
 			}
 		}
@@ -589,12 +668,9 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 		ignoredFiles []walkEntry
 		knownAbs     = make(map[string]struct{})
 		ignoredDirs  = make(map[string]struct{})
-		dirMtimes    = make(map[string]int64)
 	)
 
-	if fi, err := os.Stat(root); err == nil {
-		dirMtimes[root] = fi.ModTime().UnixNano()
-	}
+	recordDirMtime(root)
 
 	queue := []dirTask{{abs: root, rel: "", rules: initRules, gitRoot: top, inGit: inGit}}
 
@@ -619,6 +695,10 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 				curGitRoot := t.gitRoot
 				curInGit := t.inGit
 
+				var localExcludeCands []string
+				var localMtimes [][2]any
+				var nestedRex string
+				var nestedRexMtime int64
 				// Check nested .git in subdirectory.
 				if t.rel != "" {
 					if _, err := os.Stat(filepath.Join(t.abs, ".git")); err == nil {
@@ -631,19 +711,33 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 						rules = filtered
 						curGitRoot = t.abs
 						curInGit = true
-						if rex := excludeFileOf(t.abs); rex != "" {
-							if pats := loadIgnorePatternsFromFile(rex, ""); len(pats) > 0 {
-								rules = append(rules, taggedIgnoreRule{isGit: true, root: curGitRoot, rules: ignorerules.AppendPatterns(nil, pats)})
+						localExcludeCands = excludeCandidatesOf(t.abs)
+						for _, cand := range localExcludeCands {
+							if fi, err := os.Stat(filepath.Dir(cand)); err == nil {
+								localMtimes = append(localMtimes, [2]any{filepath.Dir(cand), fi.ModTime().UnixNano()})
+							}
+							if nestedRex == "" {
+								if fi, err := os.Stat(cand); err == nil {
+									nestedRex = cand
+									nestedRexMtime = fi.ModTime().UnixNano()
+								}
+							}
+						}
+						if nestedRex != "" {
+							if pats := loadIgnorePatternsFromFile(nestedRex); len(pats) > 0 {
+								if r := ignorerules.AppendPatterns(nil, pats); len(r) > 0 {
+									rules = append(rules, taggedIgnoreRule{isGit: true, root: curGitRoot, rules: r})
+								}
 							}
 						}
 					}
 				}
 
-				rules = appendIgnoreLayer(rules, t.abs, curGitRoot, !requireGit || curInGit)
+				rules = appendIgnoreLayer(rules, t.abs, !requireGit || curInGit)
 				localIgnoreFiles := make(map[string]int64, 2)
 				recordIgnoreFileMtimes(localIgnoreFiles, filepath.Join(t.abs, ".gitignore"), filepath.Join(t.abs, ".ignore"))
-				if curGitRoot == t.abs && t.rel != "" {
-					recordIgnoreFileMtimes(localIgnoreFiles, excludeFileOf(t.abs))
+				if nestedRex != "" {
+					localIgnoreFiles[nestedRex] = nestedRexMtime
 				}
 
 				dirEntries, err := os.ReadDir(t.abs)
@@ -655,7 +749,6 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 				var localIgnored []walkEntry
 				var localSubdirs []dirTask
 				var localIgDirs []string
-				var localMtimes [][2]any
 
 				for _, de := range dirEntries {
 					name := de.Name()
@@ -723,12 +816,19 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 				for path, mtime := range localIgnoreFiles {
 					ignoreMtimes[path] = mtime
 				}
+				for _, cand := range localExcludeCands {
+					recordIgnoreKey(cand)
+				}
 				nextTasks = append(nextTasks, localSubdirs...)
 				mu.Unlock()
 			}(task)
 		}
 		wg.Wait()
 		queue = append(queue, nextTasks...)
+	}
+
+	for path := range ignoreMtimes {
+		recordIgnoreKey(path)
 	}
 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
@@ -752,6 +852,7 @@ func walkTree(ctx context.Context, root string, requireGit bool) (*cachedTreeEnt
 		ignoredDirKeys: ignoredDirs,
 		dirMtimes:      dirMtimes,
 		ignoreMtimes:   ignoreMtimes,
+		ignoreKeys:     ignoreKeys,
 		partial:        len(dirMtimes) >= maxVerifiedDirs,
 		timestamp:      time.Now(),
 	}, nil
@@ -1051,17 +1152,19 @@ func scoreFuzzyPathFallback(pathStr, qLower string, qMask uint32) int {
 			}
 
 			bonus := 0
-			if i == baseStart {
+			switch {
+			case i == baseStart:
 				bonus = 50
-			} else if prevMatch != -1 && i == prevMatch+1 {
+			case prevMatch != -1 && i == prevMatch+1:
 				bonus = 35
-			} else if i > 0 {
+			case i > 0:
 				prev := pathStr[i-1]
-				if prev == '/' || prev == '_' || prev == '-' || prev == '.' {
+				switch {
+				case prev == '/' || prev == '_' || prev == '-' || prev == '.':
 					bonus = 28
-				} else if prev >= 'a' && prev <= 'z' && pc >= 'A' && pc <= 'Z' {
+				case prev >= 'a' && prev <= 'z' && pc >= 'A' && pc <= 'Z':
 					bonus = 24
-				} else if i >= baseStart {
+				case i >= baseStart:
 					bonus = 15
 				}
 			}
@@ -1258,6 +1361,9 @@ type nativeGrepEvent struct {
 	lineNumber int
 	lineText   []byte
 	isMatch    bool
+	// µPi: set when a worker demotes an over-limit match inside trailing context to context,
+	// so parallel nativeGrep sets matchLimitReached before emit (matching sequential nativeGrep).
+	demotedMatch bool
 }
 
 type lineMatcher interface {
@@ -1326,7 +1432,7 @@ func indexFoldASCII(haystack, needle []byte) int {
 
 func (m *literalBytesMatcher) prefilter(buf []byte) bool {
 	if !m.ignoreCase {
-		return bytes.Index(buf, m.needle) >= 0
+		return bytes.Contains(buf, m.needle)
 	}
 	if m.ascii {
 		return indexFoldASCII(buf, m.needle) >= 0
@@ -1336,7 +1442,7 @@ func (m *literalBytesMatcher) prefilter(buf []byte) bool {
 
 func (m *literalBytesMatcher) matchLine(line []byte) bool {
 	if !m.ignoreCase {
-		return bytes.Index(line, m.needle) >= 0
+		return bytes.Contains(line, m.needle)
 	}
 	if m.ascii {
 		return indexFoldASCII(line, m.needle) >= 0
@@ -1360,60 +1466,79 @@ func foldsBeyondASCII(buf []byte) bool {
 	return bytes.Contains(buf, []byte("\u212a")) || bytes.Contains(buf, []byte("\u017f"))
 }
 
-func requiredLiteral(pat string) []byte {
-	// Extract longest literal run >= 3 chars outside groups/alternations/quantifiers/classes.
+// µPi: extract the longest required ASCII literal (>= 3 bytes) from the parsed RE2 AST so
+// quantifiers ({m,n}, ?, *, +), classes ([...], \p{...}), escapes (\xNN, \Q...\E), and
+// alternations follow Go regexp's exact syntax instead of ad-hoc scanning.
+// The bool reports whether any byte in the returned literal is case-folded by the regex
+// (including inline (?i) or two-case classes like [Hh] rewritten by regexp/syntax).
+func requiredLiteral(expr string) ([]byte, bool) {
+	parsed, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return nil, false
+	}
 	var best, cur []byte
+	var bestFold, curFold bool
 	flush := func() {
-		if len(cur) > len(best) {
+		if len(cur) > len(best) || (len(cur) == len(best) && bestFold && !curFold) {
 			best = append([]byte(nil), cur...)
+			bestFold = curFold
 		}
 		cur = cur[:0]
+		curFold = false
 	}
-	depth := 0
-	inClass := false
-	for i := 0; i < len(pat); i++ {
-		c := pat[i]
-		if c == '\\' && i+1 < len(pat) {
-			flush()
-			i++
-			continue
-		}
-		if inClass {
-			if c == ']' {
-				inClass = false
+	const maxRepeatExpand = 16
+	var walk func(*syntax.Regexp)
+	walk = func(node *syntax.Regexp) {
+		switch node.Op {
+		case syntax.OpLiteral:
+			litFold := node.Flags&syntax.FoldCase != 0
+			for _, r := range node.Rune {
+				if r < 0x80 {
+					cur = append(cur, byte(r))
+					if litFold {
+						curFold = true
+					}
+				} else {
+					flush()
+				}
 			}
-			continue
-		}
-		switch c {
-		case '[':
-			flush()
-			inClass = true
-		case '(':
-			flush()
-			depth++
-		case ')':
-			flush()
-			if depth > 0 {
-				depth--
+		case syntax.OpConcat:
+			for _, sub := range node.Sub {
+				walk(sub)
 			}
-		case '|', '^', '$', '.', '*', '+', '?', '{', '}':
-			if (c == '*' || c == '+' || c == '?' || c == '{') && len(cur) > 0 {
-				cur = cur[:len(cur)-1]
+		case syntax.OpCapture:
+			if len(node.Sub) > 0 {
+				walk(node.Sub[0])
+			}
+		case syntax.OpPlus:
+			flush()
+			if len(node.Sub) > 0 {
+				walk(node.Sub[0])
+			}
+			flush()
+		case syntax.OpRepeat:
+			flush()
+			if node.Min >= 1 && len(node.Sub) > 0 {
+				sub := node.Sub[0]
+				if sub.Op == syntax.OpLiteral {
+					for range min(node.Min, maxRepeatExpand) {
+						walk(sub)
+					}
+				} else {
+					walk(sub)
+				}
 			}
 			flush()
 		default:
-			if depth == 0 && c < 0x80 {
-				cur = append(cur, c)
-			} else {
-				flush()
-			}
+			flush()
 		}
 	}
+	walk(parsed)
 	flush()
 	if len(best) >= 3 {
-		return best
+		return best, bestFold
 	}
-	return nil
+	return nil, false
 }
 
 func (m *regexLineMatcher) prefilter(buf []byte) bool {
@@ -1423,7 +1548,7 @@ func (m *regexLineMatcher) prefilter(buf []byte) bool {
 	if m.fold {
 		return indexFoldASCII(buf, m.pre) >= 0 || foldsBeyondASCII(buf)
 	}
-	return bytes.Index(buf, m.pre) >= 0
+	return bytes.Contains(buf, m.pre)
 }
 
 func (m *regexLineMatcher) matchLine(line []byte) bool {
@@ -1467,14 +1592,10 @@ func buildLineMatcher(pattern string, ignoreCase, literal bool) (lineMatcher, er
 		b := []byte(body)
 		return &literalBytesMatcher{needle: b, ascii: isASCIIBytes(b)}, nil
 	}
-	var pre []byte
-	if !strings.Contains(body, "|") {
-		// With fold, the literal is searched for ignoring ASCII case (µPi: before, a case-insensitive regex had no prefilter and ran on
-		// every line: 4.5 s for a rare word over 27,000 files, rg 0.1 s).
-		pre = requiredLiteral(body)
-	}
-	// An inline flag group ("ab(?i)cd") may turn case-insensitive matching on for the literal: it is then searched for ignoring case.
-	return &regexLineMatcher{re: re, pre: pre, fold: fold || strings.Contains(body, "(?")}, nil
+	// With fold, the literal is searched for ignoring ASCII case (µPi: before, a case-insensitive regex had no prefilter and ran on
+	// every line: 4.5 s for a rare word over 27,000 files, rg 0.1 s).
+	pre, preFold := requiredLiteral(expr)
+	return &regexLineMatcher{re: re, pre: pre, fold: preFold}, nil
 }
 
 func nativeGrep(ctx context.Context, opts nativeGrepOpts, emit func(nativeGrepEvent) (stop bool)) (matchCount int, matchLimitReached bool, err error) {
@@ -1519,23 +1640,60 @@ func nativeGrep(ctx context.Context, opts nativeGrepOpts, emit func(nativeGrepEv
 			events []nativeGrepEvent
 			limit  bool
 		}
-		results := make([]fileBatch, len(files))
 		// Process files in ordered chunks to bound memory and stop early once Limit is reached.
+		// µPi: preserve trailing context of the Limit-th match and set matchLimitReached only when
+		// match Limit+1 actually exists (matching sequential nativeGrep and executeRipgrep).
 		chunkSize := max(workers*4, 16)
+		limitHit := false
+		var lastFile string
+		lastMatchLine := 0
+		workerBufs := make([]*grepWorkerBuf, workers)
+		releaseWorkerBufs := func() {
+			for i, wb := range workerBufs {
+				if wb == nil {
+					continue
+				}
+				workerBufs[i] = nil
+				if cap(wb.evs) <= 65536 && cap(wb.lineBuf) <= 4<<20 {
+					clear(wb.evs)
+					wb.evs = wb.evs[:0]
+					wb.lineBuf = wb.lineBuf[:0]
+					grepWorkerBufPool.Put(wb)
+				}
+			}
+		}
+		defer releaseWorkerBufs()
 		for base := 0; base < len(files); base += chunkSize {
 			if ctx.Err() != nil {
 				return matchCount, matchLimitReached, ctx.Err()
 			}
 			end := min(base+chunkSize, len(files))
+			startMatchCount := matchCount
+			probing := limitHit
+			fileOpts := opts
+			if probing {
+				fileOpts.Context = 0
+			}
+			var chunkResults []fileBatch
+			if !probing {
+				chunkResults = make([]fileBatch, end-base)
+			}
+			var probeFound atomic.Bool
+			workerCtx := ctx
+			var cancelProbe context.CancelFunc
+			if probing {
+				workerCtx, cancelProbe = context.WithCancel(ctx)
+			}
 			var nextIdx sync.Mutex
 			cursor := base
 			var wg sync.WaitGroup
 			wg.Add(workers)
-			for range workers {
-				go func() {
+			for w := range workers {
+				go func(workerID int) {
 					defer wg.Done()
+					var wb *grepWorkerBuf
 					for {
-						if ctx.Err() != nil {
+						if workerCtx.Err() != nil || (probing && probeFound.Load()) {
 							return
 						}
 						nextIdx.Lock()
@@ -1545,48 +1703,100 @@ func nativeGrep(ctx context.Context, opts nativeGrepOpts, emit func(nativeGrepEv
 						if idx >= end {
 							return
 						}
-						var evs []nativeGrepEvent
-						// The lines are copied (a pooled read buffer is reused once grepOneFile returns) into one growing buffer per file, not
-						// one allocation per line: 200 lines of context cost about what 2 do. A slice taken before the buffer grows keeps the old
-						// array alive and unchanged.
-						var lineBuf []byte
-						localCount := 0
+						localCount := startMatchCount
 						localLimit := false
-						_, _ = grepOneFile(ctx, files[idx].abs, matcher, opts, &localCount, &localLimit, func(ev nativeGrepEvent) bool {
-							start := len(lineBuf)
-							lineBuf = append(lineBuf, ev.lineText...)
-							ev.lineText = lineBuf[start:len(lineBuf):len(lineBuf)]
-							evs = append(evs, ev)
-							return matchCount+localCount >= opts.Limit
+						if probing {
+							_, _ = grepOneFile(workerCtx, files[idx].abs, matcher, fileOpts, &localCount, &localLimit, func(nativeGrepEvent) bool {
+								return true
+							})
+							if localLimit {
+								probeFound.Store(true)
+								cancelProbe()
+								return
+							}
+							continue
+						}
+						evStart := 0
+						if wb != nil {
+							evStart = len(wb.evs)
+						}
+						// The lines are copied (a pooled read buffer is reused once grepOneFile returns) into one pooled buffer per worker,
+						// not one allocation per line: 200 lines of context cost about what 2 do. A slice taken before the buffer grows keeps
+						// the old array alive and unchanged.
+						_, _ = grepOneFile(workerCtx, files[idx].abs, matcher, fileOpts, &localCount, &localLimit, func(ev nativeGrepEvent) bool {
+							if wb == nil {
+								wb = grepWorkerBufPool.Get().(*grepWorkerBuf)
+								workerBufs[workerID] = wb
+							}
+							start := len(wb.lineBuf)
+							wb.lineBuf = append(wb.lineBuf, ev.lineText...)
+							ev.lineText = wb.lineBuf[start:len(wb.lineBuf):len(wb.lineBuf)]
+							wb.evs = append(wb.evs, ev)
+							return false
 						})
+						var evs []nativeGrepEvent
+						if wb != nil && len(wb.evs) > evStart {
+							evs = wb.evs[evStart:len(wb.evs):len(wb.evs)]
+						}
 						if len(evs) > 0 || localLimit {
-							results[idx] = fileBatch{events: evs, limit: localLimit}
+							chunkResults[idx-base] = fileBatch{events: evs, limit: localLimit}
 						}
 					}
-				}()
+				}(w)
 			}
 			wg.Wait()
+			if cancelProbe != nil {
+				cancelProbe()
+			}
 			if ctx.Err() != nil {
 				return matchCount, matchLimitReached, ctx.Err()
 			}
-			for i := base; i < end; i++ {
-				for _, ev := range results[i].events {
-					if ev.isMatch {
-						if matchCount >= opts.Limit {
-							matchLimitReached = true
+			if probing {
+				if probeFound.Load() {
+					return matchCount, true, nil
+				}
+				continue
+			}
+			for i := range chunkResults {
+				for _, ev := range chunkResults[i].events {
+					if !limitHit {
+						if ev.isMatch {
+							matchCount++
+							if matchCount >= opts.Limit {
+								limitHit = true
+								lastFile = ev.absPath
+								lastMatchLine = ev.lineNumber
+							}
+						}
+						if emit(ev) {
 							return matchCount, matchLimitReached, nil
 						}
-						matchCount++
+						continue
 					}
-					if emit(ev) {
+					inWindow := ev.absPath == lastFile && ev.lineNumber-lastMatchLine <= opts.Context
+					isMatch := ev.isMatch || ev.demotedMatch
+					if isMatch {
+						matchLimitReached = true
+					}
+					if inWindow {
+						ev.isMatch = false
+						ev.demotedMatch = isMatch
+						if emit(ev) {
+							return matchCount, matchLimitReached, nil
+						}
+					}
+					if matchLimitReached && (!inWindow || ev.lineNumber-lastMatchLine >= opts.Context) {
 						return matchCount, matchLimitReached, nil
 					}
 				}
-				if results[i].limit || matchCount >= opts.Limit {
+				if chunkResults[i].limit {
 					matchLimitReached = true
+				}
+				if matchLimitReached {
 					return matchCount, matchLimitReached, nil
 				}
 			}
+			releaseWorkerBufs()
 		}
 		return matchCount, matchLimitReached, nil
 	}
@@ -1759,7 +1969,8 @@ func searchBufferLines(
 	if len(buf) == 0 || !matcher.prefilter(buf) {
 		return false
 	}
-	if opts.Context <= 0 {
+	hasLimit := opts.Limit > 0
+	if opts.Context <= 0 || (hasLimit && *matchCount >= opts.Limit) {
 		pos := 0
 		lineNo := 1
 		for pos < len(buf) {
@@ -1774,7 +1985,7 @@ func searchBufferLines(
 			}
 			clean := bytes.TrimSuffix(line, []byte("\r"))
 			if matcher.matchLine(clean) {
-				if *matchCount >= opts.Limit {
+				if hasLimit && *matchCount >= opts.Limit {
 					*matchLimitReached = true
 					return true
 				}
@@ -1811,25 +2022,40 @@ func searchBufferLines(
 	}
 	lastEmitted := 0
 	for _, ln := range matchedLines {
-		if *matchCount >= opts.Limit {
+		if ln <= lastEmitted {
+			continue
+		}
+		if hasLimit && *matchCount >= opts.Limit {
 			*matchLimitReached = true
 			return true
 		}
 		start := max(1, ln-opts.Context)
-		end := min(len(lines), ln+opts.Context)
+		end := len(lines)
+		if opts.Context < len(lines)-ln {
+			end = ln + opts.Context
+		}
 		for cur := max(start, lastEmitted+1); cur <= end; cur++ {
 			isM := isMatchSet[cur]
+			demoted := false
 			if isM {
-				if *matchCount >= opts.Limit {
+				if hasLimit && *matchCount >= opts.Limit {
 					// A match inside the last allowed match's trailing context is shown as context, as microPi's native-search.ts
 					// (context from the file's lines) and rg do.
 					*matchLimitReached = true
 					isM = false
+					demoted = true
 				} else {
 					*matchCount++
+					// µPi: extend the trailing context horizon when an accepted match falls inside the current window
+					// so overlapping matches (including the Limit-th match) keep their full Context lines.
+					if opts.Context < len(lines)-cur {
+						end = cur + opts.Context
+					} else {
+						end = len(lines)
+					}
 				}
 			}
-			if emit(nativeGrepEvent{absPath: absPath, lineNumber: cur, lineText: lines[cur-1], isMatch: isM}) {
+			if emit(nativeGrepEvent{absPath: absPath, lineNumber: cur, lineText: lines[cur-1], isMatch: isM, demotedMatch: demoted}) {
 				return true
 			}
 			lastEmitted = cur
@@ -1866,8 +2092,9 @@ func searchInPieces(
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
+	hasLimit := opts.Limit > 0
 	budget := opts.Limit - *matchCount
 	var found []pieceMatch
 	buf := make([]byte, pieceBytes)
@@ -1890,7 +2117,7 @@ func searchInPieces(
 		if bytes.IndexByte(chunk, 0) != -1 {
 			return false, nil // (Binary.)
 		}
-		if len(found) > budget {
+		if hasLimit && len(found) > budget {
 			// The limit is reached: the rest is only read for a NUL byte.
 			if atEnd {
 				break
@@ -1928,7 +2155,7 @@ func searchInPieces(
 				for _, l := range lines {
 					if matcher.matchLine(bytes.TrimSuffix(l, []byte("\r"))) {
 						found = append(found, pieceMatch{lineNumber: lineNo, lineText: bytes.Clone(l)})
-						if len(found) > budget {
+						if hasLimit && len(found) > budget {
 							break
 						}
 					}
@@ -1946,11 +2173,11 @@ func searchInPieces(
 	if len(found) == 0 {
 		return false, nil
 	}
-	if opts.Context > 0 {
+	if opts.Context > 0 && (!hasLimit || *matchCount < opts.Limit) {
 		return emitPieceContext(ctx, f, absPath, found, opts, matchCount, matchLimitReached, emit)
 	}
 	for _, m := range found {
-		if *matchCount >= opts.Limit {
+		if hasLimit && *matchCount >= opts.Limit {
 			*matchLimitReached = true
 			return true, nil
 		}
@@ -1962,15 +2189,10 @@ func searchInPieces(
 	return false, nil
 }
 
-// plannedLine is a line emitPieceContext emits, or the point where the match limit stops it.
-type plannedLine struct {
-	lineNumber int
-	isMatch    bool
-	stop       bool
-}
-
 // emitPieceContext emits found with opts.Context lines around each, read from f again, in the order and with the
 // limit searchBufferLines applies to a file read whole: lines shared by two windows once.
+// µPi: streams lines directly against sorted found with O(1) state and overflow-safe subtraction
+// so huge opts.Context values (up to math.MaxInt) never overflow or allocate unbounded line plans.
 func emitPieceContext(
 	ctx context.Context,
 	f *os.File,
@@ -1981,74 +2203,82 @@ func emitPieceContext(
 	matchLimitReached *bool,
 	emit func(nativeGrepEvent) (stop bool),
 ) (bool, error) {
-	isMatch := make(map[int]bool, len(found))
-	for _, m := range found {
-		isMatch[m.lineNumber] = true
-	}
-	// The lines to emit, as searchBufferLines walks the windows; lines past the end of the file are never read.
-	var plan []plannedLine
-	count := *matchCount
-	lastEmitted := 0
-planning:
-	for _, m := range found {
-		if count >= opts.Limit {
-			plan = append(plan, plannedLine{stop: true})
-			break
-		}
-		overLimit := false
-		for cur := max(1, m.lineNumber-opts.Context, lastEmitted+1); cur <= m.lineNumber+opts.Context; cur++ {
-			lineIsMatch := isMatch[cur]
-			if lineIsMatch {
-				if count >= opts.Limit {
-					// A match past the limit inside the window is the last allowed match's context.
-					overLimit = true
-					lineIsMatch = false
-				} else {
-					count++
-				}
-			}
-			plan = append(plan, plannedLine{lineNumber: cur, isMatch: lineIsMatch})
-			lastEmitted = cur
-		}
-		if overLimit {
-			plan = append(plan, plannedLine{stop: true})
-			break planning
-		}
-	}
-
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false, err
 	}
 	reader := bufio.NewReaderSize(f, 64*1024)
-	lineNo := 0
-	var line []byte
-	for _, step := range plan {
-		if step.stop {
-			*matchLimitReached = true
-			return true, nil
+	hasLimit := opts.Limit > 0
+	count := *matchCount
+	nextIdx := 0
+	hasLastAccepted := false
+	lastAcceptedLine := 0
+	overLimit := false
+
+	for lineNo := 1; ; lineNo++ {
+		for nextIdx < len(found) && found[nextIdx].lineNumber < lineNo {
+			nextIdx++
 		}
-		for lineNo < step.lineNumber {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+		inTrailing := hasLastAccepted && lineNo-lastAcceptedLine <= opts.Context
+		if !inTrailing {
+			if overLimit {
+				return true, nil
 			}
-			read, ok, err := readPieceLine(reader, lineNo+1 == step.lineNumber)
-			if err != nil {
-				return false, err
+			if hasLimit && count >= opts.Limit {
+				if nextIdx < len(found) {
+					*matchLimitReached = true
+					return true, nil
+				}
+				return false, nil
 			}
-			if !ok {
-				return false, nil // (Past the end of the file.)
+			if nextIdx >= len(found) {
+				return false, nil
 			}
-			line = read
-			lineNo++
 		}
-		if step.isMatch {
-			*matchCount++
+
+		isFound := nextIdx < len(found) && found[nextIdx].lineNumber == lineNo
+		inLeading := !overLimit && (!hasLimit || count < opts.Limit) &&
+			nextIdx < len(found) && found[nextIdx].lineNumber >= lineNo &&
+			found[nextIdx].lineNumber-lineNo <= opts.Context
+
+		if ctx.Err() != nil {
+			return false, ctx.Err()
 		}
-		if emit(nativeGrepEvent{absPath: absPath, lineNumber: step.lineNumber, lineText: line, isMatch: step.isMatch}) {
+		needLine := isFound || inTrailing || inLeading
+		line, ok, err := readPieceLine(reader, needLine)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			if overLimit {
+				return true, nil
+			}
+			return false, nil // (Past the end of the file.)
+		}
+		if !needLine {
+			continue
+		}
+
+		isMatch := false
+		demotedMatch := false
+		if isFound {
+			nextIdx++
+			if !overLimit && (!hasLimit || count < opts.Limit) {
+				count++
+				*matchCount = count
+				hasLastAccepted = true
+				lastAcceptedLine = lineNo
+				isMatch = true
+			} else {
+				// A match past the limit inside the last allowed match's trailing context is shown as context.
+				overLimit = true
+				*matchLimitReached = true
+				demotedMatch = true
+			}
+		}
+		if emit(nativeGrepEvent{absPath: absPath, lineNumber: lineNo, lineText: line, isMatch: isMatch, demotedMatch: demotedMatch}) {
 			return true, nil
 		}
 	}
-	return false, nil
 }
 
 // readPieceLine reads one line without its line break; keep false skips it without holding it. ok is false past the

@@ -17,44 +17,46 @@ type SettingsConfig struct {
 	AutoCompact bool
 	// µPi: CompactionMaxContextTokens is compaction.maxContextTokens (0 = model window, no cap).
 	CompactionMaxContextTokens int
-	DefaultModel               string
-	CurrentModel               *ai.Model
-	AvailableDefaultModels     []*ai.Model
-	ShowImages                 bool
-	ImageWidthCells            int
-	AutoResizeImages           bool
-	BlockImages                bool
-	EnableSkillCommands        bool
-	SteeringMode               string
-	FollowUpMode               string
-	Transport                  string
-	HttpIdleTimeoutMs          int
-	CacheWarmingMode           CacheWarmingMode
-	ThinkingLevel              string
-	AvailableThinkingLevels    []string
-	ModelThinkingLevels        map[string]string
-	CurrentTheme               string
-	TerminalTheme              tui.TerminalTheme
-	AvailableThemes            []string
-	HideThinkingBlock          bool
-	MermaidRenderingMode       MermaidRenderingMode
-	ShowCacheMissNotices       bool
-	CollapseChangelog          bool
-	EnableInstallTelemetry     bool
-	DoubleEscapeAction         string
-	TreeFilterMode             string
-	ShowHardwareCursor         bool
-	EditorPaddingX             int
-	OutputPad                  OutputPad
-	AutocompleteMaxVisible     int
-	QuietStartup               QuietStartup
-	DefaultProjectTrust        string
-	ClearOnShrink              bool
-	ShowTerminalProgress       bool
-	TuiMode                    string
-	FullscreenExitOutput       FullscreenExitOutput
-	FullscreenScrollbar        string
-	FullscreenCopyOnSelect     bool
+	// µPi: ChecksEnabled is checks.enabled (background compiler/linter checks after edits).
+	ChecksEnabled           bool
+	DefaultModel            string
+	CurrentModel            *ai.Model
+	AvailableDefaultModels  []*ai.Model
+	ShowImages              bool
+	ImageWidthCells         int
+	AutoResizeImages        bool
+	BlockImages             bool
+	EnableSkillCommands     bool
+	SteeringMode            string
+	FollowUpMode            string
+	Transport               string
+	HttpIdleTimeoutMs       int
+	CacheWarmingMode        CacheWarmingMode
+	ThinkingLevel           string
+	AvailableThinkingLevels []string
+	ModelThinkingLevels     map[string]string
+	CurrentTheme            string
+	TerminalTheme           tui.TerminalTheme
+	AvailableThemes         []string
+	HideThinkingBlock       bool
+	MermaidRenderingMode    MermaidRenderingMode
+	ShowCacheMissNotices    bool
+	CollapseChangelog       bool
+	EnableInstallTelemetry  bool
+	DoubleEscapeAction      string
+	TreeFilterMode          string
+	ShowHardwareCursor      bool
+	EditorPaddingX          int
+	OutputPad               OutputPad
+	AutocompleteMaxVisible  int
+	QuietStartup            QuietStartup
+	DefaultProjectTrust     string
+	ClearOnShrink           bool
+	ShowTerminalProgress    bool
+	TuiMode                 string
+	FullscreenExitOutput    FullscreenExitOutput
+	FullscreenScrollbar     string
+	FullscreenCopyOnSelect  bool
 	// FullscreenWheelScrollLines is upstream's WheelScrollLines: "auto" or a line count.
 	FullscreenWheelScrollLines WheelScrollLines
 	Warnings                   WarningSettings
@@ -68,6 +70,8 @@ type SettingsCallbacks struct {
 	OnAutoCompactChange func(enabled bool)
 	// µPi: OnCompactionMaxContextTokensChange handles the "Compaction limit" row (0 = model window).
 	OnCompactionMaxContextTokensChange func(tokens int)
+	// µPi: OnChecksEnabledChange handles the "Background checks" toggle row.
+	OnChecksEnabledChange              func(enabled bool)
 	OnShowImagesChange                 func(enabled bool)
 	OnImageWidthCellsChange            func(width int)
 	OnAutoResizeImagesChange           func(enabled bool)
@@ -531,6 +535,8 @@ func NewSettingsSelectorComponent(config SettingsConfig, callbacks SettingsCallb
 		toggle("autocompact", "Auto-compact", "Automatically compact context when it gets too large", config.AutoCompact),
 		// µPi: expose compaction.maxContextTokens directly in /settings right below Auto-compact.
 		cycle("compaction-limit", "Compaction limit", "Maximum context tokens before auto-compaction triggers (model window = full context minus reserve)", formatCompactionLimit(config.CompactionMaxContextTokens), compactionLimitValues(config.CompactionMaxContextTokens)...),
+		// µPi: expose checks.enabled directly in /settings so users can toggle post-edit background checks live.
+		toggle("checks-enabled", "Background checks", "Run background compiler and linter checks automatically after file edits", config.ChecksEnabled),
 	}
 	if supportsImages {
 		items = append(items,
@@ -650,6 +656,10 @@ func (s *SettingsSelectorComponent) dispatch(callbacks SettingsCallbacks, id, ne
 	case "compaction-limit":
 		if tokens, ok := parseCompactionLimit(newValue); ok && callbacks.OnCompactionMaxContextTokensChange != nil {
 			callbacks.OnCompactionMaxContextTokensChange(tokens)
+		}
+	case "checks-enabled":
+		if callbacks.OnChecksEnabledChange != nil {
+			callbacks.OnChecksEnabledChange(newValue == "true")
 		}
 	case "show-images":
 		if callbacks.OnShowImagesChange != nil {

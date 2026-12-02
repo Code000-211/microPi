@@ -417,7 +417,12 @@ func CreateCodingTools(cwd string, options *ToolsOptions) []agent.AgentTool {
 	o := orEmpty(options)
 	tracker := o.Tracker
 	if tracker == nil {
+		remoteMgr := o.Remote
 		tracker = filetracking.NewTracker(filetracking.WithSearchTouchHook(func(path string, content []byte, mtimeMs float64) {
+			// µPi: skip local search cache updates while remote routing is active.
+			if remoteMgr != nil && remoteMgr.Active() {
+				return
+			}
 			NotifySearchFileTouched(path, content, time.UnixMilli(int64(mtimeMs)))
 		}))
 	}

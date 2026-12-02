@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -56,15 +57,36 @@ type ReadOperations struct {
 	// closes it when ctx is done; an implementation should stop reading then too.
 	CreateReadStream func(ctx context.Context, absolutePath string) (*ReadStream, error)
 
-	remoteActive func() bool
-	remoteBase   *ReadOperations
+	remoteActive  func() bool
+	remoteBase    *ReadOperations
+	resolveRemote func(string) string
+	readFileCtx   func(ctx context.Context, absolutePath string) ([]byte, error)
+	accessCtx     func(ctx context.Context, absolutePath string) error
 }
 
-func (t *ReadTool) activeOperations() *ReadOperations {
-	if t.Operations != nil && t.Operations.remoteActive != nil && !t.Operations.remoteActive() {
-		return t.Operations.remoteBase
+func (o *ReadOperations) access(ctx context.Context, path string) error {
+	if o.accessCtx != nil {
+		return o.accessCtx(ctx, path)
 	}
-	return t.Operations
+	return o.Access(path)
+}
+
+func (o *ReadOperations) readFile(ctx context.Context, path string) ([]byte, error) {
+	if o.readFileCtx != nil {
+		return o.readFileCtx(ctx, path)
+	}
+	return o.ReadFile(path)
+}
+
+func (t *ReadTool) activeOperations() (*ReadOperations, bool) {
+	ops := t.Operations
+	for ops != nil && ops.remoteActive != nil {
+		if ops.remoteActive() {
+			return ops, true
+		}
+		ops = ops.remoteBase
+	}
+	return ops, false
 }
 
 func (t *ReadTool) Name() string  { return "read" }
@@ -328,17 +350,24 @@ func (t *ReadTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 	if err != nil {
 		return agent.AgentToolResult{}, err
 	}
-	path, err := resolveReadPath(p.Path, cwd)
-	if err != nil {
-		return agent.AgentToolResult{}, err
+	activeOps, isRemote := t.activeOperations()
+	var opPath, trackPath string
+	if isRemote {
+		// µPi: preserve remote ~ and relative paths without expanding local $HOME or probing local disk.
+		opPath, trackPath = resolveRemoteToolPaths(p.Path, activeOps.resolveRemote)
+	} else {
+		resolved, err := resolveReadPath(p.Path, cwd)
+		if err != nil {
+			return agent.AgentToolResult{}, err
+		}
+		opPath, trackPath = resolved, resolved
 	}
-	activeOps := t.activeOperations()
 	var src readSource
 	var failure string
 	if activeOps != nil {
-		src, failure = readThroughOperations(ctx, activeOps, path, p)
+		src, failure = readThroughOperations(ctx, activeOps, opPath, p, isRemote)
 	} else {
-		src, failure = readLocalFile(path, isStreamableRange(p))
+		src, failure = readLocalFile(opPath, isStreamableRange(p))
 	}
 	if failure != "" {
 		return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: failure}}, Details: map[string]any{}, IsError: true, Thrown: true}, nil
@@ -371,32 +400,76 @@ func (t *ReadTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 	if err != nil {
 		return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: err.Error()}}, Details: map[string]any{}, IsError: true, Thrown: true}, nil
 	}
-	if t.Tracker != nil {
-		mtimeMs := float64(time.Now().UnixMilli())
+
+	hasTracker := t.Tracker != nil
+	// µPi: gate local background compiler checks dynamically on local execution (!remote / no custom ops).
+	commitChecks := t.Checks != nil && activeOps == nil
+	var (
+		mtimeMs         float64
+		rawData         []byte
+		contentComplete bool
+		readContent     string
+		trackCWD        string
+	)
+	if hasTracker {
+		mtimeMs = float64(time.Now().UnixMilli())
 		if activeOps == nil {
-			if m, ok := statMtimeMs(path); ok {
+			if m, ok := statMtimeMs(trackPath); ok {
 				mtimeMs = m
 			}
 		}
+		rawData = data
 		if capture != nil && !capture.exceeded {
-			data = capture.buf.Bytes()
+			rawData = capture.buf.Bytes()
 		}
-		contentComplete := isFullRead && (capture == nil || !capture.exceeded) && len(data) < (1<<20)
-		readContent := result.Text()
+		contentComplete = isFullRead && (capture == nil || !capture.exceeded) && len(rawData) < (1<<20)
+		readContent = result.Text()
 		if contentComplete {
-			readContent = decodeText(data)
+			readContent = decodeText(rawData)
 		}
-		if reminder := t.Tracker.OnFileRead(path, readContent, mtimeMs, cwd, data, contentComplete); reminder != "" {
-			if len(result.Content) > 0 {
-				if tc, ok := result.Content[0].(ai.TextContent); ok {
-					tc.Text += reminder
-					result.Content[0] = tc
+		trackCWD = cwd
+		if isRemote {
+			// µPi: prevent NestedInstructions.Discover from probing local disk or attaching local AGENTS.md
+			// on remote reads even when localCWD == remote target dir.
+			trackCWD = trackPath
+		}
+	}
+	applyCommit := func(res *agent.AgentToolResult, rebuildStructured bool) {
+		if hasTracker {
+			if reminder := t.Tracker.OnFileRead(trackPath, readContent, mtimeMs, trackCWD, rawData, contentComplete); reminder != "" && !isRemote {
+				if len(res.Content) > 0 {
+					if tc, ok := res.Content[0].(ai.TextContent); ok {
+						tc.Text += reminder
+						if rebuildStructured {
+							content := slices.Clone(res.Content)
+							content[0] = tc
+							res.Content = content
+							res.StructuredContent = readStructuredContent(res.Content)
+						} else {
+							res.Content[0] = tc
+						}
+					}
 				}
 			}
 		}
+		if commitChecks {
+			t.Checks.OnRead(trackPath)
+		}
 	}
-	if t.Checks != nil {
-		t.Checks.OnRead(path)
+	if hasTracker || commitChecks {
+		if agent.StartedEarly(ctx) {
+			result.StructuredContent = readStructuredContent(result.Content)
+			// µPi: defer file-read tracking, nested-instruction reminders, and baseline checks
+			// until the speculative early read is committed into the turn.
+			agent.DeferEarlyCommit(ctx, func(res *agent.AgentToolResult) {
+				if res == nil || res.IsError {
+					return
+				}
+				applyCommit(res, true)
+			})
+			return result, nil
+		}
+		applyCommit(&result, false)
 	}
 	result.StructuredContent = readStructuredContent(result.Content)
 	return result, nil
@@ -412,12 +485,18 @@ type readSource struct {
 // readThroughOperations is upstream's access, image detection and read through pluggable operations, returning the failure text of
 // the first step that fails. A text file is read through CreateReadStream when the operations have it and the range can be streamed,
 // otherwise through ReadFile (read.ts: ops.createReadStream && isStreamableRange).
-func readThroughOperations(ctx context.Context, ops *ReadOperations, path string, p readParams) (readSource, string) {
-	if err := ops.Access(path); err != nil {
+func readThroughOperations(ctx context.Context, ops *ReadOperations, path string, p readParams, isRemote bool) (readSource, string) {
+	if err := ops.access(ctx, path); err != nil {
+		if ctx.Err() != nil {
+			return readSource{}, "Operation aborted"
+		}
 		return readSource{}, NodeFSError(err, "access", path)
 	}
+	if ctx.Err() != nil {
+		return readSource{}, "Operation aborted"
+	}
 	mime := ""
-	if ops.DetectImageMimeType != nil {
+	if !isRemote && ops.DetectImageMimeType != nil {
 		var err error
 		// upstream: read.ts:129 a detection failure is a failed read, as the surrounding try/catch reports it.
 		if mime, err = ops.DetectImageMimeType(path); err != nil {
@@ -427,12 +506,18 @@ func readThroughOperations(ctx context.Context, ops *ReadOperations, path string
 	if mime == "" && ops.CreateReadStream != nil && isStreamableRange(p) {
 		stream, err := ops.CreateReadStream(ctx, path)
 		if err != nil {
+			if ctx.Err() != nil {
+				return readSource{}, "Operation aborted"
+			}
 			return readSource{}, NodeFSError(err, "read", "")
 		}
 		return readSource{stream: stream}, ""
 	}
-	data, err := ops.ReadFile(path)
+	data, err := ops.readFile(ctx, path)
 	if err != nil {
+		if ctx.Err() != nil {
+			return readSource{}, "Operation aborted"
+		}
 		return readSource{}, NodeFSError(err, "read", "")
 	}
 	return readSource{data: data, mime: mime}, ""

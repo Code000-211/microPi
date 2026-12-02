@@ -366,3 +366,178 @@ func TestUIPrompt_InvalidationCancelsActiveHandler(t *testing.T) {
 		t.Fatal("invalidation did not cancel handler")
 	}
 }
+
+type askQuestionsPromptUI struct {
+	*promptUI
+	askFn              func(ctx context.Context, req extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error)
+	clearedWorking     bool
+	clearedHiddenThink bool
+	clearedStatusKey   string
+	inputNoPlaceholder bool
+	editorNoPrefill    bool
+	selectValueCalled  bool
+}
+
+func (u *askQuestionsPromptUI) AskQuestions(ctx context.Context, req extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error) {
+	return u.askFn(ctx, req)
+}
+func (u *askQuestionsPromptUI) ClearWorkingMessage()      { u.clearedWorking = true }
+func (u *askQuestionsPromptUI) ClearHiddenThinkingLabel() { u.clearedHiddenThink = true }
+func (u *askQuestionsPromptUI) ClearStatus(key string)    { u.clearedStatusKey = key }
+func (u *askQuestionsPromptUI) InputWithoutPlaceholder(_ context.Context, _ string, _ extension.ExtensionUIDialogOptions) (string, error) {
+	u.inputNoPlaceholder = true
+	return "no-ph", nil
+}
+func (u *askQuestionsPromptUI) EditorWithoutPrefill(_ context.Context, _ string) (string, error) {
+	u.editorNoPrefill = true
+	return "no-prefill", nil
+}
+func (u *askQuestionsPromptUI) SelectValue(_ context.Context, _ string, _ []string, _ extension.ExtensionUIDialogOptions) (json.RawMessage, error) {
+	u.selectValueCalled = true
+	return json.RawMessage(`"v"`), nil
+}
+func (u *askQuestionsPromptUI) ConfirmValue(_ context.Context, _, _ string, _ extension.ExtensionUIDialogOptions) (json.RawMessage, error) {
+	return json.RawMessage(`true`), nil
+}
+func (u *askQuestionsPromptUI) InputValue(_ context.Context, _ string, _ *string, _ extension.ExtensionUIDialogOptions) (json.RawMessage, error) {
+	return json.RawMessage(`"in"`), nil
+}
+func (u *askQuestionsPromptUI) EditorValue(_ context.Context, _ string, _ *string) (json.RawMessage, error) {
+	return json.RawMessage(`"ed"`), nil
+}
+
+// µPi: guards that Runner.SetUIContext preserves extension.AskQuestionsUIContext,
+// emits ui_prompt_start before AskQuestions returns and ui_prompt_end on return or error,
+// suppresses duplicate events for nested prompts, and preserves all optional UI interfaces.
+func TestUIPrompt_AskQuestionsDelegatesAndReportsPromptScope(t *testing.T) {
+	rec := newPromptRecorder()
+	r := inproc.NewRunner([]extension.Extension{promptExtension("a", rec)}, ".")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var gotReq extension.AskQuestionsRequest
+	var wrapped extension.UIContext
+
+	ui := &askQuestionsPromptUI{
+		promptUI: newPromptUI(),
+		askFn: func(ctx context.Context, req extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error) {
+			gotReq = req
+			close(entered)
+			<-release
+			// A nested prompt inside AskQuestions must not emit extra start/end events.
+			_, _ = wrapped.Input(ctx, "Inner", "", extension.ExtensionUIDialogOptions{})
+			return extension.AskQuestionsResponse{
+				Answers: []extension.AskQuestionAnswer{{ID: "q1", Selected: []string{"Yes"}}},
+			}, nil
+		},
+	}
+	r.SetUIContext(ui, extension.ModeTUI)
+	wrapped = runnerUI(t, r)
+	if !r.HasUI() {
+		t.Fatal("HasUI = false for AskQuestions-capable UI")
+	}
+	ask, ok := wrapped.(extension.AskQuestionsUIContext)
+	if !ok {
+		t.Fatalf("wrapped UI (%T) does not implement extension.AskQuestionsUIContext", wrapped)
+	}
+
+	wantReq := extension.AskQuestionsRequest{
+		Title: "Design Choices",
+		Questions: []extension.AskQuestionItem{{
+			ID:       "q1",
+			Question: "Proceed?",
+			Options:  []extension.AskQuestionOption{{Label: "Yes"}, {Label: "No"}},
+		}},
+	}
+	type askResult struct {
+		resp extension.AskQuestionsResponse
+		err  error
+	}
+	done := make(chan askResult, 1)
+	go func() {
+		resp, err := ask.AskQuestions(context.Background(), wantReq)
+		done <- askResult{resp: resp, err: err}
+	}()
+
+	<-entered
+	// ui_prompt_start must arrive BEFORE AskQuestions returns.
+	startEvents := rec.wait(t, 1)
+	if !slices.Equal(startEvents, []string{"a:ui_prompt_start:ui_prompt:select:Design Choices"}) {
+		t.Fatalf("events during AskQuestions = %v, want ui_prompt_start", startEvents)
+	}
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("AskQuestions error = %v", res.err)
+	}
+	if gotReq.Title != wantReq.Title || len(gotReq.Questions) != 1 || gotReq.Questions[0].ID != "q1" {
+		t.Fatalf("forwarded req = %+v, want %+v", gotReq, wantReq)
+	}
+	if len(res.resp.Answers) != 1 || !slices.Equal(res.resp.Answers[0].Selected, []string{"Yes"}) {
+		t.Fatalf("response = %+v", res.resp)
+	}
+	allEvents := rec.wait(t, 1)
+	wantEvents := []string{
+		"a:ui_prompt_start:ui_prompt:select:Design Choices",
+		"a:ui_prompt_end:ui_prompt:select:Design Choices",
+	}
+	if !slices.Equal(allEvents, wantEvents) {
+		t.Fatalf("events = %v, want %v", allEvents, wantEvents)
+	}
+	select {
+	case <-rec.seen:
+		t.Fatalf("nested prompt inside AskQuestions emitted extra events: %v", rec.snapshot())
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Error/cancellation from AskQuestions still emits ui_prompt_end.
+	ui.askFn = func(ctx context.Context, _ extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error) {
+		return extension.AskQuestionsResponse{}, context.Canceled
+	}
+	if _, err := ask.AskQuestions(context.Background(), extension.AskQuestionsRequest{Title: "CancelMe"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled AskQuestions err = %v, want context.Canceled", err)
+	}
+	errEvents := rec.wait(t, 2)
+	wantEvents = append(wantEvents,
+		"a:ui_prompt_start:ui_prompt:select:CancelMe",
+		"a:ui_prompt_end:ui_prompt:select:CancelMe",
+	)
+	if !slices.Equal(errEvents, wantEvents) {
+		t.Fatalf("events after error = %v, want %v", errEvents, wantEvents)
+	}
+
+	// All optional UI interfaces remain preserved through *askQuestionsPromptContext.
+	wrapped.(extension.WorkingMessageClearer).ClearWorkingMessage()
+	wrapped.(extension.HiddenThinkingLabelClearer).ClearHiddenThinkingLabel()
+	wrapped.(extension.StatusClearer).ClearStatus("k")
+	if got, err := wrapped.(extension.PlaceholderOmitter).InputWithoutPlaceholder(context.Background(), "In", extension.ExtensionUIDialogOptions{}); err != nil || got != "no-ph" {
+		t.Fatalf("InputWithoutPlaceholder = %q, %v", got, err)
+	}
+	if got, err := wrapped.(extension.PrefillOmitter).EditorWithoutPrefill(context.Background(), "Ed"); err != nil || got != "no-prefill" {
+		t.Fatalf("EditorWithoutPrefill = %q, %v", got, err)
+	}
+	if got, err := wrapped.(extension.DialogValueUIContext).SelectValue(context.Background(), "Sel", nil, extension.ExtensionUIDialogOptions{}); err != nil || string(got) != `"v"` {
+		t.Fatalf("SelectValue = %s, %v", got, err)
+	}
+	if !ui.clearedWorking || !ui.clearedHiddenThink || ui.clearedStatusKey != "k" || !ui.inputNoPlaceholder || !ui.editorNoPrefill || !ui.selectValueCalled {
+		t.Fatalf("optional interface delegations missing: %+v", ui)
+	}
+}
+
+// µPi: guards that non-implementing UIs and NoopUIContext do not falsely satisfy
+// extension.AskQuestionsUIContext so workflows fall back to Select/Input cleanly.
+func TestUIPrompt_NonAskQuestionsUIDoesNotSatisfyAskQuestionsUIContext(t *testing.T) {
+	r := inproc.NewRunner(nil, ".")
+	r.SetUIContext(newPromptUI(), extension.ModeRPC)
+	if _, ok := runnerUI(t, r).(extension.AskQuestionsUIContext); ok {
+		t.Fatal("plain UI unexpectedly satisfied AskQuestionsUIContext")
+	}
+
+	r.SetUIContext(nil, extension.ModePrint)
+	if r.HasUI() {
+		t.Fatal("nil UI context reported HasUI = true")
+	}
+	if _, ok := runnerUI(t, r).(extension.AskQuestionsUIContext); ok {
+		t.Fatal("NoopUIContext unexpectedly satisfied AskQuestionsUIContext")
+	}
+}

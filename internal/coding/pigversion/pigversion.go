@@ -5,7 +5,7 @@
 package pigversion
 
 // MicroPiVersion is µPi's own release line.
-const MicroPiVersion = "0.3.2"
+const MicroPiVersion = "0.3.3"
 
 // PigVersion is PiG's release line. It advances independently of the upstream
 // Pi target.

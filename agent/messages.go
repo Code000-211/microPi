@@ -66,10 +66,36 @@ func customUserMessage(m map[string]any) (ai.UserMessage, bool) {
 		return ai.UserMessage{Content: ai.UserContentBlocks{ai.TextContent{Text: customMessageText(m)}}, Timestamp: customTimestamp(m)}, true
 	case RoleCustom:
 		if content, ok := customMessageContent(m["content"]); ok {
-			return ai.UserMessage{Content: content, Timestamp: customTimestamp(m)}, true
+			customType, _ := m["customType"].(string)
+			return ai.UserMessage{Content: labelAutomaticMessage(customType, content), Timestamp: customTimestamp(m)}, true
 		}
 	}
 	return ai.UserMessage{}, false
+}
+
+// automaticMessageLabels are the customTypes µPi's harness sends on its own, with what each one is called in its header.
+var automaticMessageLabels = map[string]string{
+	"background-job":           "background job report",
+	"check-report":             "background check report",
+	"cut-off-response":         "output limit notice",
+	"docsearch-recall":         "project documentation recall",
+	"micropi-workflow-context": "workflow context",
+	"micropi-goal-continue":    "goal continuation",
+	"micropi-deep-critic":      "critic review",
+}
+
+// labelAutomaticMessage puts a header ahead of a harness message.
+//
+// µPi: convertToLlm sends every custom message as a user message, so the model reads a job report or a "think in shorter steps" notice as the
+// user speaking and may apologise for it or answer it. The header says who sent it. It is added only to the model's view; the session entry
+// and the screen keep the message as it was. Other custom messages (extensions') are unchanged, as in Pi.
+func labelAutomaticMessage(customType string, content ai.UserContentBlocks) ai.UserContentBlocks {
+	label, ok := automaticMessageLabels[customType]
+	if !ok {
+		return content
+	}
+	header := ai.TextContent{Text: "[Automatic µPi message: " + label + ". The user did not write this and is not waiting for a reply to it; use it to continue your work.]"}
+	return append(ai.UserContentBlocks{header}, content...)
 }
 
 // customMessageContent converts a "custom" message's content to user content

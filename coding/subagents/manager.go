@@ -962,7 +962,7 @@ func (inst *subagentInstance) onAgentEvent(ev agent.AgentEvent) {
 }
 
 func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
-	formatted := fmt.Sprintf("[Message from %s]:\n%s", msg.From, msg.Body)
+	formatted := hubMessageText(msg)
 	inst.appendTranscript(jobs.TranscriptEntry{
 		Role: "message",
 		Text: fmt.Sprintf("from %s: %s", msg.From, msg.Body),
@@ -1205,11 +1205,19 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 				default:
 				}
 			}
-			formatted := fmt.Sprintf("[Message from %s]:\n%s", msg.From, msg.Body)
+			formatted := hubMessageText(msg)
 			runPrompt(formatted, true)
 			idleTimer.Reset(idleTTL)
 		}
 	}
+}
+
+// hubMessageText is how another agent's message reaches an agent: as a user message, so it names its sender and says the user did not
+// write it.
+//
+// µPi: without that, a subagent can read the orchestrator's message as the user speaking, or the orchestrator a subagent's.
+func hubMessageText(msg jobs.HubMessage) string {
+	return fmt.Sprintf("[Message from agent %s, delivered by µPi. The user did not write it.]:\n%s", msg.From, msg.Body)
 }
 
 func parentRecipient(parentID string) string {

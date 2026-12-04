@@ -25,8 +25,10 @@ import (
 )
 
 // DefaultCatalogBaseURL is the default remote model catalog endpoint.
-// µPi: empty so microPi never contacts pi-in-go.dev automatically; bundled models are used unless an explicit catalogBaseURL is configured.
-const DefaultCatalogBaseURL = ""
+// µPi: Pi's own pi.dev, not PiG's pi-in-go.dev. The bundled catalog is generated at build time, so a model a provider adds or renames
+// (OpenCode Go's hy4-flash-free became hy4-flash) stays wrong until the next release; pi.dev serves the current lists and
+// pi-in-go.dev's copy was days behind. The model selector refreshes it when it opens; offline, the bundled models are used.
+const DefaultCatalogBaseURL = "https://pi.dev"
 
 const remoteCatalogAttemptTimeout = 4 * time.Second
 

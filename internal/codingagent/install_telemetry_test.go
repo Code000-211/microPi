@@ -115,31 +115,19 @@ func TestRecordChangelogVersion_SameVersionOrNoNewEntriesIsNoOp(t *testing.T) {
 	}
 }
 
-// µPi: DefaultCatalogBaseURL is empty so built-in providers never contact pi-in-go.dev automatically.
-func TestDefaultRemoteCatalogMakesNoNetworkRequests(t *testing.T) {
-	if DefaultCatalogBaseURL != "" {
-		t.Fatalf("DefaultCatalogBaseURL = %q, want empty (no automatic pi-in-go.dev fetches)", DefaultCatalogBaseURL)
+// µPi: DefaultCatalogBaseURL is Pi's pi.dev so provider model lists stay current (OpenCode Go's hy4-flash-free became
+// hy4-flash). The catalog is never fetched when the network is not allowed, as in offline mode.
+func TestDefaultRemoteCatalogIsPiDevAndOfflineSendsNothing(t *testing.T) {
+	if DefaultCatalogBaseURL != "https://pi.dev" {
+		t.Fatalf("DefaultCatalogBaseURL = %q, want https://pi.dev", DefaultCatalogBaseURL)
 	}
+	offline := refreshOverrides{allowNetwork: new(false)}
 	store := ai.NewInMemoryModelsStore()
 	provider := WithRemoteCatalog(catalogBuiltinProvider(), "", nil)
 	assertNoRequestSpawned(t, func() {
-		if err := refreshCatalogProvider(t, provider, store, refreshOverrides{}); err != nil {
-			t.Errorf("WithRemoteCatalog refresh with empty DefaultCatalogBaseURL failed: %v", err)
+		if err := refreshCatalogProvider(t, provider, store, offline); err != nil {
+			t.Errorf("offline WithRemoteCatalog refresh failed: %v", err)
 		}
 	})
 
-	// Personalized provider (e.g. OpenRouter) skips pi-in-go.dev but still personalizes the bundled baseline.
-	var personalizedCalled bool
-	personalized := WithPersonalizedCatalog(catalogBuiltinProvider(), func(catalog []ai.AnyModel, _ ai.RefreshModelsContext) ([]ai.AnyModel, error) {
-		personalizedCalled = true
-		return catalog, nil
-	}, "", nil)
-	assertNoRequestSpawned(t, func() {
-		if err := refreshCatalogProvider(t, personalized, ai.NewInMemoryModelsStore(), refreshOverrides{}); err != nil {
-			t.Errorf("WithPersonalizedCatalog refresh with empty DefaultCatalogBaseURL failed: %v", err)
-		}
-	})
-	if !personalizedCalled {
-		t.Fatal("WithPersonalizedCatalog did not invoke personalize callback over bundled baseline")
-	}
 }

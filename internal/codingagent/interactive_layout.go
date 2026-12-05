@@ -66,6 +66,18 @@ func (m *InteractiveMode) onTerminalHeightChange(height int) {
 	}
 }
 
+// onTerminalWidthChange keeps width-dependent dialog wrapping current across a
+// resize, including the chat cap that is derived from the rendered row count.
+func (m *InteractiveMode) onTerminalWidthChange(width int) {
+	if m.opts.SubprocessHost != nil {
+		m.opts.SubprocessHost.NotifyWidth(width)
+		m.viewClientResized()
+	}
+	if dialog := m.shownExtensionDialog(); dialog != nil {
+		m.setExtensionDialogViewMode(true, m.extensionDialogLines(dialog.component))
+	}
+}
+
 // extensionDialogLines measures a dialog component at the current width so the
 // chat cap reflects the dialog actually on screen rather than a fixed guess.
 func (m *InteractiveMode) extensionDialogLines(component tui.Component) int {

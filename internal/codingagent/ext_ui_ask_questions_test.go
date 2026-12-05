@@ -125,3 +125,297 @@ func TestAskQuestionsComponentSkipAndCancel(t *testing.T) {
 		t.Fatalf("expected cancelled response, got done=%v cancelled=%v", comp2.Done(), comp2.Cancelled())
 	}
 }
+
+func askQuestionsAssertRenderWidths(t *testing.T, lines []string, width int) {
+	t.Helper()
+	for i, line := range lines {
+		plain := widthx.StripAnsi(line)
+		if got := widthx.VisibleWidth(plain); got > width {
+			t.Fatalf("line %d has visible width %d > %d: %q", i, got, width, plain)
+		}
+	}
+}
+
+func askQuestionsCompact(text string) string {
+	return strings.NewReplacer(" ", "", "\n", "").Replace(widthx.StripAnsi(text))
+}
+
+// TestAskQuestionsWrapsInsteadOfTruncating guards the removal of ellipsis clipping:
+// every dialog row must stay within the terminal width without losing text.
+func TestAskQuestionsWrapsInsteadOfTruncating(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	req := extension.AskQuestionsRequest{
+		Title: "A very long questionnaire title that used to be clipped",
+		Questions: []extension.AskQuestionItem{{
+			ID:           "q1",
+			Question:     "A very long question that must wrap onto several rows",
+			AllowWriteIn: true,
+			Options: []extension.AskQuestionOption{{
+				Label:       "aVeryLongOptionLabelWithNoSpacesThatMustWrap",
+				Description: "a long description with several words that also wraps",
+				Recommended: true,
+			}},
+		}},
+	}
+	comp := NewAskQuestionsComponent(req)
+
+	for _, width := range []int{1, 2, 3, 10, 20, 40, 80, 90} {
+		lines := comp.Render(width)
+		askQuestionsAssertRenderWidths(t, lines, width)
+		text := widthx.StripAnsi(strings.Join(lines, "\n"))
+		if strings.Contains(text, "...") {
+			t.Fatalf("width %d still truncates with ellipsis:\n%s", width, text)
+		}
+		compact := askQuestionsCompact(strings.Join(lines, "\n"))
+		for _, fragment := range []string{
+			"A very long questionnaire title that used to be clipped",
+			"A very long question that must wrap onto several rows",
+			"aVeryLongOptionLabelWithNoSpacesThatMustWrap",
+			"a long description with several words that also wraps",
+			"(Recommended)",
+			"Other (type custom answer)",
+			"Skip",
+		} {
+			want := strings.ReplaceAll(fragment, " ", "")
+			if !strings.Contains(compact, want) {
+				t.Fatalf("width %d lost %q; rendered compact text:\n%s", width, want, compact)
+			}
+		}
+	}
+}
+
+func askQuestionsEnterWriteIn(comp *AskQuestionsComponent) {
+	comp.HandleInput("\x1b[B") // move to the write-in row
+	comp.HandleInput("\r")     // enter edit mode
+}
+
+// TestAskQuestionsWriteInViewportKeepsCaretVisible guards the capped,
+// caret-following viewport: scroll markers must never hide the caret.
+func TestAskQuestionsWriteInViewportKeepsCaretVisible(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := NewAskQuestionsComponent(extension.AskQuestionsRequest{
+		Title: "Q",
+		Questions: []extension.AskQuestionItem{{
+			ID:           "q1",
+			Question:     "Pick",
+			AllowWriteIn: true,
+			Options:      []extension.AskQuestionOption{{Label: "A"}},
+		}},
+	})
+	const width = 30
+	askQuestionsEnterWriteIn(comp)
+	comp.HandleInput(strings.Repeat("abcdefghij ", 12))
+
+	lines := comp.Render(width)
+	askQuestionsAssertRenderWidths(t, lines, width)
+	// The write-in row starts after rule/header/question/option and occupies
+	// exactly askQuestionsWriteInMaxRows visual rows; Skip follows it.
+	for i := 4; i < 4+askQuestionsWriteInMaxRows; i++ {
+		if !strings.Contains(widthx.StripAnsi(lines[i]), "abcdefghij") {
+			t.Fatalf("write-in viewport row %d does not contain input: %q", i, widthx.StripAnsi(lines[i]))
+		}
+	}
+	if !strings.Contains(widthx.StripAnsi(lines[4+askQuestionsWriteInMaxRows]), "Skip") {
+		t.Fatalf("expected Skip after capped write-in viewport, got %q", widthx.StripAnsi(lines[4+askQuestionsWriteInMaxRows]))
+	}
+	markerLine := -1
+	for i, line := range lines {
+		plain := widthx.StripAnsi(line)
+		if strings.Count(plain, askQuestionsCaret) > 0 {
+			if markerLine >= 0 {
+				t.Fatalf("more than one marker row: %d and %d", markerLine, i)
+			}
+			markerLine = i
+		}
+	}
+	if markerLine < 4 || markerLine >= 4+askQuestionsWriteInMaxRows {
+		t.Fatalf("marker on line %d, outside write-in viewport 4..%d", markerLine, 3+askQuestionsWriteInMaxRows)
+	}
+	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), "↑") {
+		t.Fatalf("caret at end should show hidden rows above:\n%s", widthx.StripAnsi(strings.Join(lines, "\n")))
+	}
+
+	comp.HandleInput("\x1b[H") // Home: caret to start of the whole value
+	lines = comp.Render(width)
+	markerLine = -1
+	for i, line := range lines {
+		if strings.Contains(widthx.StripAnsi(line), askQuestionsCaret) {
+			markerLine = i
+		}
+	}
+	if markerLine != 4 || comp.writeInScrollTops[0] != 0 {
+		t.Fatalf("Home did not scroll to first write-in row: marker=%d top=%d", markerLine, comp.writeInScrollTops[0])
+	}
+	if !strings.Contains(widthx.StripAnsi(lines[markerLine]), askQuestionsCaret) {
+		t.Fatalf("scroll marker overwrote the caret: %q", widthx.StripAnsi(lines[markerLine]))
+	}
+	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), "↓") {
+		t.Fatalf("caret at start should show hidden rows below:\n%s", widthx.StripAnsi(strings.Join(lines, "\n")))
+	}
+
+	for i := 0; i < 80; i++ {
+		comp.HandleInput("\x1b[C")
+	}
+	lines = comp.Render(width)
+	askQuestionsAssertRenderWidths(t, lines, width)
+	if comp.writeInScrollTops[0] == 0 {
+		t.Fatal("moving the caret right did not scroll the write-in viewport")
+	}
+	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), askQuestionsCaret) {
+		t.Fatal("caret disappeared from the viewport after moving right")
+	}
+
+	for i := 0; i < 80; i++ {
+		comp.HandleInput("\x1b[D")
+	}
+	comp.Render(width)
+	if comp.writeInCursors[0] != 0 || comp.writeInScrollTops[0] != 0 {
+		t.Fatalf("moving back left did not restore caret/top: caret=%d top=%d", comp.writeInCursors[0], comp.writeInScrollTops[0])
+	}
+
+	comp.HandleInput("\x1b") // Escape leaves edit mode and resets view state
+	if comp.editingWrite || comp.writeInCursors[0] != 0 || comp.writeInScrollTops[0] != 0 {
+		t.Fatalf("Escape did not reset write-in state: editing=%v caret=%d top=%d", comp.editingWrite, comp.writeInCursors[0], comp.writeInScrollTops[0])
+	}
+}
+
+// TestAskQuestionsCaretEditingAndPaste guards grapheme-safe editing at the
+// caret, including ZWJ emoji and sanitized paste/OSC input.
+func TestAskQuestionsCaretEditingAndPaste(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+
+	newComp := func() *AskQuestionsComponent {
+		comp := NewAskQuestionsComponent(extension.AskQuestionsRequest{
+			Questions: []extension.AskQuestionItem{{
+				ID:           "q1",
+				Question:     "Pick",
+				AllowWriteIn: true,
+				Options:      []extension.AskQuestionOption{{Label: "A"}},
+			}},
+		})
+		askQuestionsEnterWriteIn(comp)
+		return comp
+	}
+
+	comp := newComp()
+	comp.HandleInput("abcd")
+	comp.HandleInput("\x1b[H")
+	comp.HandleInput("\x1b[C")
+	comp.HandleInput("\x1b[C")
+	comp.HandleInput("XY")      // abXYcd
+	comp.HandleInput("\x7f")    // backspace -> abXcd
+	comp.HandleInput("\x1b[3~") // delete forward -> abXd
+	comp.HandleInput("\r")
+	if got := comp.Response().Answers[0].WriteIn; got != "abXd" {
+		t.Fatalf("mid-string edit = %q, want %q", got, "abXd")
+	}
+
+	unicodeComp := newComp()
+	unicodeComp.HandleInput("a👩‍💻b")
+	unicodeComp.HandleInput("\x1b[H")
+	unicodeComp.HandleInput("\x1b[C")
+	unicodeComp.HandleInput("\x7f")    // delete 'a'
+	unicodeComp.HandleInput("\x1b[3~") // delete the whole ZWJ emoji
+	unicodeComp.HandleInput("\r")
+	if got := unicodeComp.Response().Answers[0].WriteIn; got != "b" {
+		t.Fatalf("grapheme delete = %q, want %q", got, "b")
+	}
+
+	pasteComp := newComp()
+	pasteComp.HandleInput("\x1b[200~x\ny\x1b[201~")
+	pasteComp.HandleInput("\r")
+	if got := pasteComp.Response().Answers[0].WriteIn; got != "x y" {
+		t.Fatalf("bracketed paste = %q, want %q", got, "x y")
+	}
+
+	escComp := newComp()
+	escComp.HandleInput("\x1b]8;;https://example.com\x07link\x1b]8;;\x07")
+	escComp.HandleInput("\r")
+	if got := escComp.Response().Answers[0].WriteIn; got != "link" {
+		t.Fatalf("OSC paste = %q, want %q", got, "link")
+	}
+}
+
+// TestAskQuestionsCaretUsesRemappedKeybindings guards that caret keys come
+// from the keybinding table rather than hardcoded key sequences.
+func TestAskQuestionsCaretUsesRemappedKeybindings(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+
+	km := tui.NewTUIKeybindingsManager(nil)
+	km.SetUserBindings(map[string][]KeyID{
+		tui.KBEditorCursorLeft:  {"ctrl+g"},
+		tui.KBEditorCursorRight: {"ctrl+l"},
+	})
+	tui.SetTUIKeybindings(km)
+
+	comp := NewAskQuestionsComponent(extension.AskQuestionsRequest{
+		Questions: []extension.AskQuestionItem{{
+			ID:           "q1",
+			Question:     "Pick",
+			AllowWriteIn: true,
+			Options:      []extension.AskQuestionOption{{Label: "A"}},
+		}},
+	})
+	askQuestionsEnterWriteIn(comp)
+	comp.HandleInput("abcd")
+	comp.HandleInput("\a") // ctrl+g, remapped left
+	if got := comp.writeInCursors[0]; got != 3 {
+		t.Fatalf("remapped left caret = %d, want 3", got)
+	}
+	comp.HandleInput("\x0c") // ctrl+l, remapped right
+	if got := comp.writeInCursors[0]; got != 4 {
+		t.Fatalf("remapped right caret = %d, want 4", got)
+	}
+}
+
+// TestAskQuestionsLayoutRefreshOnRowCountChange guards the chat-container cap
+// after wrapping changes the dialog height or the terminal width changes.
+func TestAskQuestionsLayoutRefreshOnRowCountChange(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+
+	m, _ := newExtensionDialogProbeSized(t, 60, 20)
+	for i := 0; i < 30; i++ {
+		m.chatContainer.Add(tui.NewText("transcript line"))
+	}
+	comp := NewAskQuestionsComponent(extension.AskQuestionsRequest{
+		Title: "Q",
+		Questions: []extension.AskQuestionItem{{
+			ID:           "q1",
+			Question:     "Pick",
+			AllowWriteIn: true,
+			Options:      []extension.AskQuestionOption{{Label: "A"}},
+		}},
+	})
+	m.pushExtensionDialog(&extensionDialog{component: comp, handle: func(string) {}})
+	m.showTopExtensionDialog()
+	before := len(m.chatContainer.Render(60))
+	previous := comp.RenderLineCount(60)
+
+	askQuestionsEnterWriteIn(comp)
+	comp.HandleInput(strings.Repeat("word ", 40))
+	if !m.syncExtensionDialogLayout(comp, &previous) {
+		t.Fatal("row-count change did not trigger a layout refresh")
+	}
+	after := len(m.chatContainer.Render(60))
+	if after >= before {
+		t.Fatalf("chat cap not recomputed for taller dialog: before=%d after=%d", before, after)
+	}
+	if m.syncExtensionDialogLayout(comp, &previous) {
+		t.Fatal("unchanged row count triggered another layout refresh")
+	}
+
+	if sized, ok := m.tuiInst.(interface{ SetFixedSize(int, int) }); ok {
+		sized.SetFixedSize(40, 20)
+	}
+	m.onTerminalWidthChange(m.tuiInst.Width())
+	askQuestionsAssertRenderWidths(t, comp.Render(m.tuiInst.Width()), m.tuiInst.Width())
+}

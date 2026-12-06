@@ -22,6 +22,7 @@ func TestMicroPiRetryAndOverflowRules(t *testing.T) {
 		{"Provider reported a failure while generating the response", true},
 		{"waited 73.4s in queue, reaching this model's admission ceiling of 60s", true},
 		{"Unable to process request. Repeat the request later.", true},
+		{"this model is stopping or leaving its cards; send the request again", true},
 		// Plain permanent routing error without "temporarily" stays non-retryable.
 		{"provider unavailable", false},
 		// Subscription billing error still wins over retryable keywords.

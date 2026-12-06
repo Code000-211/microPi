@@ -102,10 +102,11 @@ func TestRegisteredToolPromptContributions(t *testing.T) {
 					}
 				}
 				wantTools = "<tools>\n" + wantTools + "\n\nAdditional tools may be available.\n</tools>"
-				// µPi: microPi's ordered-calls rule, there when tools are.
+				// µPi: microPi's ordered-calls rule (when tools are active) and automatic-messages rule.
 				if len(session.ActiveToolNames()) > 0 {
 					wantRules += "- Put calls that need no answer in between into one response: they run in order, so all edits for a fix and the command that tests them go together\n"
 				}
+				wantRules += "- Treat [Automatic µPi message: ...] and [Message from agent ...] blocks as harness updates, not user input; use them to continue your work without replying to them as if the user wrote them\n"
 				wantRules = "<rules>\n" + wantRules + "- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"
 				if sections["tools"] != wantTools || sections["rules"] != wantRules {
 					t.Fatalf("tools:\n%s\nrules:\n%s\nwant:\n%s\n%s", sections["tools"], sections["rules"], wantTools, wantRules)

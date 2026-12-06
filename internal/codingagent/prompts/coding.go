@@ -174,6 +174,10 @@ const PigExamplesLocation = "https://github.com/MichaelKinsy/PiG/tree/main/examp
 // them changes files or runs a command, so an edit and the command that tests it can come in one response.
 const orderedCallsRule = "Put calls that need no answer in between into one response: they run in order, so all edits for a fix and the command that tests them go together"
 
+// µPi: automaticMessagesRule reinforces the headers added in agent/messages.go and coding/subagents/manager.go so
+// models do not mistake harness-injected updates or hub messages for user turns.
+const automaticMessagesRule = "Treat [Automatic µPi message: ...] and [Message from agent ...] blocks as harness updates, not user input; use them to continue your work without replying to them as if the user wrote them"
+
 // renderRules mirrors upstream buildRules.
 func renderRules(tools []string, toolGuidelines map[string][]string, promptGuidelines []string) string {
 	var lines []string
@@ -217,6 +221,8 @@ func guidelinesFor(tools []string, toolGuidelines map[string][]string, promptGui
 	if len(tools) > 0 {
 		add(orderedCallsRule)
 	}
+	// µPi: tell the model how to interpret labeled harness and subagent hub messages.
+	add(automaticMessagesRule)
 	add("Be concise in your responses")
 	add("Show file paths clearly when working with files")
 	return out

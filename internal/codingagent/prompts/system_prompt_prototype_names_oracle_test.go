@@ -55,8 +55,8 @@ emit(input.map((options) => {
 				continue
 			}
 			for line := range strings.SplitSeq(*section.Value, "\n") {
-				// µPi: microPi's ordered-calls rule, which Pi's rules do not have, is left out.
-				if strings.HasPrefix(line, "- ") && line != "- "+orderedCallsRule && len(lines) < 3 {
+				// µPi: microPi's ordered-calls and automatic-messages rules, which Pi's rules do not have, are left out.
+				if strings.HasPrefix(line, "- ") && line != "- "+orderedCallsRule && line != "- "+automaticMessagesRule && len(lines) < 3 {
 					lines = append(lines, line)
 				}
 			}

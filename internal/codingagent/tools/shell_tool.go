@@ -557,8 +557,9 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 	if into == "" {
 		into = "memory"
 	}
+	// µPi: clear next-step guidance when a command moves to the background.
 	text = appendShellStatus(text, status+" Its output goes "+goesOn+"into "+into+stillEnds+". "+
-		"A message reports when it ends, with its exit code and the end of its output: go on with other work, and call wait only when nothing else is left.")
+		"An automatic message will report when it ends (exit code and output tail). Do not poll with sleep or tail: continue with other work if you do not need its result yet, or call wait only if you are blocked on its result and have nothing else to do.")
 	result := agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}}}
 	if details != nil {
 		result.Details = details

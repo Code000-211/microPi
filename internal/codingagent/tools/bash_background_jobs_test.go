@@ -47,7 +47,7 @@ func waitForJobEnd(t *testing.T, mgr *jobs.Manager, id string) jobs.Job {
 	return jobs.Job{}
 }
 
-const backgroundTail = " A message reports when it ends, with its exit code and the end of its output: go on with other work, and call wait only when nothing else is left."
+const backgroundTail = " An automatic message will report when it ends (exit code and output tail). Do not poll with sleep or tail: continue with other work if you do not need its result yet, or call wait only if you are blocked on its result and have nothing else to do."
 
 // A timeout before the time to background a command moves it to the background then, rather than ending it.
 func TestBashTimeoutWithJobsMovesTheCommandToTheBackground(t *testing.T) {

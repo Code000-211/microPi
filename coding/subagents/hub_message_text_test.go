@@ -17,3 +17,12 @@ func TestHubMessageTextSaysItIsNotFromTheUser(t *testing.T) {
 		}
 	}
 }
+
+// Guards µPi's anti-polling guideline on invoke_subagent so models wait for automatic hub messages instead of polling manage_subagents.
+func TestInvokeSubagentToolHasAntiPollingGuideline(t *testing.T) {
+	tool := rootInvokeTool()
+	joined := strings.Join(tool.PromptGuidelines, "\n")
+	if !strings.Contains(joined, "do not poll manage_subagents") {
+		t.Fatalf("invoke_subagent PromptGuidelines = %q, want anti-polling guidance", tool.PromptGuidelines)
+	}
+}

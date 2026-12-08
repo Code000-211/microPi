@@ -109,6 +109,44 @@ func (t *LsTool) schema(borrow bool) ai.ToolSchema {
 
 func (t *LsTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeParallel }
 
+// µPi: lsPrepareAliases normalizes common LLM directory/path aliases before validation.
+var lsPrepareAliases = map[string]string{
+	"file_path": "path",
+	"dir":       "path",
+	"directory": "path",
+}
+
+// PrepareArguments implements agent.ArgumentPreparer, normalizing common ls aliases before validation.
+func (t *LsTool) PrepareArguments(raw json.RawMessage) (json.RawMessage, error) {
+	return NormalizeToolArguments(raw, lsPrepareAliases), nil
+}
+
+// FileLockAccess implements agent.FileLockParticipant for directory read ordering against writes.
+//
+// µPi: declares a directory read lock on the target directory so writes inside that directory
+// serialize with ls in strict source order.
+func (t *LsTool) FileLockAccess(ctx context.Context, rawParams json.RawMessage) (agent.FileLockAccess, bool) {
+	var p struct {
+		Path string `json:"path,omitempty"`
+	}
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, lsPrepareAliases), &p); err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	target := p.Path
+	if target == "" {
+		target = "."
+	}
+	cwd, err := toolCWD(ctx, t.CWD)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	dirPath, err := resolvePath(cwd, target)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	return agent.FileLockAccess{Path: dirPath, Write: false, IsDir: true}, true
+}
+
 // Execute mirrors upstream ls.ts execute.
 func (t *LsTool) Execute(ctx context.Context, _ string, rawParams json.RawMessage, _ agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
 	var p lsParams

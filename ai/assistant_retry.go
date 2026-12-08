@@ -136,6 +136,8 @@ var retryableProviderErrorPattern = buildProviderErrorPattern([]string{
 	"please retry your request",
 	// µPi (Pi 1.6.1 / a00a5048d): transient provider ask-again wording.
 	"repeat the request later",
+	// µPi: transient mid-stream retry guidance (e.g. radiance kLeaving: "this model is stopping or leaving its cards; send the request again").
+	"send the request again",
 	// gRPC based providers.
 	"ResourceExhausted",
 	// Sign in with ChatGPT: usage or user data temporarily unavailable. Usage failures can arrive mid-stream without an HTTP 503 in the message (utils/retry.ts).

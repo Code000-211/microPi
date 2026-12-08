@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
 )
 
@@ -46,6 +47,8 @@ type pendingSummary struct {
 	// done is closed once the summary is made, failed or cancelled; result is then nil when it failed or was cancelled.
 	done   chan struct{}
 	result *CompactionResult
+	// µPi: snapshot of the exact messages displaced by this ahead preparation, archived at Take time so Update never writes orphan files.
+	displaced []agent.AgentMessage
 }
 
 func (p *pendingSummary) isDone() bool {
@@ -142,6 +145,9 @@ func (c *CompactionAhead) Update(update AheadUpdate) bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	displaced := make([]agent.AgentMessage, 0, len(prep.MessagesToSummarize)+len(prep.TurnPrefixMessages))
+	displaced = append(displaced, prep.MessagesToSummarize...)
+	displaced = append(displaced, prep.TurnPrefixMessages...)
 	pending := &pendingSummary{
 		session:          update.Session,
 		leafID:           leafID,
@@ -151,6 +157,7 @@ func (c *CompactionAhead) Update(update AheadUpdate) bool {
 		ctx:              ctx,
 		cancel:           cancel,
 		done:             make(chan struct{}),
+		displaced:        displaced,
 	}
 	go func() {
 		defer close(pending.done)
@@ -165,16 +172,24 @@ func (c *CompactionAhead) Update(update AheadUpdate) bool {
 // Take returns the summary made ahead for a threshold compaction of branch, waited for when it is still being made (the wait ends with
 // ctx, which cancels it); nil when there is none, it does not fit, or it failed. Taken once.
 func (c *CompactionAhead) Take(ctx context.Context, session *codingagent.Session, branch []codingagent.SessionEntry, settings CompactionSettings) *CompactionResult {
+	result, _ := c.TakeWithMessages(ctx, session, branch, settings)
+	return result
+}
+
+// TakeWithMessages is [CompactionAhead.Take] plus the exact messages that the ahead summary displaced.
+//
+// µPi: returning the ahead displaced slice lets the commit point archive what was actually cut rather than a newer preparation's range.
+func (c *CompactionAhead) TakeWithMessages(ctx context.Context, session *codingagent.Session, branch []codingagent.SessionEntry, settings CompactionSettings) (*CompactionResult, []agent.AgentMessage) {
 	c.mu.Lock()
 	pending := c.pending
 	c.pending = nil
 	c.mu.Unlock()
 	if pending == nil {
-		return nil
+		return nil, nil
 	}
 	if !pending.fits(session, branch, settings) {
 		pending.cancel()
-		return nil
+		return nil, nil
 	}
 	select {
 	case <-pending.done:
@@ -182,7 +197,10 @@ func (c *CompactionAhead) Take(ctx context.Context, session *codingagent.Session
 		pending.cancel()
 		<-pending.done
 	}
-	return pending.result
+	if pending.result == nil {
+		return nil, nil
+	}
+	return pending.result, pending.displaced
 }
 
 // Close stops the summary being made and starts no other: for a session that closes while a run may still reach Update.

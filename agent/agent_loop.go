@@ -44,6 +44,8 @@ func (a *Agent) createLoopConfig(skipInitialSteeringPoll bool) AgentLoopConfig {
 	beforeToolCallEarlyChecks := slices.Clone(a.beforeToolCallEarlyChecks)
 	finishTurn, prepareRequest, prepareNextTurn := a.opts.FinishTurn, a.opts.PrepareRequest, a.nextTurnHook()
 	transformLLMMessages, prepareToolResult, sessionFile := a.opts.TransformLLMMessages, a.opts.PrepareToolResult, a.opts.SessionFile
+	loopDetector := a.opts.LoopDetector
+	lenientToolArgs := a.opts.LenientToolArgs
 	a.stateMu.RUnlock()
 	if prepareNextTurn != nil {
 		// agent.ts:484-492 builds the closure only when a hook is set now, then reads both properties on every call: an assignment during the run redirects or clears what later turns call.
@@ -96,6 +98,8 @@ func (a *Agent) createLoopConfig(skipInitialSteeringPoll bool) AgentLoopConfig {
 		AfterToolCallHooks:             afterToolCallHooks,
 		PrepareToolResult:              prepareToolResult,
 		MaxTurns:                       a.opts.MaxTurns,
+		LoopDetector:                   loopDetector,
+		LenientToolArgs:                lenientToolArgs,
 		SessionFile:                    sessionFile,
 		allowEarlyStartWithBeforeHooks: allowEarlyStart,
 	}
@@ -149,10 +153,21 @@ type loopRun struct {
 	task *jsloop.Task
 	// reader is the context the run reads its responses with (readerContext), built once.
 	reader context.Context
+	// µPi: per-run deterministic stuck-/doom-loop detector; nil when disabled.
+	loopDetector *loopDetector
 }
 
 func newLoopRun(ctx context.Context, host *loopHost, messages, newMessages []AgentMessage) *loopRun {
-	return &loopRun{h: host, ctx: ctx, context: messages, newMessages: newMessages, model: host.cfg.Model, thinking: ai.ModelThinkingLevel(host.cfg.Thinking), task: jsloop.TaskFrom(ctx)}
+	return &loopRun{
+		h:            host,
+		ctx:          ctx,
+		context:      messages,
+		newMessages:  newMessages,
+		model:        host.cfg.Model,
+		thinking:     ai.ModelThinkingLevel(host.cfg.Thinking),
+		task:         jsloop.TaskFrom(ctx),
+		loopDetector: newLoopDetector(host.cfg.LoopDetector),
+	}
 }
 
 // readerContext returns the context the run hands to consumeStream. consumeStream iterates a response on the context of the run's caller (runDeadlineContext.parent), so that context names the iteration to the stream as the run's reader, and the stream reports the tasks of Pi's loop the reader runs (jsloop.WithTaskReader). Only consumeStream is given it: a stream that forwards another reads on the run's own context and reports nothing. A run whose owner asked for no tasks reads on its own context.
@@ -296,6 +311,23 @@ func (r *loopRun) loop() error {
 			r.toolResultsEndRun = turn.terminated
 			explicitContinuation = turn.decision != nil && turn.decision.Action == AgentTurnContinue
 			pendingMessages = r.h.steering()
+			// µPi: deterministic stuck-/doom-loop detection with 1-shot nudge and hard stop.
+			if r.loopDetector != nil {
+				switch {
+				case hasUserMessage(pendingMessages):
+					r.loopDetector.reset()
+				case hasMoreToolCalls && turn.context.Message != nil && turn.context.Message.StopReason != ai.StopReasonLength:
+					switch decision := r.loopDetector.observe(turn.context.Message, turn.context.ToolResults); decision.action {
+					case loopActionStop:
+						r.endRun()
+						return fmt.Errorf("%w: %s", ErrLoopDetected, decision.message)
+					case loopActionNudge:
+						pendingMessages = append(pendingMessages, newLoopWarningMessage(decision.message))
+					}
+				case !hasMoreToolCalls:
+					r.loopDetector.reset()
+				}
+			}
 			if hasMoreToolCalls || len(pendingMessages) > 0 {
 				explicitContinuation = false
 			}
@@ -305,6 +337,9 @@ func (r *loopRun) loop() error {
 		if followUps := r.h.followUps(); len(followUps) > 0 {
 			explicitContinuation = false
 			pendingMessages = followUps
+			if r.loopDetector != nil {
+				r.loopDetector.reset()
+			}
 			continue
 		}
 		// No natural request was selected, so fulfill the continuation decision

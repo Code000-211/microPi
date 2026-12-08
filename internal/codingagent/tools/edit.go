@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -132,9 +133,36 @@ func (t *EditTool) schema(borrow bool) ai.ToolSchema {
 	}}`, borrow)
 }
 
-// µPi: sequential, as microPi's: a response's calls run in order when one of them changes files or runs a command, so an edit and the
-// command that tests it can come in one response (the system prompt's rule).
-func (t *EditTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeSequential }
+// µPi: parallel with per-canonical-path write locking (FileLockParticipant), so disjoint-file edits
+// execute concurrently while same-file and overlapping-directory accesses serialize in source order.
+func (t *EditTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeParallel }
+
+// FileLockAccess implements agent.FileLockParticipant for per-file batch write serialization.
+//
+// µPi: declares a write lock on the target path so concurrent edits on different files run in
+// parallel while conflicting same-file or directory accesses serialize in strict source order.
+func (t *EditTool) FileLockAccess(ctx context.Context, rawParams json.RawMessage) (agent.FileLockAccess, bool) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, EditTopLevelAliases), &p); err != nil || strings.TrimSpace(p.Path) == "" {
+		return agent.FileLockAccess{}, false
+	}
+	activeOps, isRemote := t.activeOperations()
+	if isRemote {
+		_, trackPath := resolveRemoteToolPaths(p.Path, activeOps.resolveRemote)
+		return agent.FileLockAccess{Path: "\x00remote:" + path.Clean(trackPath), Write: true, IsDir: false}, true
+	}
+	cwd, err := toolCWD(ctx, t.CWD)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	resolved, err := resolvePath(cwd, p.Path)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	return agent.FileLockAccess{Path: resolved, Write: true, IsDir: false}, true
+}
 
 // RegistersInFileMutationQueue implements agent.RegistersInFileMutationQueue: the parallel dispatcher registers this call in the queue after the extension
 // tools before it in the batch started, as Pi runs their synchronous prefixes first.

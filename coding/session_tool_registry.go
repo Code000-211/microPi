@@ -67,16 +67,47 @@ func (tool *sessionBoundArgumentTool) ArgumentSchema() json.RawMessage {
 	return tool.schema.ArgumentSchema()
 }
 
+// µPi: forward FileLockParticipant without manufacturing it on non-file tools so the batch lock
+// scheduler only treats genuine FileLockParticipant failures as barriers.
+type sessionBoundFileLockTool struct {
+	sessionBoundTool
+	fileLock agent.FileLockParticipant
+}
+
+func (tool *sessionBoundFileLockTool) FileLockAccess(ctx context.Context, args json.RawMessage) (agent.FileLockAccess, bool) {
+	return tool.fileLock.FileLockAccess(ctx, args)
+}
+
+type sessionBoundArgumentFileLockTool struct {
+	sessionBoundArgumentTool
+	fileLock agent.FileLockParticipant
+}
+
+func (tool *sessionBoundArgumentFileLockTool) FileLockAccess(ctx context.Context, args json.RawMessage) (agent.FileLockAccess, bool) {
+	return tool.fileLock.FileLockAccess(ctx, args)
+}
+
 // bindTool preserves optional validation metadata without manufacturing the capability on ordinary tools.
 func (s *Session) bindTool(tool agent.AgentTool, description ...string) agent.AgentTool {
 	bound := sessionBoundTool{AgentTool: tool, session: s}
 	if len(description) > 0 {
 		bound.description = &description[0]
 	}
-	if schema, ok := tool.(sessionArgumentSchema); ok {
+	schema, hasSchema := tool.(sessionArgumentSchema)
+	fileLock, hasFileLock := tool.(agent.FileLockParticipant)
+	switch {
+	case hasSchema && hasFileLock:
+		return &sessionBoundArgumentFileLockTool{
+			sessionBoundArgumentTool: sessionBoundArgumentTool{sessionBoundTool: bound, schema: schema},
+			fileLock:                 fileLock,
+		}
+	case hasSchema:
 		return &sessionBoundArgumentTool{sessionBoundTool: bound, schema: schema}
+	case hasFileLock:
+		return &sessionBoundFileLockTool{sessionBoundTool: bound, fileLock: fileLock}
+	default:
+		return &bound
 	}
-	return &bound
 }
 
 func (tool *sessionBoundTool) Execute(ctx context.Context, id string, args json.RawMessage, update agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
@@ -298,6 +329,10 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 			// µPi: always wire BackgroundChecks; M3a tools dynamically gate Checks on !remote.Active()
 			// so starting with --remote and later running /remote off resumes local checks cleanly.
 			toolsOpts.Checks = opts.BackgroundChecks
+			// µPi: lightweight shell-state persistence (fd-3/4 snapshot/replay) across bash calls unless disabled.
+			if tools.PersistentShellEnabled() {
+				toolsOpts.ShellState = tools.NewShellState(services.CWD())
+			}
 			baseTools = tools.CreateAllTools(services.CWD(), toolsOpts)
 		} else {
 			// upstream: agent-session.ts:3614-3620: an override is the minimal definition createToolDefinitionFromAgentTool synthesizes, with no built-in prompt snippet.

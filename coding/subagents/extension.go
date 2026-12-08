@@ -70,6 +70,10 @@ func rootInvokeTool() extension.ToolDefinition {
 		Label:         "invoke_subagent",
 		Description:   "Launch one or more subagents asynchronously on the session hub (built-in roles: research, architect, implementer, challenger, verifier, orchestrator, sentinel, self, or any custom role from define_subagent/.micropi/agents/*.md). Subagents run in parallel, stay idle after finishing, and automatically wake the parent via the hub when they report back.",
 		PromptSnippet: "Launch parallel subagents (research, architect, implementer, challenger, verifier, orchestrator, self) via the hub.",
+		// µPi: discourage polling loops after async subagent launches.
+		PromptGuidelines: []string{
+			"After launching subagents with invoke_subagent (without wait: true), do not poll manage_subagents in a loop; continue other work or finish your turn and wait for their automatic hub message.",
+		},
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {

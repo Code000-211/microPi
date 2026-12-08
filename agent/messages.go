@@ -73,12 +73,17 @@ func customUserMessage(m map[string]any) (ai.UserMessage, bool) {
 	return ai.UserMessage{}, false
 }
 
+// LoopWarningMessageType is the customType of the 1-shot automatic nudge injected
+// by µPi's deterministic loop detector when repeated stuck tool calls are detected.
+const LoopWarningMessageType = "loop-warning"
+
 // automaticMessageLabels are the customTypes µPi's harness sends on its own, with what each one is called in its header.
 var automaticMessageLabels = map[string]string{
 	"background-job":           "background job report",
 	"check-report":             "background check report",
 	"cut-off-response":         "output limit notice",
 	"docsearch-recall":         "project documentation recall",
+	LoopWarningMessageType:     "loop warning",
 	"micropi-workflow-context": "workflow context",
 	"micropi-goal-continue":    "goal continuation",
 	"micropi-deep-critic":      "critic review",

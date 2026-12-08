@@ -155,12 +155,15 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 	outcomes := make([]toolCallOutcome, 0, len(calls))
 	callCtxs := make([]context.Context, 0, len(calls))
 	var registration registrationOrder
+	// µPi: pre-register each parallel call's FileLockAccess in source order before spawning goroutines.
+	var batchLocks batchLockScheduler
 	for _, call := range calls {
 		r.h.emitToolExecutionStart(call)
 		callCtx := WithToolCallHookContext(ctx, r.toolCallHookContext(assistant, hookView(r.context)))
 		outcome := r.h.prepareToolCall(callCtx, call)
 		if outcome.prepared != nil {
 			tool := outcome.prepared.tool
+			batchLocks.register(callCtx, tool, outcome.prepared.args)
 			if mayTake, ok := tool.(MayTakeFileMutationQueue); ok && mayTake.MayTakeFileMutationQueue() {
 				callCtx = registration.extensionTool(callCtx, call.id)
 			}
@@ -180,6 +183,8 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 					}
 				}
 			}
+		} else {
+			batchLocks.skip()
 		}
 		if outcome.finalized != nil {
 			early.discard(call.id)
@@ -190,6 +195,7 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 	}
 
 	registration.prepared()
+	batchTickets := batchLocks.build()
 	finalized := make([]finalizedToolCall, len(outcomes))
 	prepared := 0
 	for i, outcome := range outcomes {
@@ -218,6 +224,9 @@ func (r *loopRun) executeToolCallsParallel(ctx context.Context, assistant *Assis
 			}
 			slot := settleGate.NewSlot()
 			callCtx := withToolSettle(callCtxs[i], slot, outcome.prepared.call.id, batch)
+			if batchTickets != nil && batchTickets[i] != nil {
+				callCtx = withBatchLockTicket(callCtx, batchTickets[i])
+			}
 			// Pi awaits Promise.all over every prepared call, so all calls run at
 			// once. A CPU-count cap would serialize I/O-bound tools on small machines.
 			wg.Go(func() {
@@ -262,53 +271,75 @@ func (h *loopHost) runPreparedToolCall(ctx context.Context, prepared preparedToo
 }
 
 func (h *loopHost) runPreparedToolCallWithEarly(ctx context.Context, prepared preparedToolCall, early *earlyToolExecutor) (finalizedToolCall, error) {
+	batchTicket, _ := batchLockTicketFromContext(ctx)
 	var finalized finalizedToolCall
-	var earlyExecuted finalizedToolCall
-	var tookEarly bool
-	if ctx.Err() == nil {
-		if prepared.argsMutated {
+	var execErr error
+	func() {
+		// µPi: acquire per-path batch lock before early.takeResult (so DeferEarlyCommit runs under
+		// the lock) and release once execution/finalization finishes, before SettleGate delivery.
+		if batchTicket != nil {
+			defer batchTicket.Release()
+		}
+		if batchTicket != nil && batchTicket.Wait(ctx) != nil {
 			early.discard(prepared.call.id)
+			if ticket, ok := MutationTicketFromContext(ctx); ok {
+				ticket.Wait()
+				ticket.Release()
+			}
+			finalized = immediateToolCall(prepared.call, errorToolResult("Operation aborted"))
+			return
+		}
+		var earlyExecuted finalizedToolCall
+		var tookEarly bool
+		if ctx.Err() == nil {
+			if prepared.argsMutated {
+				early.discard(prepared.call.id)
+			} else {
+				earlyExecuted, tookEarly = early.takeResult(ctx, prepared.call.id, prepared.args)
+			}
 		} else {
-			earlyExecuted, tookEarly = early.takeResult(ctx, prepared.call.id, prepared.args)
+			early.discard(prepared.call.id)
 		}
-	} else {
-		early.discard(prepared.call.id)
-	}
-	switch {
-	case tookEarly:
-		// µPi: reuse the speculative early run, routing through finalizeCalledTool and
-		// slot.Run(deliver) below so SettleGate ordering, after-hooks, and ToolExecutionEndEvent
-		// match normal execution.
-		if ticket, ok := MutationTicketFromContext(ctx); ok {
-			ticket.Wait()
-			ticket.Release()
+		switch {
+		case tookEarly:
+			// µPi: reuse the speculative early run, routing through finalizeCalledTool and
+			// slot.Run(deliver) below so SettleGate ordering, after-hooks, and ToolExecutionEndEvent
+			// match normal execution.
+			if ticket, ok := MutationTicketFromContext(ctx); ok {
+				ticket.Wait()
+				ticket.Release()
+			}
+			earlyExecuted.call = prepared.call
+			h.timings.RecordTool(prepared.call.name, earlyExecuted.duration)
+			finalized = h.finalizeCalledTool(ctx, prepared, earlyExecuted)
+		case ctx.Err() != nil:
+			// This call never reaches Execute, so a mutation ticket reserved for
+			// it (executeToolCallsParallel's ReserveMutationOrder) must still be
+			// retired here, or the chain's tail stays open and strands every
+			// later same-path call forever. Upstream has no equivalent branch:
+			// its registration happens inside tool.execute itself
+			// (agent-loop.ts:616-623 aborts before that call), so an aborted
+			// call never registers a file mutation in the first place. Wait
+			// before Release, not just Release: this call must still take its
+			// turn behind its real predecessor before handing off to whoever is
+			// queued behind it, or a later caller could run concurrently with
+			// that still-in-flight predecessor.
+			if ticket, ok := MutationTicketFromContext(ctx); ok {
+				ticket.Wait()
+				ticket.Release()
+			}
+			finalized = immediateToolCall(prepared.call, errorToolResult("Operation aborted"))
+		default:
+			executed, err := h.executePreparedToolCall(ctx, prepared)
+			if err != nil {
+				execErr = err
+				return
+			}
+			finalized = h.finalizeCalledTool(ctx, prepared, executed)
 		}
-		earlyExecuted.call = prepared.call
-		h.timings.RecordTool(prepared.call.name, earlyExecuted.duration)
-		finalized = h.finalizeCalledTool(ctx, prepared, earlyExecuted)
-	case ctx.Err() != nil:
-		// This call never reaches Execute, so a mutation ticket reserved for
-		// it (executeToolCallsParallel's ReserveMutationOrder) must still be
-		// retired here, or the chain's tail stays open and strands every
-		// later same-path call forever. Upstream has no equivalent branch:
-		// its registration happens inside tool.execute itself
-		// (agent-loop.ts:616-623 aborts before that call), so an aborted
-		// call never registers a file mutation in the first place. Wait
-		// before Release, not just Release: this call must still take its
-		// turn behind its real predecessor before handing off to whoever is
-		// queued behind it, or a later caller could run concurrently with
-		// that still-in-flight predecessor.
-		if ticket, ok := MutationTicketFromContext(ctx); ok {
-			ticket.Wait()
-			ticket.Release()
-		}
-		finalized = immediateToolCall(prepared.call, errorToolResult("Operation aborted"))
-	default:
-		executed, err := h.executePreparedToolCall(ctx, prepared)
-		if err != nil {
-			return finalizedToolCall{}, err
-		}
-		finalized = h.finalizeCalledTool(ctx, prepared, executed)
+	}()
+	if execErr != nil {
+		return finalizedToolCall{}, execErr
 	}
 	var err error
 	deliver := func() { err = h.deliver(toolExecutionEndEvent(finalized)) }
@@ -387,7 +418,17 @@ func errorToolResult(message string) AgentToolResult {
 	return AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: message}}, Details: map[string]any{}}
 }
 
-func (h *loopHost) findTool(name string) AgentTool { return findTool(h.tools(), name) }
+func (h *loopHost) findTool(name string) AgentTool {
+	if tool := findTool(h.tools(), name); tool != nil {
+		return tool
+	}
+	// µPi: when LenientToolArgs is enabled, resolve tool names with XML/whitespace artifacts
+	// consistently across sequential-mode checks, start events, and prepareToolCall.
+	if h.cfg.LenientToolArgs {
+		return findToolLenient(h.tools(), name)
+	}
+	return nil
+}
 
 func findTool(tools []AgentTool, name string) AgentTool {
 	for _, t := range tools {
@@ -409,7 +450,7 @@ func (h *loopHost) toolCallHooks() ToolCallHooks {
 // revalidation, and a panic while preparing becomes an error result the way
 // upstream's catch turns a thrown error into one.
 func (h *loopHost) prepareToolCall(ctx context.Context, call pendingToolCall) toolCallOutcome {
-	return prepareToolCall(ctx, h.tools(), h.toolCallHooks(), call)
+	return prepareToolCallWithOptions(ctx, h.tools(), h.toolCallHooks(), call, h.cfg.LenientToolArgs)
 }
 
 // prepareToolCall resolves the call against tools; see Agent.prepareToolCall.
@@ -421,10 +462,21 @@ func (h *loopHost) prepareToolCall(ctx context.Context, call pendingToolCall) to
 // and the before hooks. Callers still record this result, so no call is left
 // without one (Pi 4438c58ba agent-loop.ts:716-725, #9986).
 func prepareToolCall(ctx context.Context, tools []AgentTool, hooks ToolCallHooks, call pendingToolCall) (outcome toolCallOutcome) {
+	return prepareToolCallWithOptions(ctx, tools, hooks, call, false)
+}
+
+func prepareToolCallWithOptions(ctx context.Context, tools []AgentTool, hooks ToolCallHooks, call pendingToolCall, lenient bool) (outcome toolCallOutcome) {
 	if ctx.Err() != nil {
 		return immediateOutcome(call, errorToolResult("Operation aborted"))
 	}
 	tool := findTool(tools, call.name)
+	if tool == nil && lenient {
+		// µPi: recover tool names carrying trailing XML/whitespace artifacts (e.g. "read</tool_call>").
+		if resolved := findToolLenient(tools, call.name); resolved != nil {
+			tool = resolved
+			call.name = resolved.Name()
+		}
+	}
 	if tool == nil {
 		return immediateOutcome(call, errorToolResult("Tool "+call.name+" not found"))
 	}
@@ -434,9 +486,21 @@ func prepareToolCall(ctx context.Context, tools []AgentTool, hooks ToolCallHooks
 		}
 	}()
 	// The tool reads the call's own argument bytes, as Pi passes toolCall.arguments itself; nothing writes them after the call is built.
-	args := json.RawMessage(call.args)
-	if preparer, ok := tool.(ArgumentPreparer); ok {
+	rawArgs := json.RawMessage(call.args)
+	args := rawArgs
+	var preparer ArgumentPreparer
+	if p, ok := tool.(ArgumentPreparer); ok {
+		preparer = p
 		prepared, err := preparer.PrepareArguments(args)
+		if err != nil && lenient {
+			// µPi: retry PrepareArguments after outer JSON repair if the preparer rejected malformed JSON.
+			if repairedOuter, ok := repairOuterJSON(args); ok {
+				prepared, err = preparer.PrepareArguments(repairedOuter)
+				if err == nil {
+					args = repairedOuter
+				}
+			}
+		}
 		if err != nil {
 			return immediateOutcome(call, errorToolResult(err.Error()))
 		}
@@ -457,10 +521,25 @@ func prepareToolCall(ctx context.Context, tools []AgentTool, hooks ToolCallHooks
 	} else {
 		parameters = json.RawMessage("{}")
 	}
-	args, validationErr := ai.ValidateToolArgumentsJSON(call.name, parameters, args)
+	// µPi: when LenientToolArgs is enabled, pre-decode stringified JSON arrays only when the schema
+	// declares an array property and args contains a quoted '[', preventing schema/coerce.go from
+	// wrapping "[\"a\",\"b\"]" into ["[\"a\",\"b\"]"] while keeping the valid hot path allocation-free.
+	if lenient && mayNeedPreValidationArrayRepair(parameters, args) {
+		if repaired, changed := repairArgsForSchema(parameters, args); changed {
+			args = repaired
+		}
+	}
+	validated, validationErr := ai.ValidateToolArgumentsJSON(call.name, parameters, args)
+	if validationErr != nil && lenient {
+		// µPi: slow repair path — only runs when strict validation fails.
+		if repairedArgs, ok := repairToolArguments(call.name, parameters, rawArgs, args, preparer); ok {
+			validated, validationErr = repairedArgs, nil
+		}
+	}
 	if validationErr != nil {
 		return immediateOutcome(call, errorToolResult(validationErr.Error()))
 	}
+	args = validated
 	argsMutated := false
 	for _, hook := range hooks.before() {
 		hookResult := hook(ctx, call.id, call.name, args)

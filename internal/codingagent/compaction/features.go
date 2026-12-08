@@ -13,6 +13,8 @@ var (
 	// cachedPrefixOff turns off the summary asked as the continuation of the session's own request (compactionFeatures.cachedPrefix,
 	// CompactOnCachedPrefix).
 	cachedPrefixOff atomic.Bool
+	// µPi: diskArchiveOff turns off writing pre-compaction verbatim segments and INDEX.md on commit.
+	diskArchiveOff atomic.Bool
 )
 
 // AheadEnabled reports whether the summary is made ahead of the threshold.
@@ -20,6 +22,11 @@ func AheadEnabled() bool { return !aheadOff.Load() }
 
 // CachedPrefixEnabled reports whether the summary is asked on the session's cached prefix.
 func CachedPrefixEnabled() bool { return !cachedPrefixOff.Load() }
+
+// DiskArchiveEnabled reports whether compaction writes pre-compaction segments to disk.
+//
+// µPi: enabled by default; Pi parity tests can turn it off with SetDiskArchive(false).
+func DiskArchiveEnabled() bool { return !diskArchiveOff.Load() }
 
 // SetAhead turns the summary made ahead on or off and returns the function that restores the previous state. For tests of Pi's own
 // compaction (compactionFeatures.ahead = false).
@@ -33,4 +40,12 @@ func SetAhead(on bool) (restore func()) {
 func SetCachedPrefix(on bool) (restore func()) {
 	previous := cachedPrefixOff.Swap(!on)
 	return func() { cachedPrefixOff.Store(previous) }
+}
+
+// SetDiskArchive turns the compaction disk archive on or off and returns the function that restores the previous state.
+//
+// µPi: for tests of Pi's own compaction that do not expect archive files or footer hints.
+func SetDiskArchive(on bool) (restore func()) {
+	previous := diskArchiveOff.Swap(!on)
+	return func() { diskArchiveOff.Store(previous) }
 }

@@ -63,6 +63,8 @@ type shellToolConfig struct {
 	remote         *remote.Manager
 	tracker        *filetracking.Tracker
 	checks         *checks.BackgroundChecks
+	// shellState persists bash cwd/env/shopt/functions/aliases across foreground calls (µPi: shell-state persistence).
+	shellState *ShellState
 }
 
 // BashSpawnContext is upstream's BashSpawnContext: what a shell tool runs. Env holds KEY=VALUE entries, as os/exec takes them, where upstream has a process environment object.
@@ -323,6 +325,11 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	if err != nil {
 		return agent.AgentToolResult{}, err
 	}
+	// µPi: when shell-state persistence is active locally, resolve relative paths and spawn dir against persisted cwd.
+	effectiveCWD := cwd
+	if cfg.shellState != nil && cfg.local {
+		effectiveCWD = cfg.shellState.EffectiveCWD(cwd)
+	}
 	background := p.Background != nil && *p.Background
 	command := p.Command
 	writes, refusal := refuseOrWatch(command, cfg, background)
@@ -351,7 +358,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		fullCommand = cfg.commandPrefix + "\n" + command
 	}
 	// upstream: bash.ts resolveSpawnContext runs the hook after the session variables are in the environment.
-	spawn := BashSpawnContext{Command: fullCommand, CWD: cwd, Env: sessionEnvironment(ctx, cfg.exposeSessionEnvironment, cfg.binDir)}
+	spawn := BashSpawnContext{Command: fullCommand, CWD: effectiveCWD, Env: sessionEnvironment(ctx, cfg.exposeSessionEnvironment, cfg.binDir)}
 	if agent.StartedEarly(ctx) && !hasEnvKey(spawn.Env, "GIT_OPTIONAL_LOCKS") {
 		// µPi: prevent speculative/cancellable early git reads (e.g. git status) from creating .git/index.lock.
 		spawn.Env = append(spawn.Env, "GIT_OPTIONAL_LOCKS=0")
@@ -359,7 +366,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	if cfg.spawnHook != nil {
 		spawn = cfg.spawnHook(spawn)
 	}
-	fullCommand, cwd = spawn.Command, spawn.CWD
+	fullCommand, effectiveCWD = spawn.Command, spawn.CWD
 	output := newShellOutputAccumulator(cfg.tempFilePrefix)
 	updates := startShellUpdates(ctx, output, onUpdate)
 	var acceptingOutput atomic.Bool
@@ -388,7 +395,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	}
 	var watched []FileSnapshot
 	if cfg.local {
-		watched = WatchFiles(cwd, writes)
+		watched = WatchFiles(effectiveCWD, writes)
 		if cfg.checks != nil && len(watched) > 0 {
 			// µPi: wait for baseline checks on watched files before a local shell command modifies them.
 			for _, snap := range watched {
@@ -402,16 +409,63 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 			}
 		}
 	}
-	finish := func(result BashOperationsResult, err error, startedAt time.Time) (agent.AgentToolResult, error) {
+
+	// µPi: dispatch through fd-3/4 stateful bash execution when ShellState is wired on local bash.
+	localOps, isLocalOps := cfg.operations.(*LocalShellOperations)
+	useShellState := isLocalOps && cfg.shellState != nil && cfg.local
+	var stateCfg shellStateExecConfig
+	if useShellState {
+		_, stateSnap := cfg.shellState.Snapshot()
+		capture := !agent.StartedEarly(ctx) && !background
+		var markers shellStateMarkers
+		if capture {
+			markers = newShellStateMarkers()
+		}
+		stateCfg = shellStateExecConfig{
+			snapshot: stateSnap,
+			// StartedEarly and explicit background:true run in replay-only mode (no fd-4 capture).
+			capture: capture,
+			markers: markers,
+		}
+	}
+	execCmd := func(execCtx context.Context, execOpts BashOperationsExecOptions) (BashOperationsResult, string, error) {
+		if useShellState {
+			return localOps.execWithState(execCtx, fullCommand, effectiveCWD, execOpts, stateCfg)
+		}
+		res, execErr := cfg.operations.Exec(execCtx, fullCommand, effectiveCWD, execOpts)
+		return res, "", execErr
+	}
+
+	var backgrounded atomic.Bool
+	finish := func(result BashOperationsResult, stateDump string, err error, startedAt time.Time) (agent.AgentToolResult, error) {
+		var newCWD string
+		var cwdChanged bool
+		if useShellState && stateCfg.capture && !backgrounded.Load() && err == nil && stateDump != "" {
+			newCWD, cwdChanged = cfg.shellState.updateFromDumpWithEnvAndMarkers(stateDump, spawn.Env, stateCfg.markers)
+		}
 		res, fErr := finishForegroundShell(startedAt, result, err, output, finishOutput)
-		return finalizeForegroundShell(ctx, command, fullCommand, res, fErr, cwd, watched, cfg)
+		res, fErr = finalizeForegroundShell(ctx, command, fullCommand, res, fErr, effectiveCWD, watched, cfg)
+		if fErr == nil && !res.Thrown && cfg.shellState != nil && newCWD != "" {
+			if cfg.local && newCWD != effectiveCWD && !IsReadOnlyCommand(fullCommand) {
+				InvalidateSearchCache(newCWD)
+			}
+			if newCWD != cfg.shellState.InitialCWD() || cwdChanged {
+				if len(res.Content) > 0 {
+					if tc, ok := res.Content[0].(ai.TextContent); ok {
+						tc.Text += "\n[Current working directory: " + newCWD + "]"
+						res.Content[0] = tc
+					}
+				}
+			}
+		}
+		return res, fErr
 	}
 
 	startedAt := time.Now()
 	after, backgroundable := backgroundAfter(cfg.backgroundJobs, background, p.Timeout, cfg.autoBackgroundSeconds)
 	if !backgroundable {
-		result, err := cfg.operations.Exec(ctx, fullCommand, cwd, BashOperationsExecOptions{OnData: onData, Timeout: p.Timeout, Env: spawn.Env})
-		return finish(result, err, startedAt)
+		result, stateDump, err := execCmd(ctx, BashOperationsExecOptions{OnData: onData, Timeout: p.Timeout, Env: spawn.Env})
+		return finish(result, stateDump, err, startedAt)
 	}
 
 	// The command's own abort: the tool call's, until the command goes to the background.
@@ -427,7 +481,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	var spawnOnce sync.Once
 	var pid atomic.Int64
 	go func() {
-		result, err := cfg.operations.Exec(commandCtx, fullCommand, cwd, BashOperationsExecOptions{
+		result, stateDump, err := execCmd(commandCtx, BashOperationsExecOptions{
 			OnData:  onData,
 			Timeout: execTimeout,
 			Env:     spawn.Env,
@@ -436,7 +490,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 				spawnOnce.Do(func() { close(spawned) })
 			},
 		})
-		doneCh <- shellExecDone{result: result, err: err}
+		doneCh <- shellExecDone{result: result, stateDump: stateDump, err: err}
 	}()
 
 	var timer <-chan time.Time
@@ -445,19 +499,20 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		select {
 		case done := <-doneCh:
 			abortCommand()
-			return finish(done.result, done.err, startedAt)
+			return finish(done.result, done.stateDump, done.err, startedAt)
 		case <-ctx.Done():
 			abortCommand()
 			done := <-doneCh
-			return finish(done.result, done.err, startedAt)
+			return finish(done.result, done.stateDump, done.err, startedAt)
 		case <-spawnedCh:
 			spawnedCh = nil
 			t := time.NewTimer(time.Duration(after * float64(time.Second)))
 			defer t.Stop()
 			timer = t.C
 		case <-timer:
+			backgrounded.Store(true)
 			return moveToBackground(moveToBackgroundParams{
-				cfg: cfg, command: command, cwd: cwd, pid: int(pid.Load()), done: doneCh, output: output,
+				cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
 				updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
 				background: background, timeout: p.Timeout, after: after,
 			}), nil
@@ -467,8 +522,9 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 
 // shellExecDone is how a command's operations.Exec call ended.
 type shellExecDone struct {
-	result BashOperationsResult
-	err    error
+	result    BashOperationsResult
+	stateDump string
+	err       error
 }
 
 type moveToBackgroundParams struct {

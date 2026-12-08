@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
@@ -59,6 +61,9 @@ type BashTool struct {
 	// would (`sed -i`, text redirected into a file) is watched here and refused on a remote machine
 	// (bash_file_writes.go). Nil is false. µPi: microPi's editToolActive option.
 	EditToolActive func() bool
+	// ShellState persists bash cwd, filtered env, shopt, functions, and aliases across foreground calls via fd 3/4.
+	// Nil by default on bare BashTool / CreateBashTool(dir, nil) to preserve PiG parity tests (µPi: shell-state persistence).
+	ShellState *ShellState
 }
 
 func (t *BashTool) Name() string  { return "bash" }
@@ -91,9 +96,46 @@ func (t *BashTool) autoBackgroundSeconds() float64 {
 }
 
 // PrepareArguments implements agent.ArgumentPreparer: Claude Code's run_in_background and Qwen Code's is_background
-// are background (µPi: microPi's prepareArguments, argument-aliases.ts).
+// are background (µPi: microPi's prepareArguments, argument-aliases.ts), and Grok Build's block_until_ms maps
+// 0 -> background:true and N > 0 -> timeout:N/1000 when neither background nor timeout is already set.
 func (t *BashTool) PrepareArguments(raw json.RawMessage) (json.RawMessage, error) {
-	return NormalizeToolArguments(raw, BashAliases), nil
+	out := NormalizeToolArguments(raw, BashAliases)
+	return normalizeBashBlockUntilMs(out), nil
+}
+
+// normalizeBashBlockUntilMs maps Grok Build's block_until_ms parameter to background/timeout
+// only when neither background nor timeout is already set (µPi: auto-backgrounding alias).
+func normalizeBashBlockUntilMs(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || (!bytes.Contains(raw, []byte("block_until_ms")) && !bytes.Contains(raw, []byte(`\u`))) {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return raw
+	}
+	val, ok := m["block_until_ms"]
+	if !ok {
+		return raw
+	}
+	ms, isNum := val.(float64)
+	if !isNum || math.IsNaN(ms) || math.IsInf(ms, 0) || ms < 0 {
+		return raw
+	}
+	delete(m, "block_until_ms")
+	_, hasBg := m["background"]
+	_, hasTimeout := m["timeout"]
+	if !hasBg && !hasTimeout {
+		if ms == 0 {
+			m["background"] = true
+		} else {
+			m["timeout"] = ms / 1000.0
+		}
+	}
+	encoded, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 // µPi: sequential, as microPi's: a response's calls run in order when one of them changes files or runs a command, so an edit and the
@@ -163,5 +205,6 @@ func (t *BashTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 		remote:                   t.Remote,
 		tracker:                  t.Tracker,
 		checks:                   t.Checks,
+		shellState:               t.ShellState,
 	}, rawParams, onUpdate)
 }

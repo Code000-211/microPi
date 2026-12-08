@@ -10,7 +10,9 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"path"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -113,6 +115,33 @@ func (t *ReadTool) schema(borrow bool) ai.ToolSchema {
 }
 
 func (t *ReadTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeParallel }
+
+// FileLockAccess implements agent.FileLockParticipant for per-file batch read/write ordering.
+//
+// µPi: declares a read lock on the target path so reads serialize against same-file edits/writes
+// in strict source order while concurrent reads and disjoint accesses run in parallel.
+func (t *ReadTool) FileLockAccess(ctx context.Context, rawParams json.RawMessage) (agent.FileLockAccess, bool) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, ReadPathAliases), &p); err != nil || strings.TrimSpace(p.Path) == "" {
+		return agent.FileLockAccess{}, false
+	}
+	activeOps, isRemote := t.activeOperations()
+	if isRemote {
+		_, trackPath := resolveRemoteToolPaths(p.Path, activeOps.resolveRemote)
+		return agent.FileLockAccess{Path: "\x00remote:" + path.Clean(trackPath), Write: false, IsDir: false}, true
+	}
+	cwd, err := toolCWD(ctx, t.CWD)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	resolved, err := resolveReadPath(p.Path, cwd)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	return agent.FileLockAccess{Path: resolved, Write: false, IsDir: false}, true
+}
 
 // PrepareArguments implements agent.ArgumentPreparer, normalizing file_path and absolute_path to path.
 func (t *ReadTool) PrepareArguments(raw json.RawMessage) (json.RawMessage, error) {

@@ -55,6 +55,13 @@ type AgentLoopConfig struct {
 
 	// MaxTurns stops a run after that many turns; zero is unlimited, as upstream.
 	MaxTurns int
+	// µPi: LoopDetector enables deterministic stuck-/doom-loop detection with a
+	// 1-shot corrective nudge and hard stop. Nil disables detection (upstream PiG default).
+	LoopDetector *LoopDetectorConfig
+	// µPi: LenientToolArgs enables fault-tolerant tool-name cleanup, outer JSON
+	// auto-repair, and schema-guided argument coercion before validation.
+	// False by default to preserve upstream PiG strict parity.
+	LenientToolArgs bool
 	// SessionFile reports the session file tools may expose; nil or empty exports nothing.
 	SessionFile func() string
 

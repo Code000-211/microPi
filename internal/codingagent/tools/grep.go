@@ -97,6 +97,59 @@ func (t *GrepTool) schema(borrow bool) ai.ToolSchema {
 
 func (t *GrepTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeParallel }
 
+// µPi: grepPrepareAliases normalizes Claude/Qwen grep flags plus common LLM path/pattern
+// aliases before schema validation so stringified numbers/booleans are coerced automatically.
+var grepPrepareAliases = map[string]string{
+	"-i":         "ignoreCase",
+	"-C":         "context",
+	"head_limit": "limit",
+	"include":    "glob",
+	"file_path":  "path",
+	"dir":        "path",
+	"directory":  "path",
+	"regex":      "pattern",
+	"query":      "pattern",
+}
+
+// PrepareArguments implements agent.ArgumentPreparer, normalizing common grep aliases before validation.
+func (t *GrepTool) PrepareArguments(raw json.RawMessage) (json.RawMessage, error) {
+	return NormalizeToolArguments(raw, grepPrepareAliases), nil
+}
+
+// FileLockAccess implements agent.FileLockParticipant for directory/file read ordering against writes.
+//
+// µPi: declares a directory (or file) read lock on the grep search root so writes inside that
+// subtree serialize with grep in strict source order.
+func (t *GrepTool) FileLockAccess(ctx context.Context, rawParams json.RawMessage) (agent.FileLockAccess, bool) {
+	var p struct {
+		Path string `json:"path,omitempty"`
+	}
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, grepPrepareAliases), &p); err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	searchDir := p.Path
+	if searchDir == "" {
+		searchDir = "."
+	}
+	cwd, err := toolCWD(ctx, t.CWD)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	searchPath, err := resolvePath(cwd, searchDir)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	isDir := true
+	if t.Operations != nil && t.Operations.IsDirectory != nil {
+		if d, statErr := t.Operations.IsDirectory(searchPath); statErr == nil {
+			isDir = d
+		}
+	} else if info, statErr := os.Stat(searchPath); statErr == nil {
+		isDir = info.IsDir()
+	}
+	return agent.FileLockAccess{Path: searchPath, Write: false, IsDir: isDir}, true
+}
+
 // grepDefaultLimit mirrors upstream DEFAULT_LIMIT.
 const grepDefaultLimit = 100
 

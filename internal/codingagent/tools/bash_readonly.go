@@ -26,6 +26,22 @@ func IsReadOnlyCommand(command string) bool {
 	return true
 }
 
+// IsReadOnlyCommandStateful reports whether a bash command only reads when shell state persists
+// across calls: unlike IsReadOnlyCommand, a leading `cd` mutates session cwd and is disallowed.
+// µPi: prevents speculative early execution from racing or mutating ShellState.
+func IsReadOnlyCommandStateful(command string) bool {
+	segments, ok := tokenizeReadOnly(strings.TrimSpace(command))
+	if !ok || len(segments) == 0 {
+		return false
+	}
+	for _, words := range segments {
+		if len(words) == 0 || !readsOnly(words, false) {
+			return false
+		}
+	}
+	return true
+}
+
 var findWrites = regexp.MustCompile(`^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$`)
 
 // hasShortOption reports whether arg is a short option token (single leading "-", not "--")

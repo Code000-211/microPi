@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -76,6 +77,52 @@ func (t *FindTool) schema(borrow bool) ai.ToolSchema {
 }
 
 func (t *FindTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolModeParallel }
+
+// µPi: findPrepareAliases normalizes common LLM path and pattern aliases before validation.
+var findPrepareAliases = map[string]string{
+	"file_path": "path",
+	"dir":       "path",
+	"directory": "path",
+	"glob":      "pattern",
+	"query":     "pattern",
+}
+
+// PrepareArguments implements agent.ArgumentPreparer, normalizing common find aliases before validation.
+func (t *FindTool) PrepareArguments(raw json.RawMessage) (json.RawMessage, error) {
+	return NormalizeToolArguments(raw, findPrepareAliases), nil
+}
+
+// FileLockAccess implements agent.FileLockParticipant for directory read ordering against writes.
+//
+// µPi: declares a directory read lock on the find search root so writes inside that subtree
+// serialize with find in strict source order.
+func (t *FindTool) FileLockAccess(ctx context.Context, rawParams json.RawMessage) (agent.FileLockAccess, bool) {
+	var p struct {
+		Path string `json:"path,omitempty"`
+	}
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, findPrepareAliases), &p); err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	searchDir := p.Path
+	if searchDir == "" {
+		searchDir = "."
+	}
+	cwd, err := toolCWD(ctx, t.CWD)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	searchPath, err := resolvePath(cwd, searchDir)
+	if err != nil {
+		return agent.FileLockAccess{}, false
+	}
+	isDir := true
+	if t.Operations == nil {
+		if info, statErr := os.Stat(searchPath); statErr == nil {
+			isDir = info.IsDir()
+		}
+	}
+	return agent.FileLockAccess{Path: searchPath, Write: false, IsDir: isDir}, true
+}
 
 // Execute mirrors upstream find.ts execute over fd.
 func (t *FindTool) Execute(ctx context.Context, _ string, rawParams json.RawMessage, _ agent.ToolUpdateCallback) (agent.AgentToolResult, error) {

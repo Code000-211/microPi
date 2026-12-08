@@ -28,13 +28,21 @@ func (t *BashTool) StartsEarly(args json.RawMessage) bool {
 	if t.CommandPrefix != "" || t.SpawnHook != nil || t.remoteActive() {
 		return false
 	}
+	prepared, err := t.PrepareArguments(args)
+	if err != nil {
+		return false
+	}
 	var p shellParams
-	// The aliases (run_in_background, is_background) are read too: the run applies them before it starts (PrepareArguments).
-	if err := json.Unmarshal(NormalizeToolArguments(args, BashAliases), &p); err != nil {
+	// The aliases (run_in_background, is_background, block_until_ms) are read too: the run applies them before it starts (PrepareArguments).
+	if err := json.Unmarshal(prepared, &p); err != nil {
 		return false
 	}
 	if p.Background != nil && *p.Background {
 		return false
+	}
+	// µPi: when shell state persists across calls, a leading `cd` mutates session cwd and cannot start early.
+	if t.ShellState != nil {
+		return IsReadOnlyCommandStateful(p.Command)
 	}
 	return IsReadOnlyCommand(p.Command)
 }

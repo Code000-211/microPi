@@ -196,6 +196,8 @@ type BashToolOptions struct {
 	Checks         *checks.BackgroundChecks
 	// EditToolActive is BashTool.EditToolActive (µPi: microPi's editToolActive).
 	EditToolActive func() bool
+	// ShellState is BashTool.ShellState (µPi: lightweight shell-state persistence).
+	ShellState *ShellState
 }
 
 // WaitToolOptions configures the wait tool.
@@ -259,6 +261,8 @@ type ToolsOptions struct {
 	Remote         *remote.Manager
 	Tracker        *filetracking.Tracker
 	Checks         *checks.BackgroundChecks
+	// ShellState persists bash state across foreground calls in a session (µPi: nil by default).
+	ShellState *ShellState
 	// BinDir is <agentDir>/bin: grep and find resolve rg and fd there first, then on PATH, and download them when missing (upstream ensureTool); bash and powershell put it on PATH. Empty means PATH-only lookup and no downloads. It stands in for Pi's process-wide getBinDir().
 	BinDir string
 }
@@ -305,6 +309,7 @@ func CreateBashTool(cwd string, options *BashToolOptions) *BashTool {
 		Tracker:        o.Tracker,
 		Checks:         o.Checks,
 		EditToolActive: o.EditToolActive,
+		ShellState:     o.ShellState,
 	}
 }
 
@@ -383,6 +388,9 @@ func CreateTool(name, cwd string, options *ToolsOptions) (agent.AgentTool, error
 			b.BinDir = o.BinDir
 			if b.BackgroundJobs == nil {
 				b.BackgroundJobs = o.BackgroundJobs
+			}
+			if b.ShellState == nil {
+				b.ShellState = o.ShellState
 			}
 		})), nil
 	case "powershell":
@@ -472,6 +480,9 @@ func CreateCodingTools(cwd string, options *ToolsOptions) []agent.AgentTool {
 			}
 			if b.Checks == nil {
 				b.Checks = o.Checks
+			}
+			if b.ShellState == nil {
+				b.ShellState = o.ShellState
 			}
 			if o.Remote != nil {
 				b.Remote = o.Remote

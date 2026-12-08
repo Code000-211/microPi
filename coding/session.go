@@ -762,6 +762,10 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 			PrepareRequest:             prepareRequest,
 			// Read per request so a mid-session change applies (sdk.ts convertToLlmWithBlockImages).
 			TransformLLMMessages: transformLLMMessages(nil, true),
+			// µPi: deterministic stuck-/doom-loop detector with 1-shot nudge (opt-out via MICROPI_LOOP_DETECTOR=0 or PI_LOOP_DETECTOR=0).
+			LoopDetector: sessionLoopDetectorConfig(),
+			// µPi: fault-tolerant tool-argument parsing and JSON auto-repair (opt-out via MICROPI_LENIENT_TOOL_ARGS=0 or PI_LENIENT_TOOL_ARGS=0).
+			LenientToolArgs: sessionLenientToolArgs(),
 		})
 		if err != nil {
 			return nil, err
@@ -3680,6 +3684,9 @@ func (s *Session) compact(ctx context.Context, customInstructions string) (*Comp
 		return fail(err, compactCtx.Err() != nil || cancelledByExtension)
 	}
 
+	// µPi: archive displaced pre-compaction messages to disk outside s.mu before persisting the compaction entry.
+	s.archiveCompactionSegment(s.inner.Load(), displacedCompactionMessages(prep), result, fromExtension)
+
 	s.mu.Lock()
 	entryID, err := s.inner.Load().AppendCompactionEntry(icodingagent.CompactionEntry{Summary: result.Summary, FirstKeptEntryID: result.FirstKeptEntryID, TokensBefore: result.TokensBefore, Details: result.Details, Usage: result.Usage, UsageNull: result.UsageNull, UsageRaw: result.UsageRaw, FromHook: fromExtension})
 	if err != nil {
@@ -3714,6 +3721,36 @@ func (s *Session) compact(ctx context.Context, customInstructions string) (*Comp
 		Usage:                result.Usage,
 		Details:              result.Details,
 	}, nil
+}
+
+// µPi: displacedCompactionMessages combines the messages displaced by prep in chronological order.
+func displacedCompactionMessages(prep *compaction.CompactionPreparation) []agent.AgentMessage {
+	if prep == nil {
+		return nil
+	}
+	displaced := make([]agent.AgentMessage, 0, len(prep.MessagesToSummarize)+len(prep.TurnPrefixMessages))
+	displaced = append(displaced, prep.MessagesToSummarize...)
+	displaced = append(displaced, prep.TurnPrefixMessages...)
+	return displaced
+}
+
+// µPi: archiveCompactionSegment writes displaced pre-compaction messages to
+// <sessionDir>/compaction/<sessionID>/segment_NNN.md + INDEX.md and appends the
+// <compaction-archive> footer to result.Summary. Best-effort: I/O failures never
+// fail compaction and never append a footer pointing at a missing archive.
+func (s *Session) archiveCompactionSegment(in *icodingagent.Session, displaced []agent.AgentMessage, result *sessionCompactionData, fromExtension bool) {
+	if fromExtension || !compaction.DiskArchiveEnabled() || in == nil || !in.IsPersisted() || len(displaced) == 0 || result == nil {
+		return
+	}
+	dir := compaction.ArchiveDir(in.GetSessionDir(), in.ID())
+	if dir == "" {
+		return
+	}
+	cleanSummary := compaction.StripArchiveHint(result.Summary)
+	if _, err := compaction.WriteArchiveSegment(dir, displaced, cleanSummary, time.Now().UTC()); err != nil {
+		return
+	}
+	result.Summary = cleanSummary + compaction.FormatArchiveHint(dir)
 }
 
 var errCompactionCancelled = errors.New("Compaction cancelled")
@@ -4333,6 +4370,8 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 	}
 
 	var result *sessionCompactionData
+	var aheadDisplaced []agent.AgentMessage
+	usedAhead := false
 	fromExtension := false
 	result, fromExtension, err = s.extensionCompaction(compactCtx, prep, entries, "", reason, willRetry)
 	cancelledByExtension := isCompactionCancelled(err)
@@ -4341,7 +4380,7 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 		// manual compaction.
 		var ahead *compaction.CompactionResult
 		if reason == "threshold" {
-			ahead = s.compactionAhead.Take(compactCtx, s.inner.Load(), entries, settings)
+			ahead, aheadDisplaced = s.compactionAhead.TakeWithMessages(compactCtx, s.inner.Load(), entries, settings)
 		} else {
 			// An overflow compaction leaves no use for the summary made ahead: it is stopped instead of running on for nothing.
 			s.compactionAhead.Cancel()
@@ -4350,6 +4389,7 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 		case compactCtx.Err() != nil:
 			err = errCompactionCancelled
 		case ahead != nil:
+			usedAhead = true
 			result = generatedCompactionData(*ahead)
 			result.TokensBefore = prep.TokensBefore
 		default:
@@ -4367,6 +4407,12 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 	in := s.inner.Load()
 	var entryID string
 	if err == nil {
+		// µPi: archive the exact displaced messages (from CompactionAhead when taken, else prep).
+		displaced := aheadDisplaced
+		if !usedAhead {
+			displaced = displacedCompactionMessages(prep)
+		}
+		s.archiveCompactionSegment(in, displaced, result, fromExtension)
 		entryID, err = in.AppendCompactionEntry(icodingagent.CompactionEntry{Summary: result.Summary, FirstKeptEntryID: result.FirstKeptEntryID, TokensBefore: result.TokensBefore, Details: result.Details, Usage: result.Usage, UsageNull: result.UsageNull, UsageRaw: result.UsageRaw, FromHook: fromExtension})
 	}
 	if err != nil {
@@ -4437,4 +4483,20 @@ func (s *Session) NavigateTreeHandle(ctx context.Context, targetID string, optio
 type BaseToolOverride struct {
 	Name string
 	Tool agent.AgentTool
+}
+
+// µPi: sessionLoopDetectorConfig returns the default stuck-/doom-loop detector
+// configuration for coding sessions, or nil when disabled via
+// MICROPI_LOOP_DETECTOR=0 or PI_LOOP_DETECTOR=0.
+func sessionLoopDetectorConfig() *agent.LoopDetectorConfig {
+	if os.Getenv("MICROPI_LOOP_DETECTOR") == "0" || os.Getenv("PI_LOOP_DETECTOR") == "0" {
+		return nil
+	}
+	return agent.DefaultLoopDetectorConfig()
+}
+
+// µPi: sessionLenientToolArgs enables fault-tolerant tool-argument parsing for
+// coding sessions unless disabled via MICROPI_LENIENT_TOOL_ARGS=0 or PI_LENIENT_TOOL_ARGS=0.
+func sessionLenientToolArgs() bool {
+	return os.Getenv("MICROPI_LENIENT_TOOL_ARGS") != "0" && os.Getenv("PI_LENIENT_TOOL_ARGS") != "0"
 }

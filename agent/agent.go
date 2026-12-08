@@ -816,11 +816,18 @@ type AgentInitialState struct {
 type AgentOptions struct {
 	// InitialState seeds the model, thinking level, tools, system prompt and transcript.
 	// upstream: agent.ts:115 (initialState)
-	InitialState    *AgentInitialState
-	Model           *ai.Model
-	Tools           []AgentTool
-	SystemPrompt    string
-	MaxTurns        int // 0 = unlimited, as upstream, which has no turn cap
+	InitialState *AgentInitialState
+	Model        *ai.Model
+	Tools        []AgentTool
+	SystemPrompt string
+	MaxTurns     int // 0 = unlimited, as upstream, which has no turn cap
+	// µPi: LoopDetector enables deterministic stuck-/doom-loop detection with a
+	// 1-shot corrective nudge and hard stop. Nil disables detection (upstream PiG default).
+	LoopDetector *LoopDetectorConfig
+	// µPi: LenientToolArgs enables fault-tolerant tool-name cleanup, outer JSON
+	// auto-repair, and schema-guided argument coercion before validation.
+	// False by default to preserve upstream PiG strict parity.
+	LenientToolArgs bool
 	ThinkingLevel   ai.ModelThinkingLevel
 	ThinkingBudgets *ai.ThinkingBudgets
 	Transport       ai.Transport
@@ -2267,7 +2274,7 @@ func (h *loopHost) consumeStreamWithEarly(ctx context.Context, stream *ai.Assist
 				h.emitObserved(observation, MessageStartEvent{Message: AgentMessage{Assistant: cloneAssistantMessage(message)}})
 			}
 			message = h.endAssistantMessage(observation, message)
-			return message, pendingToolCalls(message), nil
+			return message, pendingToolCallsWithOptions(message, h.cfg.LenientToolArgs), nil
 		case ai.ErrorEvent:
 			message = result(stream.Result())
 			awaitResultWrapper(observation)
@@ -2315,7 +2322,7 @@ func (h *loopHost) consumeStreamWithEarly(ctx context.Context, stream *ai.Assist
 		h.emit(MessageStartEvent{Message: AgentMessage{Assistant: cloneAssistantMessage(finished)}})
 	}
 	finished = h.endAssistantMessage(nil, finished)
-	return finished, pendingToolCalls(finished), nil
+	return finished, pendingToolCallsWithOptions(finished, h.cfg.LenientToolArgs), nil
 }
 
 // awaitResultWrapper is the reaction that upstream's `result` wrapper adds to `await response.result()` (packages/agent/src/agent-loop.ts:409 `const result = async () => Object.assign(await response.result(), ...)`, awaited at :445 and :460): the wrapper's own promise settles one reaction after the inner await.
@@ -2479,9 +2486,22 @@ func assistantMessageWith(message *ai.AssistantMessage, content []ai.AssistantCo
 }
 
 func newPendingToolCall(call ai.ToolCall) pendingToolCall {
+	return newPendingToolCallWithOptions(call, false)
+}
+
+func newPendingToolCallWithOptions(call ai.ToolCall, lenient bool) pendingToolCall {
 	arguments, err := call.ArgumentsJSON()
 	if err != nil {
 		arguments = []byte("{}")
+	}
+	// µPi: when LenientToolArgs is enabled and SetFinalArguments failed, recover the raw
+	// malformed JSON text from ArgumentsError and run outer JSON repair before validation/events.
+	if lenient && call.ArgumentsError != "" {
+		if raw, ok := rawArgumentsFromError(call.ArgumentsError); ok {
+			if repaired, repairedOK := repairOuterJSON([]byte(raw)); repairedOK {
+				arguments = repaired
+			}
+		}
 	}
 	pending := pendingToolCall{id: call.ID, name: call.Name, thoughtSignature: call.ThoughtSignature}
 	// ArgumentsJSON returns bytes the call owns; the pending call keeps them, clipped so an append by a reader of the shared bytes copies.
@@ -2490,13 +2510,17 @@ func newPendingToolCall(call ai.ToolCall) pendingToolCall {
 }
 
 func pendingToolCalls(message *AssistantMessage) []pendingToolCall {
+	return pendingToolCallsWithOptions(message, false)
+}
+
+func pendingToolCallsWithOptions(message *AssistantMessage, lenient bool) []pendingToolCall {
 	calls := make([]pendingToolCall, 0)
 	for _, block := range message.Content {
 		call, ok := block.(ai.ToolCall)
 		if !ok {
 			continue
 		}
-		pending := newPendingToolCall(call)
+		pending := newPendingToolCallWithOptions(call, lenient)
 		calls = append(calls, pending)
 	}
 	return calls

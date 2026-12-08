@@ -37,13 +37,15 @@ type AskQuestionsComponent struct {
 	writeInCursors []int
 	// First visible wrapped row of each question's write-in viewport.
 	writeInScrollTops []int
-	skipped           []bool
-	editingWrite      bool
-	countdownSecs     int
-	countdown         *tui.CountdownTimer
-	done              bool
-	cancelled         bool
-	focused           bool
+	// Width of the last Render; HandleInput uses 80 before the first render.
+	writeInWidth  int
+	skipped       []bool
+	editingWrite  bool
+	countdownSecs int
+	countdown     *tui.CountdownTimer
+	done          bool
+	cancelled     bool
+	focused       bool
 }
 
 // NewAskQuestionsComponent creates a new structured-question dialog for req.
@@ -282,37 +284,46 @@ func sanitizeAskQuestionsInput(data string) string {
 	return strings.ReplaceAll(clean, askQuestionsCaretSentinel, "")
 }
 
-// appendAskQuestionsWrappedRow wraps body to the remaining width after a
-// visible prefix, re-adds the prefix (or an equal-width indent) to every
-// visual row, and pads each row to exactly width. Unlike TruncateToWidth it
-// never drops text: the caller decides where to cap the viewport.
-func appendAskQuestionsWrappedRow(dst []string, prefix, body string, width int) []string {
+// askQuestionsBodyRows wraps body to the remaining width after a visible
+// prefix and decorates every visual row with the prefix (or an equal-width
+// indent) padded to exactly width. It returns the undecorated rows as well so
+// caret navigation and Render can share one wrap decision.
+func askQuestionsBodyRows(prefix, body string, width int) (bodyRows, rows []string, prefixWidth int) {
 	if width <= 0 {
-		return dst
+		return nil, nil, 0
 	}
-	prefixWidth := widthx.VisibleWidth(prefix)
+	prefixWidth = widthx.VisibleWidth(prefix)
 	if prefixWidth >= width {
 		prefix, prefixWidth = "", 0
 	}
-	bodyWidth := width - prefixWidth
-	wrapped := widthx.WrapTextWithAnsi(body, bodyWidth)
-	if len(wrapped) == 0 {
-		wrapped = []string{""}
+	bodyRows = widthx.WrapTextWithAnsi(body, width-prefixWidth)
+	if len(bodyRows) == 0 {
+		bodyRows = []string{""}
 	}
 	indent := prefixWidth
 	if indent > width-1 {
 		indent = 0
 	}
-	for i, line := range wrapped {
+	rows = make([]string, 0, len(bodyRows))
+	for i, line := range bodyRows {
 		switch {
 		case i == 0:
 			line = prefix + line
 		case indent > 0:
 			line = strings.Repeat(" ", indent) + line
 		}
-		dst = append(dst, widthx.TruncateToWidth(line, width, "", true))
+		rows = append(rows, widthx.TruncateToWidth(line, width, "", true))
 	}
-	return dst
+	return bodyRows, rows, prefixWidth
+}
+
+// appendAskQuestionsWrappedRow wraps body to the remaining width after a
+// visible prefix, re-adds the prefix (or an equal-width indent) to every
+// visual row, and pads each row to exactly width. Unlike TruncateToWidth it
+// never drops text: the caller decides where to cap the viewport.
+func appendAskQuestionsWrappedRow(dst []string, prefix, body string, width int) []string {
+	_, rows, _ := askQuestionsBodyRows(prefix, body, width)
+	return append(dst, rows...)
 }
 
 func askQuestionsCaretLine(lines []string) int {
@@ -324,13 +335,121 @@ func askQuestionsCaretLine(lines []string) int {
 	return -1
 }
 
-func askQuestionsReplaceCaret(lines []string) int {
-	line := askQuestionsCaretLine(lines)
-	if line < 0 {
-		return -1
+// askQuestionsWriteInPrefix is shared by Render and vertical caret movement so
+// the prefix width used for navigation cannot drift from the rendered prefix.
+func askQuestionsWriteInPrefix(t *tui.Theme) string {
+	return fmt.Sprintf(" %s ", t.Fg("accent", "›")) + t.Fg("accent", "Other: ")
+}
+
+// askQuestionsWriteInLayout carries the caret marker through the same wrap as
+// Render. Row starts are byte offsets inside the answer with the sentinel
+// inserted, which lets Up/Down convert a visual row back into a byte offset.
+type askQuestionsWriteInLayout struct {
+	rows        []string
+	plainRows   []string
+	starts      []int
+	prefixWidth int
+	caretRow    int
+	caretCol    int // body-relative visible column; prefix and gutter excluded
+}
+
+func askQuestionsWriteInLayoutFor(t *tui.Theme, value string, caret int, prefix string, width int) askQuestionsWriteInLayout {
+	caret = askQuestionsClampCaret(value, caret)
+	before := value[:caret]
+	markedBody := before + askQuestionsCaretSentinel + value[caret:]
+	body := t.Fg("accent", before) + askQuestionsCaretSentinel + t.Fg("accent", value[caret:])
+	bodyRows, rows, prefixWidth := askQuestionsBodyRows(prefix, body, width)
+
+	layout := askQuestionsWriteInLayout{
+		rows:        rows,
+		prefixWidth: prefixWidth,
+		caretRow:    len(rows) - 1,
 	}
-	lines[line] = strings.Replace(lines[line], askQuestionsCaretSentinel, askQuestionsCaret, 1)
-	return line
+	if layout.caretRow < 0 {
+		layout.caretRow = 0
+	}
+	layout.plainRows = make([]string, len(bodyRows))
+	layout.starts = make([]int, len(bodyRows))
+	for i, row := range bodyRows {
+		layout.plainRows[i] = widthx.StripAnsi(row)
+	}
+	if len(layout.plainRows) > 0 {
+		layout.caretCol = widthx.VisibleWidth(layout.plainRows[layout.caretRow])
+	}
+
+	// Wrapping trims trailing spaces at row breaks, so locate each row from
+	// where the previous one ended instead of assuming continuous byte ranges.
+	searchFrom := 0
+	for i, row := range layout.plainRows {
+		idx := strings.Index(markedBody[searchFrom:], row)
+		if idx < 0 {
+			if i > 0 {
+				layout.starts[i] = layout.starts[i-1]
+			}
+			continue
+		}
+		layout.starts[i] = searchFrom + idx
+		searchFrom = layout.starts[i] + len(row)
+	}
+	for i, row := range layout.plainRows {
+		idx := strings.Index(row, askQuestionsCaretSentinel)
+		if idx < 0 {
+			continue
+		}
+		layout.caretRow = i
+		layout.caretCol = widthx.VisibleWidth(row[:idx])
+		break
+	}
+	return layout
+}
+
+// moveWriteInCaretVertically keeps the body-relative display column across
+// wrapped rows. At the first and last row it snaps to the answer boundaries.
+func (c *AskQuestionsComponent) moveWriteInCaretVertically(delta int) {
+	if c.step < 0 || c.step >= len(c.writeIns) {
+		return
+	}
+	value := c.writeIns[c.step]
+	caret := askQuestionsClampCaret(value, c.writeInCursors[c.step])
+	width := c.writeInWidth
+	if width <= 0 {
+		width = 80
+	}
+	t := tui.ActiveTheme()
+	layout := askQuestionsWriteInLayoutFor(t, value, caret, askQuestionsWriteInPrefix(t), width)
+	if len(layout.rows) == 0 || layout.caretRow < 0 {
+		return
+	}
+
+	targetRow := layout.caretRow + delta
+	if targetRow < 0 {
+		c.writeInCursors[c.step] = 0
+		return
+	}
+	if targetRow >= len(layout.rows) {
+		c.writeInCursors[c.step] = len(value)
+		return
+	}
+
+	row := layout.plainRows[targetRow]
+	markedOffset := layout.starts[targetRow]
+	if layout.caretCol >= widthx.VisibleWidth(row) {
+		markedOffset += len(row)
+	} else {
+		// strict keeps wide graphemes on the boundary at or before the cell.
+		markedOffset += len(widthx.SliceByColumn(row, 0, layout.caretCol, true))
+	}
+
+	split := len(value[:caret])
+	sentinelLen := len(askQuestionsCaretSentinel)
+	switch {
+	case markedOffset <= split:
+		c.writeInCursors[c.step] = markedOffset
+	case markedOffset >= split+sentinelLen:
+		c.writeInCursors[c.step] = markedOffset - sentinelLen
+	default:
+		c.writeInCursors[c.step] = caret
+	}
 }
 
 // askQuestionsScrollMarker replaces the leading gutter column with an arrow.
@@ -344,33 +463,35 @@ func askQuestionsScrollMarker(line, marker string, width int) string {
 	return widthx.TruncateToWidth(marker+rest, width, "", true)
 }
 
-func (c *AskQuestionsComponent) appendWriteInLines(dst []string, prefix, body string, width, index int) []string {
-	wrapped := appendAskQuestionsWrappedRow(nil, prefix, body, width)
-	if len(wrapped) == 0 {
+func (c *AskQuestionsComponent) appendWriteInLines(dst []string, rows []string, caretLine, prefixWidth, width, index int) []string {
+	if len(rows) == 0 {
 		return dst
 	}
-	caretLine := askQuestionsReplaceCaret(wrapped)
+	visibleRows := append([]string(nil), rows...)
+	if caretLine >= 0 && caretLine < len(visibleRows) {
+		visibleRows[caretLine] = strings.Replace(visibleRows[caretLine], askQuestionsCaretSentinel, askQuestionsCaret, 1)
+	}
 
 	top := max(0, c.writeInScrollTops[index])
 	if caretLine >= 0 {
 		top = max(top, caretLine-askQuestionsWriteInMaxRows+1)
 		top = min(top, caretLine)
 	}
-	top = max(0, min(top, max(0, len(wrapped)-askQuestionsWriteInMaxRows)))
+	top = max(0, min(top, max(0, len(visibleRows)-askQuestionsWriteInMaxRows)))
 	c.writeInScrollTops[index] = top
 
-	end := min(len(wrapped), top+askQuestionsWriteInMaxRows)
-	visible := wrapped[top:end]
+	end := min(len(visibleRows), top+askQuestionsWriteInMaxRows)
+	visible := visibleRows[top:end]
 	// Only mark the gutter when the prefix actually has a column to spare.
 	// At width 1 the prefix is stripped and the caret may be in column 0.
-	if prefixWidth := widthx.VisibleWidth(prefix); len(visible) > 0 && prefixWidth > 0 && prefixWidth < width {
+	if len(visible) > 0 && prefixWidth > 0 && prefixWidth < width {
 		marker := ""
 		switch {
-		case top > 0 && end < len(wrapped):
+		case top > 0 && end < len(visibleRows):
 			marker = "↕"
 		case top > 0:
 			marker = "↑"
-		case end < len(wrapped):
+		case end < len(visibleRows):
 			marker = "↓"
 		}
 		if marker != "" {
@@ -407,6 +528,10 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 				c.skipped[c.step] = false
 				c.advanceStep()
 			}
+		case kb.Matches(data, tui.KBEditorCursorUp):
+			c.moveWriteInCaretVertically(-1)
+		case kb.Matches(data, tui.KBEditorCursorDown):
+			c.moveWriteInCaretVertically(1)
 		case kb.Matches(data, tui.KBEditorCursorLeft):
 			c.writeInCursors[c.step] = askQuestionsMoveCaret(c.writeIns[c.step], c.writeInCursors[c.step], -1)
 		case kb.Matches(data, tui.KBEditorCursorRight):
@@ -515,6 +640,7 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 	if width <= 0 {
 		width = 80
 	}
+	c.writeInWidth = width
 	t := tui.ActiveTheme()
 	rule := t.Fg("border", strings.Repeat("─", width))
 	q, ok := c.currentQuestion()
@@ -575,22 +701,25 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		}
 		prefix := fmt.Sprintf(" %s ", pointer)
 		val := c.writeIns[c.step]
-		var body string
-		switch {
-		case c.editingWrite:
-			prefix += t.Fg("accent", "Other: ")
+		if c.editingWrite {
+			editPrefix := askQuestionsWriteInPrefix(t)
 			caret := askQuestionsClampCaret(val, c.writeInCursors[c.step])
-			body = t.Fg("accent", val[:caret]) + askQuestionsCaretSentinel + t.Fg("accent", val[caret:])
-		case val != "":
-			prefix += "Other: "
-			body = t.Fg("accent", val)
-		default:
-			body = t.Fg("muted", "Other (type custom answer)")
-		}
-		if c.editingWrite || val != "" {
-			lines = c.appendWriteInLines(lines, prefix, body, width, c.step)
+			layout := askQuestionsWriteInLayoutFor(t, val, caret, editPrefix, width)
+			lines = c.appendWriteInLines(lines, layout.rows, layout.caretRow, layout.prefixWidth, width, c.step)
 		} else {
-			lines = appendAskQuestionsWrappedRow(lines, prefix, body, width)
+			var body string
+			if val != "" {
+				prefix += "Other: "
+				body = t.Fg("accent", val)
+			} else {
+				body = t.Fg("muted", "Other (type custom answer)")
+			}
+			if val != "" {
+				wrapped := appendAskQuestionsWrappedRow(nil, prefix, body, width)
+				lines = c.appendWriteInLines(lines, wrapped, askQuestionsCaretLine(wrapped), widthx.VisibleWidth(prefix), width, c.step)
+			} else {
+				lines = appendAskQuestionsWrappedRow(lines, prefix, body, width)
+			}
 		}
 	}
 

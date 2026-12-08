@@ -192,6 +192,27 @@ func askQuestionsEnterWriteIn(comp *AskQuestionsComponent) {
 	comp.HandleInput("\r")     // enter edit mode
 }
 
+func newAskQuestionsWriteInComponent() *AskQuestionsComponent {
+	comp := NewAskQuestionsComponent(extension.AskQuestionsRequest{
+		Title: "Q",
+		Questions: []extension.AskQuestionItem{{
+			ID:           "q1",
+			Question:     "Pick",
+			AllowWriteIn: true,
+			Options:      []extension.AskQuestionOption{{Label: "A"}},
+		}},
+	})
+	askQuestionsEnterWriteIn(comp)
+	return comp
+}
+
+func askQuestionsAssertWriteInCaret(t *testing.T, comp *AskQuestionsComponent, want int) {
+	t.Helper()
+	if got := comp.writeInCursors[0]; got != want {
+		t.Fatalf("caret = %d, want %d", got, want)
+	}
+}
+
 // TestAskQuestionsWriteInViewportKeepsCaretVisible guards the capped,
 // caret-following viewport: scroll markers must never hide the caret.
 func TestAskQuestionsWriteInViewportKeepsCaretVisible(t *testing.T) {
@@ -418,4 +439,206 @@ func TestAskQuestionsLayoutRefreshOnRowCountChange(t *testing.T) {
 	}
 	m.onTerminalWidthChange(m.tuiInst.Width())
 	askQuestionsAssertRenderWidths(t, comp.Render(m.tuiInst.Width()), m.tuiInst.Width())
+}
+
+// TestAskQuestionsWriteInVerticalWrappedRows guards that Up/Down move one
+// whole wrapped row, preserve the display column, and snap at both boundaries.
+func TestAskQuestionsWriteInVerticalWrappedRows(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(20) // 'Other:' prefix leaves 11 body columns.
+	comp.HandleInput("abcdefghijklmnopqrstuvwxyz")
+	askQuestionsAssertWriteInCaret(t, comp, 26)
+
+	comp.HandleInput("\x1b[A") // row 2 col 6 -> row 1 col 6
+	askQuestionsAssertWriteInCaret(t, comp, 16)
+	comp.HandleInput("\x1b[A") // row 1 col 6 -> row 0 col 6
+	askQuestionsAssertWriteInCaret(t, comp, 6)
+	comp.HandleInput("\x1b[A") // first row -> byte 0
+	askQuestionsAssertWriteInCaret(t, comp, 0)
+
+	comp.HandleInput("\x1b[B") // row 0 col 0 -> row 1 col 0
+	askQuestionsAssertWriteInCaret(t, comp, 9)
+	comp.HandleInput("\x1b[B") // row 1 col 0 -> row 2 col 0
+	askQuestionsAssertWriteInCaret(t, comp, 18)
+	comp.HandleInput("\x1b[B") // last row -> end of answer
+	askQuestionsAssertWriteInCaret(t, comp, 26)
+
+	comp.HandleInput("\x1b[D")
+	comp.HandleInput("\x1b[D")
+	askQuestionsAssertWriteInCaret(t, comp, 24)
+	comp.HandleInput("\x1b[B") // last row from col 2 still snaps to end
+	askQuestionsAssertWriteInCaret(t, comp, 26)
+
+	lines := comp.Render(20)
+	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), askQuestionsCaret) {
+		t.Fatalf("caret disappeared after vertical moves:\n%s", widthx.StripAnsi(strings.Join(lines, "\n")))
+	}
+}
+
+// TestAskQuestionsWriteInVerticalClampRecalculatesColumn guards that a short
+// target row clamps to its end and the next key uses that new column.
+func TestAskQuestionsWriteInVerticalClampRecalculatesColumn(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(20)
+	comp.HandleInput("abcdefghijklmnopqrstuvwxyz")
+	comp.HandleInput("\x1b[H")
+	for i := 0; i < 10; i++ {
+		comp.HandleInput("\x1b[C")
+	}
+	askQuestionsAssertWriteInCaret(t, comp, 10)
+
+	comp.HandleInput("\x1b[B") // caret marker is on row 1 at col 0
+	askQuestionsAssertWriteInCaret(t, comp, 19)
+	comp.HandleInput("\x1b[B") // row 2 has 7 columns; clamp to its end
+	askQuestionsAssertWriteInCaret(t, comp, 26)
+	comp.HandleInput("\x1b[A") // use clamped col 6, not sticky col 9
+	askQuestionsAssertWriteInCaret(t, comp, 16)
+}
+
+// TestAskQuestionsWriteInVerticalWideGrapheme guards that display columns
+// cross a wide grapheme without splitting it.
+func TestAskQuestionsWriteInVerticalWideGrapheme(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(15) // 5 body columns; row 0 with the caret is "abc界".
+	comp.HandleInput("abc界defghijklmnopqrst")
+	comp.HandleInput("\x1b[H")
+	for i := 0; i < 8; i++ { // a, b, c, 界, d, e, f, g, h
+		comp.HandleInput("\x1b[C")
+	}
+	askQuestionsAssertWriteInCaret(t, comp, 10)
+
+	comp.HandleInput("\x1b[A")
+	askQuestionsAssertWriteInCaret(t, comp, 3) // col 4 lands inside 界; snap before it
+}
+
+// TestAskQuestionsWriteInVerticalUsesEditorKeybindings guards that only
+// editor cursor keys move the write-in caret in edit mode.
+func TestAskQuestionsWriteInVerticalUsesEditorKeybindings(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	km := tui.NewTUIKeybindingsManager(nil)
+	km.SetUserBindings(map[string][]KeyID{
+		tui.KBEditorCursorUp:   {"ctrl+p"},
+		tui.KBEditorCursorDown: {"ctrl+n"},
+	})
+	comp := newAskQuestionsWriteInComponent()
+	tui.SetTUIKeybindings(km)
+	comp.Render(20)
+	comp.HandleInput("abcdefghijklmnopqrstuvwxyz")
+	comp.HandleInput("\x1b[H")
+	for i := 0; i < 4; i++ {
+		comp.HandleInput("\x1b[C")
+	}
+	askQuestionsAssertWriteInCaret(t, comp, 4)
+
+	comp.HandleInput("\x10") // ctrl+p, remapped editor up
+	askQuestionsAssertWriteInCaret(t, comp, 0)
+	comp.HandleInput("\x0e") // ctrl+n, remapped editor down
+	askQuestionsAssertWriteInCaret(t, comp, 9)
+}
+
+// TestAskQuestionsWriteInVerticalIgnoresSelectKeys guards that raw select
+// up/down insert plain input when editor keys are remapped, rather than
+// moving the write-in caret vertically.
+func TestAskQuestionsWriteInVerticalIgnoresSelectKeys(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	km := tui.NewTUIKeybindingsManager(nil)
+	km.SetUserBindings(map[string][]KeyID{
+		tui.KBEditorCursorUp:   {"ctrl+p"},
+		tui.KBEditorCursorDown: {"ctrl+n"},
+	})
+	tui.SetTUIKeybindings(km)
+
+	comp.Render(20)
+	comp.HandleInput("abcdefghijklmnopqrstuvwxyz")
+	comp.HandleInput("\x1b[H")
+	for i := 0; i < 4; i++ {
+		comp.HandleInput("\x1b[C")
+	}
+	askQuestionsAssertWriteInCaret(t, comp, 4)
+
+	comp.HandleInput("\x1b[A") // select up, not an editor key
+	askQuestionsAssertWriteInCaret(t, comp, 7)
+	if !strings.Contains(comp.writeIns[0], " [A") {
+		t.Fatalf("raw up did not become plain input: %q", comp.writeIns[0])
+	}
+	comp.HandleInput("\x1b[B") // select down, not an editor key
+	askQuestionsAssertWriteInCaret(t, comp, 10)
+	if !strings.Contains(comp.writeIns[0], " [B") {
+		t.Fatalf("raw down did not become plain input: %q", comp.writeIns[0])
+	}
+}
+
+// TestAskQuestionsWriteInVerticalConfirmCancelPriority guards that cancel
+// wins when it shares a key with editor up.
+func TestAskQuestionsWriteInVerticalConfirmCancelPriority(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	km := tui.NewTUIKeybindingsManager(nil)
+	km.SetUserBindings(map[string][]KeyID{
+		tui.KBEditorCursorUp: {"escape"},
+	})
+	tui.SetTUIKeybindings(km)
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(20)
+	comp.HandleInput("abcd")
+	comp.HandleInput("\x1b")
+	if comp.editingWrite {
+		t.Fatal("Escape moved the caret instead of leaving write-in mode")
+	}
+}
+
+// TestAskQuestionsWriteInVerticalDefaultWidth guards vertical navigation
+// before the first Render, which uses the 80-column fallback.
+func TestAskQuestionsWriteInVerticalDefaultWidth(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.HandleInput(strings.Repeat("a", 150))
+	comp.HandleInput("\x1b[A") // 80 - 10 prefix = 70 body columns per row
+	askQuestionsAssertWriteInCaret(t, comp, 80)
+}
+
+// TestAskQuestionsWriteInVerticalNarrowWidth guards prefix stripping: the
+// preserved column is body-relative when the prefix does not fit.
+func TestAskQuestionsWriteInVerticalNarrowWidth(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(6)
+	comp.HandleInput("abcdefghijkl")
+	comp.HandleInput("\x1b[H")
+	comp.HandleInput("\x1b[C")
+	comp.HandleInput("\x1b[C")
+	askQuestionsAssertWriteInCaret(t, comp, 2)
+
+	comp.HandleInput("\x1b[A") // first row -> byte 0
+	askQuestionsAssertWriteInCaret(t, comp, 0)
+	comp.HandleInput("\x1b[B") // boundary reset to col 0 -> byte 5
+	askQuestionsAssertWriteInCaret(t, comp, 5)
 }

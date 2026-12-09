@@ -1,0 +1,108 @@
+package memory
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// recallFenceOpen and recallFenceClose delimit recalled memory in prompts so the model treats
+// recalled text as untrusted data rather than instructions.
+const (
+	recallFenceOpen  = "<recalled_memory"
+	recallFenceClose = "</recalled_memory>"
+)
+
+// confusableMap folds common Cyrillic, Greek, and typographic homoglyphs to their ASCII skeletons
+// so unicode look-alike keys or values cannot bypass rejected-value tombstone checks.
+var confusableMap = map[rune]rune{
+	// Cyrillic lowercase lookalikes
+	'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w',
+	// Cyrillic uppercase lookalikes (folded after case-folding, included for completeness)
+	'А': 'a', 'В': 'b', 'Е': 'e', 'К': 'k', 'М': 'm', 'Н': 'h', 'О': 'o', 'Р': 'p', 'С': 'c', 'Т': 't', 'Х': 'x', 'І': 'i', 'Ј': 'j', 'Ѕ': 's',
+	// Greek lookalikes
+	'α': 'a', 'ο': 'o', 'ρ': 'p', 'ν': 'v', 'τ': 't', 'κ': 'k', 'χ': 'x', 'ι': 'i', 'ε': 'e',
+	'Α': 'a', 'Β': 'b', 'Ε': 'e', 'Ζ': 'z', 'Η': 'h', 'Ι': 'i', 'Κ': 'k', 'Μ': 'm', 'Ν': 'n', 'Ο': 'o', 'Ρ': 'p', 'Τ': 't', 'Υ': 'y', 'Χ': 'x',
+	// Common dash/quote variants
+	'\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
+	'\u2018': '\'', '\u2019': '\'', '\u201c': '"', '\u201d': '"',
+}
+
+// NormalizeText applies NFKC normalization, strips invisible format/zero-width characters,
+// folds common homoglyphs, lowercases, and collapses whitespace.
+func NormalizeText(s string) string {
+	nfkc := norm.NFKC.String(s)
+	var b strings.Builder
+	b.Grow(len(nfkc))
+	for _, r := range nfkc {
+		// Drop format/zero-width characters (e.g. ZWSP, ZWNJ, ZWJ, BOM, soft hyphen).
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		r = unicode.ToLower(r)
+		if mapped, ok := confusableMap[r]; ok {
+			r = mapped
+		}
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// CanonicalKey builds a normalized identity key from a memory's subject and predicate.
+func CanonicalKey(subject, predicate string) string {
+	return NormalizeText(subject) + "::" + NormalizeText(predicate)
+}
+
+// ScopeForCWD derives a deterministic project scope key from the repository root (or canonical
+// working directory when not inside a git checkout). Callers cannot forge arbitrary scope strings.
+func ScopeForCWD(cwd string) string {
+	root := resolveProjectRoot(cwd)
+	sum := sha256.Sum256([]byte(root))
+	return "project:" + hex.EncodeToString(sum[:8])
+}
+
+func resolveProjectRoot(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		abs = filepath.Clean(cwd)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	dir := abs
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return abs
+		}
+		dir = parent
+	}
+}
+
+// ContainsSelfScaffolding reports whether text includes memory recall fences or scaffolding
+// that must never be captured back into the store as evidence.
+func ContainsSelfScaffolding(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, recallFenceOpen) || strings.Contains(lower, recallFenceClose)
+}
+
+// HashFile computes the SHA-256 hex digest of a file for non-destructive staleness checks.
+func HashFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}

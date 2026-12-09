@@ -20,8 +20,8 @@ func TestUpstreamSystemPromptSecondHalfExactSections(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PIG_HOME", home)
 	docsRoot := pigdocs.DocsDir(home)
-	// µPi: microPi's short docs section, without the examples PiG publishes in its repository.
-	docs := "<docs>\nOnly for questions about pi itself (extensions, SDK, themes, skills, TUI, models, packages, MCP): read " + filepath.Join(docsRoot, "README.md") +
+	// µPi: microPi's short docs section, referring to µPi itself.
+	docs := "<docs>\nOnly for questions about µPi itself (extensions, SDK, themes, skills, TUI, models, packages, MCP): read " + filepath.Join(docsRoot, "README.md") +
 		" and the docs in " + docsRoot + ", following their links; docs/... paths are under that folder, not the working folder.\n</docs>"
 	const toolsTail = "\n\nAdditional tools may be available.\n</tools>"
 	// µPi: microPi's ordered-calls and automatic-messages rules come before the closing rules.

@@ -84,5 +84,6 @@ func docsSectionAt(root, readme, examples string) string {
 		read = "read " + readme + ", the docs in " + root + " and the examples in " + examples
 		paths = "docs/... and examples/... paths are under those folders"
 	}
-	return "Only for questions about pi itself (" + strings.Join(topics, ", ") + "): " + read + ", following their links; " + paths + ", not the working folder."
+	// µPi: refer to µPi rather than pi so the model does not suffer a pi/PiG identity crisis.
+	return "Only for questions about µPi itself (" + strings.Join(topics, ", ") + "): " + read + ", following their links; " + paths + ", not the working folder."
 }

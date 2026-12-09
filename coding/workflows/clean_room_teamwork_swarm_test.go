@@ -376,3 +376,38 @@ func TestTeamVictoryAuditOneShotAndReport(t *testing.T) {
 		t.Fatalf("unexpected VICTORY_AUDIT.md (%v): %s", err, string(raw))
 	}
 }
+
+// µPi: guards against re-entering /plan (e.g. after a /grill-me session edited plan.md on disk)
+// rolling back plan.md to the stale in-memory c.plan.Markdown snapshot.
+func TestReenterPlanPreservesExternalDiskEdits(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	ctrl.startPlan("Initial plan")
+	ctrl.mu.Lock()
+	ctrl.plan.Markdown = "# Initial Plan\n\nOriginal content."
+	ctrl.persistPlanLocked()
+	planPath := ctrl.plan.ArtifactPath
+	ctrl.mu.Unlock()
+
+	// Leave /plan for /grill-me and simulate the agent editing plan.md directly on disk.
+	ctrl.deactivateOtherModes("grill-me")
+	const updatedMD = "# Initial Plan\n\nUpdated during /grill-me session."
+	if err := os.WriteFile(planPath, []byte(updatedMD), 0o644); err != nil {
+		t.Fatalf("write updated plan.md: %v", err)
+	}
+
+	// Re-enter /plan and approve: disk edits must be preserved, not rolled back.
+	ctrl.startPlan("")
+	if raw, err := os.ReadFile(planPath); err != nil || strings.TrimSpace(string(raw)) != updatedMD {
+		t.Fatalf("plan.md was rolled back on re-entering /plan: got %q (err=%v)", string(raw), err)
+	}
+	ctrl.mu.Lock()
+	gotMem := strings.TrimSpace(ctrl.plan.Markdown)
+	ctrl.mu.Unlock()
+	if gotMem != updatedMD {
+		t.Fatalf("in-memory c.plan.Markdown = %q, want %q", gotMem, updatedMD)
+	}
+}

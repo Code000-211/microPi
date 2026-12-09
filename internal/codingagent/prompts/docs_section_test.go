@@ -34,7 +34,7 @@ func TestBuildDefaultPromptMatchesUpstreamLayout(t *testing.T) {
 		t.Fatalf("prompt mismatch\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
 	// µPi: microPi's short docs section, pointing at the bundled documentation only.
-	wantDocs := "<docs>\nOnly for questions about pi itself (extensions, SDK, themes, skills, TUI, models, packages, MCP): read " + filepath.Join(docs, "README.md") +
+	wantDocs := "<docs>\nOnly for questions about µPi itself (extensions, SDK, themes, skills, TUI, models, packages, MCP): read " + filepath.Join(docs, "README.md") +
 		" and the docs in " + docs + ", following their links; docs/... paths are under that folder, not the working folder.\n</docs>"
 	if !strings.Contains(got, wantDocs) {
 		t.Errorf("docs section does not point at the local bundle:\n%s", got)
@@ -57,7 +57,7 @@ func TestStripDocsOmitsDocsSection(t *testing.T) {
 	if got := sectionNames(stripped); strings.Join(got, ",") != "preamble,tools,rules,cwd" {
 		t.Fatalf("stripped sections = %v", got)
 	}
-	if prompt := BuildDefaultPrompt(opts); strings.Contains(prompt, "<docs>") || strings.Contains(prompt, "Only for questions about pi itself") {
+	if prompt := BuildDefaultPrompt(opts); strings.Contains(prompt, "<docs>") || strings.Contains(prompt, "Only for questions about µPi itself") {
 		t.Fatalf("stripped prompt names the docs:\n%s", prompt)
 	}
 }

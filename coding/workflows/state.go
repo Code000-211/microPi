@@ -199,6 +199,24 @@ func (c *Controller) loadArtifacts() {
 	}
 }
 
+// µPi: sync external edits made to plan.md on disk (e.g. during /grill-me) before persisting
+// so re-entering, refining, exiting, or approving /plan never rolls back plan.md to a stale in-memory snapshot.
+func (c *Controller) syncPlanFromDiskLocked() {
+	if c.plan == nil {
+		return
+	}
+	mdPath := c.artifactPath("plan.md")
+	if mdPath == "" {
+		return
+	}
+	if raw, err := os.ReadFile(mdPath); err == nil {
+		diskMD := strings.TrimSpace(string(raw))
+		if diskMD != "" && diskMD != strings.TrimSpace(c.plan.Markdown) {
+			c.plan.Markdown = string(raw)
+		}
+	}
+}
+
 func (c *Controller) persistPlanLocked() {
 	if c.plan == nil {
 		return

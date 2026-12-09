@@ -28,6 +28,7 @@ func (c *Controller) startPlan(task string) {
 	if c.plan == nil {
 		c.plan = &coding.PlanSnapshot{}
 	}
+	c.syncPlanFromDiskLocked()
 	c.plan.Active = true
 	c.plan.Executing = false
 	c.plan.AwaitApprove = false
@@ -43,6 +44,7 @@ func (c *Controller) startPlan(task string) {
 func (c *Controller) exitPlan() {
 	c.mu.Lock()
 	if c.plan != nil {
+		c.syncPlanFromDiskLocked()
 		c.plan.Active = false
 		c.plan.Executing = false
 		c.plan.AwaitApprove = false
@@ -62,6 +64,7 @@ func (c *Controller) refinePlan(feedback string) {
 	if c.plan == nil {
 		c.plan = &coding.PlanSnapshot{}
 	}
+	c.syncPlanFromDiskLocked()
 	c.plan.Active = true
 	c.plan.Executing = false
 	c.plan.AwaitApprove = false
@@ -78,6 +81,7 @@ func (c *Controller) refinePlan(feedback string) {
 
 func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 	c.mu.Lock()
+	c.syncPlanFromDiskLocked()
 	if c.plan == nil || (len(c.plan.Steps) == 0 && strings.TrimSpace(c.plan.Markdown) == "") {
 		c.mu.Unlock()
 		return errors.New("no plan has been drafted yet; run /plan <task> first")

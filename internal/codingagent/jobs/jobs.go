@@ -190,6 +190,8 @@ type Manager struct {
 	messages     []HubMessage
 	msgSeq       uint64
 	settleWindow time.Duration
+	// µPi: per-job process-tree activity baselines for liveness delta reporting on wait timeout.
+	lastActivity map[string]ActivitySample
 }
 
 func (m *Manager) settleDuration() time.Duration {
@@ -202,10 +204,11 @@ func (m *Manager) settleDuration() time.Duration {
 // NewManager creates an empty background job Manager.
 func NewManager() *Manager {
 	return &Manager{
-		specs:     make(map[string]JobSpec),
-		killing:   make(map[string]bool),
-		listeners: make(map[int]func(Event)),
-		waiters:   make(map[*waiterEntry]struct{}),
+		specs:        make(map[string]JobSpec),
+		killing:      make(map[string]bool),
+		listeners:    make(map[int]func(Event)),
+		waiters:      make(map[*waiterEntry]struct{}),
+		lastActivity: make(map[string]ActivitySample),
 	}
 }
 
@@ -220,6 +223,11 @@ func (m *Manager) Add(spec JobSpec, backgroundedAt time.Time) *JobHandle {
 	kind := spec.Kind
 	if kind == "" {
 		kind = KindBash
+	}
+	var initActivity ActivitySample
+	hasInitActivity := false
+	if spec.PID > 0 && kind == KindBash && JobLivenessEnabled() {
+		initActivity, hasInitActivity = SampleProcessTree(spec.PID)
 	}
 	m.mu.Lock()
 	var id string
@@ -259,6 +267,12 @@ func (m *Manager) Add(spec JobSpec, backgroundedAt time.Time) *JobHandle {
 	}
 	m.jobs = append(m.jobs, job)
 	m.specs[id] = spec
+	if hasInitActivity {
+		if m.lastActivity == nil {
+			m.lastActivity = make(map[string]ActivitySample)
+		}
+		m.lastActivity[id] = initActivity
+	}
 	lis := m.copyListenersLocked()
 	snap := *job
 	m.mu.Unlock()
@@ -293,6 +307,7 @@ func (m *Manager) endJob(id string, status JobStatus, exitCode *int, tail string
 	target.Tail = tail
 	target.PendingReport = ""
 	delete(m.specs, id)
+	delete(m.lastActivity, id)
 	m.pruneLocked()
 	lis := m.copyListenersLocked()
 	snap := *target
@@ -726,6 +741,45 @@ func DescribeRunningJobs(running []Job, now time.Time) string {
 		} else {
 			parts[i] = fmt.Sprintf("%s (`%s`, running %s)", j.ID, j.Command, formatSeconds(now.Sub(j.StartedAt)))
 		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// DescribeRunningJobsWithLiveness formats running jobs and enriches bash jobs that have a PID
+// with process-tree CPU/disk activity deltas since the last sample (µPi: MICROPI_JOB_LIVENESS=0 disables).
+func (m *Manager) DescribeRunningJobsWithLiveness(running []Job, now time.Time) string {
+	if m == nil || !JobLivenessEnabled() {
+		return DescribeRunningJobs(running, now)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	parts := make([]string, len(running))
+	for i, j := range running {
+		if j.EffectiveKind() == KindSubagent {
+			label := j.Role
+			if label == "" {
+				label = j.AgentType
+			}
+			parts[i] = fmt.Sprintf("%s (subagent %s, running %s)", j.ID, label, formatSeconds(now.Sub(j.StartedAt)))
+			continue
+		}
+		liveness := ""
+		if j.PID > 0 {
+			if cur, ok := SampleProcessTree(j.PID); ok {
+				m.mu.Lock()
+				if m.lastActivity == nil {
+					m.lastActivity = make(map[string]ActivitySample)
+				}
+				prev, hasPrev := m.lastActivity[j.ID]
+				m.lastActivity[j.ID] = cur
+				m.mu.Unlock()
+				if hasPrev {
+					liveness = ", " + FormatActivityDelta(prev, cur)
+				}
+			}
+		}
+		parts[i] = fmt.Sprintf("%s (`%s`, running %s%s)", j.ID, j.Command, formatSeconds(now.Sub(j.StartedAt)), liveness)
 	}
 	return strings.Join(parts, ", ")
 }

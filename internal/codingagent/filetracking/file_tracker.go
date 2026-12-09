@@ -40,6 +40,15 @@ func WithSearchTouchHook(fn func(path string, content []byte, mtimeMs float64)) 
 	}
 }
 
+// WithNestedInstructionsDisabled configures whether nested AGENTS.md/CLAUDE.md discovery is disabled.
+//
+// µPi: supports --no-context-files / NoContextFiles at tracker construction time.
+func WithNestedInstructionsDisabled(disabled bool) TrackerOption {
+	return func(t *Tracker) {
+		t.nested.SetDisabled(disabled)
+	}
+}
+
 // Tracker coordinates FileStateTracker, NestedInstructions, and optional BackgroundChecksHook for a session.
 type Tracker struct {
 	state         *FileStateTracker
@@ -69,6 +78,53 @@ func NewTracker(opts ...TrackerOption) *Tracker {
 // StateTracker returns the underlying FileStateTracker.
 func (t *Tracker) StateTracker() *FileStateTracker {
 	return t.state
+}
+
+// InvalidateHistoryResidency clears ResidentInHistory on all tracked files without clearing HasBeenRead.
+//
+// µPi: M3 ↔ M4 contract called on compaction commit and tool-result pruning.
+func (t *Tracker) InvalidateHistoryResidency() {
+	t.state.InvalidateHistoryResidency()
+}
+
+// ResetNestedInstructions clears sent nested instruction tracking so post-compaction reads
+// re-discover subdirectory AGENTS.md/CLAUDE.md files.
+//
+// µPi: M3 ↔ M4 contract called on compaction commit.
+func (t *Tracker) ResetNestedInstructions() {
+	t.nested.Reset()
+}
+
+// SetNestedInstructionsDisabled enables or disables nested AGENTS.md/CLAUDE.md discovery.
+//
+// µPi: M3 ↔ M4 contract for respecting --no-context-files / NoContextFiles.
+func (t *Tracker) SetNestedInstructionsDisabled(disabled bool) {
+	t.nested.SetDisabled(disabled)
+}
+
+// DiscoverNestedInstructions returns a formatted <system-reminder> for any unseen nested
+// AGENTS.md/CLAUDE.md files above absolutePath within workspaceCwd (local trackers only).
+//
+// µPi: used by edit/write and deduped read paths to emit newly available or post-compaction rules.
+func (t *Tracker) DiscoverNestedInstructions(absolutePath, workspaceCwd string) string {
+	if !t.local {
+		return ""
+	}
+	return FormatNestedInstructionsReminder(t.nested.Discover(absolutePath, workspaceCwd))
+}
+
+// CheckReadDedup checks whether absolutePath is unchanged on disk and resident in active history.
+//
+// µPi: inode/mtime/size/range-aware read deduplication lookup.
+func (t *Tracker) CheckReadDedup(absolutePath string, dev, ino uint64, mtimeMs float64, sizeBytes int64, isFullRequest bool, offset, limit int) (ReadDedupHit, bool) {
+	return t.state.CheckReadDedup(absolutePath, dev, ino, mtimeMs, sizeBytes, isFullRequest, offset, limit)
+}
+
+// RecordReadDedup records inode/dev/size/range metadata for a committed local text read.
+//
+// µPi: inode/mtime/size/range-aware read deduplication recording.
+func (t *Tracker) RecordReadDedup(absolutePath string, meta ReadDedupMeta) {
+	t.state.RecordReadDedup(absolutePath, meta)
 }
 
 // SetBackgroundChecks sets or clears the BackgroundChecksHook.

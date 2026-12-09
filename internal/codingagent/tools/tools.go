@@ -198,6 +198,8 @@ type BashToolOptions struct {
 	EditToolActive func() bool
 	// ShellState is BashTool.ShellState (µPi: lightweight shell-state persistence).
 	ShellState *ShellState
+	// PTY enables interactive tty mode on BashTool when non-nil (µPi: nil by default for PiG parity).
+	PTY *PTYManager
 }
 
 // WaitToolOptions configures the wait tool.
@@ -263,6 +265,8 @@ type ToolsOptions struct {
 	Checks         *checks.BackgroundChecks
 	// ShellState persists bash state across foreground calls in a session (µPi: nil by default).
 	ShellState *ShellState
+	// PTY enables interactive tty mode on bash when non-nil (µPi: nil by default for PiG parity).
+	PTY *PTYManager
 	// BinDir is <agentDir>/bin: grep and find resolve rg and fd there first, then on PATH, and download them when missing (upstream ensureTool); bash and powershell put it on PATH. Empty means PATH-only lookup and no downloads. It stands in for Pi's process-wide getBinDir().
 	BinDir string
 }
@@ -310,6 +314,7 @@ func CreateBashTool(cwd string, options *BashToolOptions) *BashTool {
 		Checks:         o.Checks,
 		EditToolActive: o.EditToolActive,
 		ShellState:     o.ShellState,
+		PTY:            o.PTY,
 	}
 }
 
@@ -391,6 +396,9 @@ func CreateTool(name, cwd string, options *ToolsOptions) (agent.AgentTool, error
 			}
 			if b.ShellState == nil {
 				b.ShellState = o.ShellState
+			}
+			if b.PTY == nil {
+				b.PTY = o.PTY
 			}
 		})), nil
 	case "powershell":
@@ -483,6 +491,9 @@ func CreateCodingTools(cwd string, options *ToolsOptions) []agent.AgentTool {
 			}
 			if b.ShellState == nil {
 				b.ShellState = o.ShellState
+			}
+			if b.PTY == nil {
+				b.PTY = o.PTY
 			}
 			if o.Remote != nil {
 				b.Remote = o.Remote

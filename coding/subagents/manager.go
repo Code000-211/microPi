@@ -35,12 +35,14 @@ type InvokeSpec struct {
 	Model         string `json:"model,omitempty"`
 	ThinkingLevel string `json:"thinking_level,omitempty"`
 	Workspace     string `json:"workspace,omitempty"` // "inherit" (default) | "worktree"
-	ParentID      string `json:"-"`
-	Depth         int    `json:"-"`
-	KeepWorktree  bool   `json:"-"`
-	SilentParent  bool   `json:"-"` // when true (e.g. internal InvokeAndWait), skip automatic parent JobReporter steer
-	OneShot       bool   `json:"-"` // when true, close the child actor cleanly after its first turn settles
-	CWD           string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
+	// µPi: Item 10 — fork mode seeds the child with the parent's completed-turn prefix for KV-cache reuse.
+	Fork         bool   `json:"fork,omitempty"`
+	ParentID     string `json:"-"`
+	Depth        int    `json:"-"`
+	KeepWorktree bool   `json:"-"`
+	SilentParent bool   `json:"-"` // when true (e.g. internal InvokeAndWait), skip automatic parent JobReporter steer
+	OneShot      bool   `json:"-"` // when true, close the child actor cleanly after its first turn settles
+	CWD          string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
 }
 
 // InvokeResult is returned when a subagent is launched (and optionally waited on).
@@ -57,6 +59,9 @@ type InvokeResult struct {
 	Status         string `json:"status"`
 	Output         string `json:"output,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// µPi: Item 10 — KV-cache fork metadata.
+	CachePrefixShared    bool `json:"cache_prefix_shared,omitempty"`
+	ForkedPrefixMessages int  `json:"forked_prefix_messages,omitempty"`
 }
 
 // SubagentInfo summarizes an existing subagent for manage_subagents("list").
@@ -381,6 +386,16 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	}
 	defer releaseSlot()
 
+	// µPi: Item 10 — check subagent cache-reuse setting/kill-switch and default omitted type_name to "self".
+	if spec.Fork {
+		if !SubagentCacheReuseEnabled() || !cfg.CacheReuseEnabled() {
+			return InvokeResult{}, errors.New("subagent cache reuse is disabled (subagents.cacheReuse=false or MICROPI_SUBAGENT_CACHE_REUSE=0)")
+		}
+		if strings.TrimSpace(spec.TypeName) == "" {
+			spec.TypeName = "self"
+		}
+	}
+
 	roleSpec, ok := m.ResolveRole(spec.TypeName)
 	if !ok {
 		return InvokeResult{}, fmt.Errorf("unknown subagent type %q (define it with define_subagent or use a built-in role: research, architect, implementer, challenger, verifier, orchestrator, sentinel, self)", spec.TypeName)
@@ -395,10 +410,16 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		return InvokeResult{}, errors.New("root session services unavailable")
 	}
 
+	parentSess := m.rootSess
 	parentCWD := m.rootSess.CWD()
 	if spec.ParentID != "" {
-		if parentInst := m.lookup(spec.ParentID); parentInst != nil && parentInst.cwd != "" {
-			parentCWD = parentInst.cwd
+		if parentInst := m.lookup(spec.ParentID); parentInst != nil {
+			if parentInst.cwd != "" {
+				parentCWD = parentInst.cwd
+			}
+			if parentInst.sess != nil {
+				parentSess = parentInst.sess
+			}
 		}
 	}
 	if strings.TrimSpace(spec.CWD) != "" {
@@ -425,11 +446,29 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		turnWaiter:   make(chan struct{}),
 	}
 
-	model := ResolveModel(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, roleSpec.Model, m.rootSess.Model())
+	parentModel := parentSess.Model()
+	parentThinking := parentSess.ThinkingLevel()
+	var model *ai.Model
+	var thinking ai.ModelThinkingLevel
+	if spec.Fork {
+		// µPi: Item 10 — fork inherits parent model & thinking level unless explicitly overridden in spec.
+		if strings.TrimSpace(spec.Model) != "" {
+			model = ResolveModel(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, "", parentModel)
+		} else {
+			model = parentModel
+		}
+		if strings.TrimSpace(spec.ThinkingLevel) != "" {
+			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model)
+		} else {
+			thinking = ai.ClampThinkingLevel(model, parentThinking)
+		}
+	} else {
+		model = ResolveModel(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, roleSpec.Model, m.rootSess.Model())
+		thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, roleSpec.ThinkingLevel, m.rootSess.ThinkingLevel(), model)
+	}
 	if model != nil {
 		inst.modelLabel = model.ProviderID() + "/" + model.ID
 	}
-	thinking := ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, roleSpec.ThinkingLevel, m.rootSess.ThinkingLevel(), model)
 	inst.thinkingLevel = string(thinking)
 
 	// Register on unified Hub first to get the canonical subagent ID (sub1, sub2, ...).
@@ -519,13 +558,20 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 					if !ok {
 						return extension.ToolCallEventResult{}, nil
 					}
-					if evt.ToolName == "edit" || evt.ToolName == "write" || evt.ToolName == "powershell" {
+					if evt.ToolName == "edit" || evt.ToolName == "write" || evt.ToolName == "powershell" || evt.ToolName == "write_stdin" {
 						return extension.ToolCallEventResult{
 							Block:  true,
 							Reason: fmt.Sprintf("Subagent role %q is read-only: %s is disabled.", roleSpec.Name, evt.ToolName),
 						}, nil
 					}
 					if evt.ToolName == "bash" {
+						// µPi: Item 10/11 — interactive PTY bash sessions can send arbitrary input and mutate state.
+						if tty, _ := evt.Input["tty"].(bool); tty {
+							return extension.ToolCallEventResult{
+								Block:  true,
+								Reason: fmt.Sprintf("Subagent role %q is read-only: interactive tty bash is disabled.", roleSpec.Name),
+							}, nil
+						}
 						cmd, _ := evt.Input["command"].(string)
 						if !IsSafeReadOnlyBash(cmd) {
 							return extension.ToolCallEventResult{
@@ -548,10 +594,49 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 					if !ok {
 						return extension.ToolCallEventResult{}, nil
 					}
-					if evt.ToolName == "edit" || evt.ToolName == "write" || evt.ToolName == "powershell" {
+					if evt.ToolName == "edit" || evt.ToolName == "write" || evt.ToolName == "powershell" || evt.ToolName == "write_stdin" {
 						return extension.ToolCallEventResult{
 							Block:  true,
 							Reason: fmt.Sprintf("Subagent role %q cannot edit files directly (%s blocked).", roleSpec.Name, evt.ToolName),
+						}, nil
+					}
+					if roleSpec.ReadOnlyBash && evt.ToolName == "bash" {
+						if tty, _ := evt.Input["tty"].(bool); tty {
+							return extension.ToolCallEventResult{
+								Block:  true,
+								Reason: fmt.Sprintf("Subagent role %q is read-only: interactive tty bash is disabled.", roleSpec.Name),
+							}, nil
+						}
+					}
+					return extension.ToolCallEventResult{}, nil
+				})
+				return nil
+			},
+		})
+	}
+	// µPi: Item 10 — fork mode preserves parent tool schemas for KV-cache prefix reuse, so
+	// role-level subagent and explicit tool allowlist restrictions must be enforced at execution time.
+	if spec.Fork && (!roleSpec.EnableSubagents || nextDepth >= cfg.MaxDepth || len(roleSpec.Tools) > 0) {
+		blockSubagents := !roleSpec.EnableSubagents || nextDepth >= cfg.MaxDepth
+		allowedTools := slices.Clone(roleSpec.Tools)
+		inlineExts = append(inlineExts, extension.NamedInlineExtension{
+			Name: "subagent-fork-role-guard",
+			Factory: func(pi extension.API) error {
+				extension.OnReadOnlyTransparentToolCall(pi, func(_ context.Context, rawEvt extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+					evt, ok := rawEvt.(extension.CustomToolCallEvent)
+					if !ok {
+						return extension.ToolCallEventResult{}, nil
+					}
+					if blockSubagents && (evt.ToolName == "invoke_subagent" || evt.ToolName == "manage_subagents" || evt.ToolName == "define_subagent") {
+						return extension.ToolCallEventResult{
+							Block:  true,
+							Reason: fmt.Sprintf("Subagent role %q cannot use %s (subagents disabled or max depth reached).", roleSpec.Name, evt.ToolName),
+						}, nil
+					}
+					if len(allowedTools) > 0 && evt.ToolName != "send_message" && !slices.Contains(allowedTools, evt.ToolName) {
+						return extension.ToolCallEventResult{
+							Block:  true,
+							Reason: fmt.Sprintf("Subagent role %q does not allow tool %q.", roleSpec.Name, evt.ToolName),
 						}, nil
 					}
 					return extension.ToolCallEventResult{}, nil
@@ -577,36 +662,65 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		}
 	}
 
-	var sysPrompt strings.Builder
-	sysPrompt.WriteString(roleSpec.SystemPrompt)
-	fmt.Fprintf(&sysPrompt, "\n\nSubagent runtime identity:\n- Your hub ID: %s\n- Your role: %s (type: %s)\n- Parent recipient ID: %s\n", inst.id, roleLabel, roleSpec.Name, parentRecipient(spec.ParentID))
-	if wtBranch != "" {
-		fmt.Fprintf(&sysPrompt, "- Isolated git worktree branch: %s (path: %s)\n", wtBranch, wtPath)
-	}
-	sysPrompt.WriteString("- Use send_message to communicate asynchronously with your parent or peers. Your final reply automatically reports back to your parent.\n")
-
-	childSvcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
-		CWD:             childCWD,
-		AgentDir:        rootSvcs.AgentDir(),
-		ModelRuntime:    rootSvcs.ModelRuntime(),
-		SettingsManager: rootSvcs.SettingsManager(),
-		ResourceLoaderOptions: &coding.DefaultResourceLoaderOptions{
+	// µPi: Item 10 — fork mode captures parent completed-turn prefix and preserves exact parent
+	// SystemPrompt + tool declarations for byte-identical KV-cache prefix reuse.
+	var (
+		forkPrefix        []agent.AgentMessage
+		cachePrefixShared bool
+		initialPrompt     = spec.Prompt
+		resLoaderOpts     *coding.DefaultResourceLoaderOptions
+		parentActiveTools []string
+		parentSysPrompt   string
+	)
+	if spec.Fork {
+		forkPrefix = completedTurnPrefix(parentSess.Messages())
+		parentSysPrompt = parentSess.SystemPrompt()
+		parentActiveTools = parentSess.ActiveToolNames()
+		initialPrompt = buildForkUserPrompt(inst.id, roleLabel, roleSpec, spec.ParentID, wtBranch, wtPath, spec.Prompt)
+		resLoaderOpts = &coding.DefaultResourceLoaderOptions{
+			NoExtensions:             true,
+			NoThemes:                 true,
+			NoPromptTemplates:        true,
+			ExtensionFactories:       inlineExts,
+			AdditionalExtensionPaths: extraExtPaths,
+		}
+	} else {
+		var sysPrompt strings.Builder
+		sysPrompt.WriteString(roleSpec.SystemPrompt)
+		fmt.Fprintf(&sysPrompt, "\n\nSubagent runtime identity:\n- Your hub ID: %s\n- Your role: %s (type: %s)\n- Parent recipient ID: %s\n", inst.id, roleLabel, roleSpec.Name, parentRecipient(spec.ParentID))
+		if wtBranch != "" {
+			fmt.Fprintf(&sysPrompt, "- Isolated git worktree branch: %s (path: %s)\n", wtBranch, wtPath)
+		}
+		sysPrompt.WriteString("- Use send_message to communicate asynchronously with your parent or peers. Your final reply automatically reports back to your parent.\n")
+		resLoaderOpts = &coding.DefaultResourceLoaderOptions{
 			NoExtensions:             true,
 			NoThemes:                 true,
 			NoPromptTemplates:        true,
 			AppendSystemPrompt:       []string{sysPrompt.String()},
 			ExtensionFactories:       inlineExts,
 			AdditionalExtensionPaths: extraExtPaths,
-		},
+		}
+	}
+
+	childSvcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:                   childCWD,
+		AgentDir:              rootSvcs.AgentDir(),
+		ModelRuntime:          rootSvcs.ModelRuntime(),
+		SettingsManager:       rootSvcs.SettingsManager(),
+		ResourceLoaderOptions: resLoaderOpts,
 	})
 	if err != nil {
 		m.cleanupFailedStart(inst, err)
 		return InvokeResult{}, fmt.Errorf("create subagent services: %w", err)
 	}
 
-	// Assemble child custom tools: always send_message, plus subagent tools if allowed and depth < maxDepth.
+	// Assemble child custom tools: always send_message, plus subagent tools if allowed (or present in parent for fork KV-cache parity).
 	customTools := []extension.ToolDefinition{m.makeSendMessageTool(inst.id)}
-	if roleSpec.EnableSubagents && nextDepth < cfg.MaxDepth {
+	includeSubagentTools := roleSpec.EnableSubagents && nextDepth < cfg.MaxDepth
+	if spec.Fork && (slices.Contains(parentActiveTools, "invoke_subagent") || slices.Contains(parentActiveTools, "manage_subagents") || slices.Contains(parentActiveTools, "define_subagent")) {
+		includeSubagentTools = true
+	}
+	if includeSubagentTools {
 		customTools = append(customTools,
 			m.makeInvokeTool(inst.id, nextDepth),
 			m.makeManageTool(inst.id),
@@ -627,10 +741,24 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		SharedBackgroundJobs: true,
 		SkipDocsearchWarm:    workspaceMode == "worktree",
 	}
-	if len(roleSpec.Tools) > 0 {
-		createOpts.Tools = slices.Clone(roleSpec.Tools)
-	} else if !roleSpec.EnableWrite {
-		createOpts.ExcludeTools = []string{"edit", "write", "powershell"}
+	if spec.Fork {
+		// µPi: preserve parent's exact tool declarations and SystemPrompt when forking; restricted
+		// roles remain enforced at execution time by the inline read-only/no-write tool call hooks.
+		if len(parentActiveTools) > 0 {
+			createOpts.Tools = slices.Clone(parentActiveTools)
+		}
+	} else {
+		if len(roleSpec.Tools) > 0 {
+			createOpts.Tools = slices.Clone(roleSpec.Tools)
+		} else if !roleSpec.EnableWrite {
+			createOpts.ExcludeTools = []string{"edit", "write", "powershell"}
+		}
+	}
+
+	if spec.Fork && len(forkPrefix) > 0 {
+		for _, m := range forkPrefix {
+			_, _ = childSM.AppendMessage(m)
+		}
 	}
 
 	created, err := coding.CreateAgentSessionFromServices(createOpts)
@@ -642,6 +770,16 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	_ = created.Session.BindExtensions(context.Background(), coding.ExtensionBindings{
 		Mode: extension.ModePrint,
 	})
+
+	if spec.Fork && len(forkPrefix) > 0 {
+		if len(created.Session.Messages()) == 0 {
+			created.Session.Agent().SetMessages(forkPrefix)
+		}
+		sameModel := model != nil && parentModel != nil && model.ID == parentModel.ID && model.ProviderID() == parentModel.ProviderID()
+		samePrompt := created.Session.SystemPrompt() == parentSysPrompt
+		sameTools := slices.Equal(created.Session.ActiveToolNames(), parentActiveTools)
+		cachePrefixShared = sameModel && samePrompt && sameTools && workspaceMode == "inherit"
+	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	inst.sess = created.Session
@@ -666,19 +804,21 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	slotReserved = false
 	m.mu.Unlock()
 
-	go inst.runLoop(runCtx, spec.Prompt, unsub)
+	go inst.runLoop(runCtx, initialPrompt, unsub)
 
 	return InvokeResult{
-		ID:             inst.id,
-		Role:           roleLabel,
-		TypeName:       roleSpec.Name,
-		Model:          inst.modelLabel,
-		ThinkingLevel:  inst.thinkingLevel,
-		Workspace:      workspaceMode,
-		WorktreePath:   wtPath,
-		WorktreeBranch: wtBranch,
-		TranscriptPath: inst.transcriptPath,
-		Status:         string(jobs.StatusRunning),
+		ID:                   inst.id,
+		Role:                 roleLabel,
+		TypeName:             roleSpec.Name,
+		Model:                inst.modelLabel,
+		ThinkingLevel:        inst.thinkingLevel,
+		Workspace:            workspaceMode,
+		WorktreePath:         wtPath,
+		WorktreeBranch:       wtBranch,
+		TranscriptPath:       inst.transcriptPath,
+		Status:               string(jobs.StatusRunning),
+		CachePrefixShared:    cachePrefixShared,
+		ForkedPrefixMessages: len(forkPrefix),
 	}, nil
 }
 

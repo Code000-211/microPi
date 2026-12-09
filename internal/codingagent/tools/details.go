@@ -51,6 +51,8 @@ type ReadDetails struct {
 type BashDetails struct {
 	Truncation     *TruncationResult `json:"truncation,omitempty"`
 	FullOutputPath string            `json:"fullOutputPath,omitempty"`
+	// µPi: hex-encoded SHA-256 digest of the full pre-truncation output stream.
+	FullOutputSHA256 string `json:"fullOutputSha256,omitempty"`
 }
 
 // LsDetails carries the sparse upstream ls result metadata. Limits retain the requested number rather than an integer-rounded rendering count.

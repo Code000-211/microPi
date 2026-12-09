@@ -255,6 +255,7 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 		queue = nil
 	}
 	var failure string
+	var nestedReminder string
 	if err := runQueued(ctx, queue, trackPath, func() error {
 		if ctx.Err() != nil {
 			failure = "Operation aborted"
@@ -279,8 +280,9 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 							if !utf8.Valid(existingBytes) {
 								existing = string([]rune(existing))
 							}
-							t.Tracker.OnFileRead(trackPath, existing, mtimeMs, cwd, existingBytes, true)
-							failure = unreadWriteRefusal(p.Path, existing)
+							// µPi: preserve nested instruction reminder returned on unread existing file refusal.
+							reminder := t.Tracker.OnFileRead(trackPath, existing, mtimeMs, cwd, existingBytes, true)
+							failure = unreadWriteRefusal(p.Path, existing) + reminder
 							return nil
 						}
 					}
@@ -316,8 +318,12 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 						if isRemote {
 							trackCWD = trackPath
 						}
-						t.Tracker.OnFileRead(trackPath, existing, float64(time.Now().UnixMilli()), trackCWD, []byte(existing), true)
-						failure = unreadWriteRefusal(p.Path, existing)
+						// µPi: preserve nested instruction reminder for local custom-ops writes; suppress for remote.
+						reminder := t.Tracker.OnFileRead(trackPath, existing, float64(time.Now().UnixMilli()), trackCWD, []byte(existing), true)
+						if isRemote {
+							reminder = ""
+						}
+						failure = unreadWriteRefusal(p.Path, existing) + reminder
 						return nil
 					}
 					if err := t.Tracker.AssertCanModifyExistingFile(trackPath, nil, &existing); err != nil {
@@ -375,6 +381,10 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 				NewContent:   p.Content,
 				NewMtimeMs:   afterMtimeMs,
 			})
+			// µPi: discover nested AGENTS.md/CLAUDE.md for newly created or overwritten local subdirectory files.
+			if !isRemote {
+				nestedReminder = t.Tracker.DiscoverNestedInstructions(trackPath, cwd)
+			}
 		}
 		if t.Checks != nil && activeOps == nil {
 			t.Checks.OnEdited(trackPath)
@@ -391,5 +401,5 @@ func (t *WriteTool) Execute(ctx context.Context, _ string, rawParams json.RawMes
 	if failure != "" {
 		return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: failure}}, Details: map[string]any{}, IsError: true, Thrown: true}, nil
 	}
-	return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Successfully wrote to " + p.Path}}}, nil
+	return agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Successfully wrote to " + p.Path + nestedReminder}}}, nil
 }

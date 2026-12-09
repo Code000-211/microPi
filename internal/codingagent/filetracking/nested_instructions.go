@@ -2,14 +2,23 @@ package filetracking
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/internal/text"
 )
+
+// MaxNestedInstructionBytes caps each lazily discovered nested AGENTS.md/CLAUDE.md file at 32 KiB.
+//
+// µPi: prevents oversized subdirectory instruction files from blowing context budgets.
+const MaxNestedInstructionBytes = 32 * 1024
+
+const nestedInstructionTruncatedNotice = "\n[... truncated at 32 KiB ...]"
 
 var nestedInstructionCandidates = []string{
 	"AGENTS.override.md",
@@ -29,6 +38,22 @@ type cachedInstruction struct {
 	file *InstructionFile
 }
 
+func nestedInstructionsDisabledByEnv() bool {
+	return strings.TrimSpace(os.Getenv("MICROPI_NESTED_INSTRUCTIONS")) == "0" ||
+		strings.TrimSpace(os.Getenv("PI_NESTED_INSTRUCTIONS")) == "0"
+}
+
+func truncateUTF8Bytes(b []byte, maxBytes int) []byte {
+	if len(b) <= maxBytes {
+		return b
+	}
+	cut := maxBytes
+	for cut > 0 && cut > maxBytes-4 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return b[:cut]
+}
+
 func loadInstructionFileFromDir(dir string) *InstructionFile {
 	for _, filename := range nestedInstructionCandidates {
 		filePath := filepath.Join(dir, filename)
@@ -36,11 +61,29 @@ func loadInstructionFileFromDir(dir string) *InstructionFile {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		data, err := os.ReadFile(filePath)
+		f, err := os.Open(filePath)
 		if err != nil {
 			continue
 		}
+		// µPi: cap read at 32 KiB + 1 byte (plus 3-byte BOM headroom) so huge files are never read unbounded into memory.
+		const readLimit = MaxNestedInstructionBytes + 4
+		data, err := io.ReadAll(io.LimitReader(f, readLimit))
+		_ = f.Close()
+		if err != nil {
+			continue
+		}
+		// Strip UTF-8 BOM before applying the 32 KiB cap.
+		if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+			data = data[3:]
+		}
+		truncated := len(data) > MaxNestedInstructionBytes
+		if truncated {
+			data = truncateUTF8Bytes(data, MaxNestedInstructionBytes)
+		}
 		_, content := text.SplitBom(string(data))
+		if truncated {
+			content += nestedInstructionTruncatedNotice
+		}
 		return &InstructionFile{
 			Path:    filePath,
 			Content: content,
@@ -67,6 +110,7 @@ func FormatNestedInstructionsReminder(files []InstructionFile) string {
 // returning each at most once per session.
 type NestedInstructions struct {
 	mu                     sync.Mutex
+	disabled               bool
 	dirInstructionCache    map[string]cachedInstruction
 	sentNestedInstructions map[string]struct{}
 }
@@ -79,9 +123,32 @@ func NewNestedInstructions() *NestedInstructions {
 	}
 }
 
+// SetDisabled enables or disables nested instruction discovery (e.g. for --no-context-files).
+//
+// µPi: M3 ↔ M4 contract for respecting NoContextFiles.
+func (n *NestedInstructions) SetDisabled(disabled bool) {
+	n.mu.Lock()
+	n.disabled = disabled
+	n.mu.Unlock()
+}
+
+// Reset clears sentNestedInstructions and the directory cache so post-compaction reads
+// re-discover needed subdirectory rules fresh from disk.
+//
+// µPi: M3 ↔ M4 contract for post-compaction nested instruction re-discovery.
+func (n *NestedInstructions) Reset() {
+	n.mu.Lock()
+	clear(n.sentNestedInstructions)
+	clear(n.dirInstructionCache)
+	n.mu.Unlock()
+}
+
 // Discover finds any unseen nested instruction files in directories strictly below workspaceCwd
 // up to filepath.Dir(readAbsolutePath), ordered root-first.
 func (n *NestedInstructions) Discover(readAbsolutePath, workspaceCwd string) []InstructionFile {
+	if nestedInstructionsDisabledByEnv() {
+		return nil
+	}
 	rootNorm := normalizeAbs(workspaceCwd)
 	rootKey := PathKey(rootNorm)
 	readNorm := normalizeAbs(readAbsolutePath)
@@ -122,13 +189,19 @@ func (n *NestedInstructions) Discover(readAbsolutePath, workspaceCwd string) []I
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	if n.disabled {
+		return nil
+	}
+
 	var attached []InstructionFile
 	for _, dir := range dirs {
 		dirKey := PathKey(dir)
 		cached, ok := n.dirInstructionCache[dirKey]
 		if !ok {
-			cached = cachedInstruction{file: loadInstructionFileFromDir(dir)}
-			n.dirInstructionCache[dirKey] = cached
+			if f := loadInstructionFileFromDir(dir); f != nil {
+				cached = cachedInstruction{file: f}
+				n.dirInstructionCache[dirKey] = cached
+			}
 		}
 		if cached.file == nil {
 			continue

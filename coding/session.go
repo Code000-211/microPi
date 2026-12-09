@@ -159,7 +159,11 @@ type Session struct {
 	sharedBackgroundJobs bool
 	jobReporter          *jobs.JobReporter
 	backgroundChecks     *checks.BackgroundChecks
-	remoteMgr            *remote.Manager
+	// µPi: M3↔M4 fileTracker reference for compaction/pruning residency invalidation and nested instruction reset.
+	fileTracker *filetracking.Tracker
+	// µPi: M2↔M4 interactive PTY session manager closed on Session.Close.
+	ptyManager *tools.PTYManager
+	remoteMgr  *remote.Manager
 	// µPi: remote state synchronization for dynamic /remote connect and disconnect.
 	// remoteToolsActive and remoteSavedLocalTools are guarded by loadout.applyMu -> toolRegistryMu.
 	// remotePromptActive and remoteSavedProjectSection are guarded by toolRegistryMu.
@@ -529,8 +533,12 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	// If NewSession returns an error after acquiring an owned loader reference, release it so its Extension Host does not leak (D19).
 	var constructed *Session
 	var ownedBackgroundChecks *checks.BackgroundChecks
+	var ownedPTYManager *tools.PTYManager
 	defer func() {
 		if constructed == nil {
+			if ownedPTYManager != nil {
+				ownedPTYManager.CloseAll()
+			}
 			if ownedBackgroundChecks != nil {
 				ownedBackgroundChecks.Dispose()
 			}
@@ -554,17 +562,27 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	var initialRemoteChecksPaused bool
 	var initialRemoteChecksDesiredSet bool
 	var initialRemoteChecksDesiredEnabled bool
+	// µPi: M3↔M4 — respect --no-context-files (DefaultResourceLoaderOptions.NoContextFiles) for lazy nested instructions.
+	noContextFiles := false
+	if rl, ok := resourceLoader.loader.(*DefaultResourceLoader); ok && rl != nil && rl.options.NoContextFiles {
+		noContextFiles = true
+	}
 	if opts.fileTracker == nil && svcs.CWD() != "" {
 		remoteMgr := opts.Remote
 		// C, C++ and HIP after the other checkers, with the tools' file state (agent-session.ts constructor).
-		opts.fileTracker = filetracking.NewTracker(filetracking.WithSearchTouchHook(func(path string, content []byte, mtimeMs float64) {
-			// µPi: skip local search cache and docsearch updates while SSH remote routing is active.
-			if remoteMgr != nil && remoteMgr.Active() {
-				return
-			}
-			tools.NotifySearchFileTouched(path, content, time.UnixMilli(int64(mtimeMs)))
-			docsearch.NotifyFileChanged(path)
-		}))
+		opts.fileTracker = filetracking.NewTracker(
+			filetracking.WithNestedInstructionsDisabled(noContextFiles),
+			filetracking.WithSearchTouchHook(func(path string, content []byte, mtimeMs float64) {
+				// µPi: skip local search cache and docsearch updates while SSH remote routing is active.
+				if remoteMgr != nil && remoteMgr.Active() {
+					return
+				}
+				tools.NotifySearchFileTouched(path, content, time.UnixMilli(int64(mtimeMs)))
+				docsearch.NotifyFileChanged(path)
+			}),
+		)
+	} else if opts.fileTracker != nil && noContextFiles {
+		opts.fileTracker.SetNestedInstructionsDisabled(true)
 	}
 	if opts.BackgroundChecks == nil && svcs.CWD() != "" {
 		state := opts.fileTracker.StateTracker()
@@ -619,6 +637,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
+	ownedPTYManager = registry.ptyManager
 
 	bufSize := opts.EventBufferSize
 	if bufSize <= 0 {
@@ -694,7 +713,22 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 			// upstream: agent-session.ts:1683-1706 (_installHiddenDeclarationsProjection) runs before convertToLlm.
 			messages = sess.hideDeclarations(messages)
 			// µPi: the toolResultPruning settings of settings.json (sdk.ts convertToLlmWithBlockImages, getToolResultPruningSettings).
+			beforePrune := messages
 			messages = compaction.PruneToolResults(messages, svcs.SettingsManager().GetToolResultPruningSettings())
+			// µPi: M3↔M4 — invalidate read-dedup history residency whenever tool results are pruned (keeps HasBeenRead intact).
+			if len(messages) > 0 && len(beforePrune) > 0 && &messages[0] != &beforePrune[0] {
+				if sess != nil && sess.fileTracker != nil {
+					sess.fileTracker.InvalidateHistoryResidency()
+				}
+			}
+			// µPi: Item 9a — quarter-block hysteresis image eviction enforcing model.InputLimits.
+			if sess != nil {
+				var inputLimits *ai.ModelInputLimits
+				if m := sess.Model(); m != nil {
+					inputLimits = m.InputLimits
+				}
+				messages = compaction.EvictImagesBlockCutLLM(messages, inputLimits)
+			}
 			if !blocksImages || !svcs.SettingsManager().GetBlockImages() {
 				return messages
 			}
@@ -924,6 +958,8 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		backgroundJobs:             opts.BackgroundJobs,
 		sharedBackgroundJobs:       opts.SharedBackgroundJobs,
 		backgroundChecks:           opts.BackgroundChecks,
+		fileTracker:                opts.fileTracker,
+		ptyManager:                 registry.ptyManager,
 		remoteMgr:                  opts.Remote,
 		remoteChecksPaused:         initialRemoteChecksPaused,
 		remoteChecksDesiredSet:     initialRemoteChecksDesiredSet,
@@ -2262,6 +2298,9 @@ func (s *Session) Close() error {
 		}
 		if s.backgroundJobs != nil && !s.sharedBackgroundJobs {
 			s.backgroundJobs.KillAll()
+		}
+		if s.ptyManager != nil {
+			s.ptyManager.CloseAll()
 		}
 		if s.backgroundChecks != nil {
 			s.backgroundChecks.Dispose()
@@ -3684,8 +3723,11 @@ func (s *Session) compact(ctx context.Context, customInstructions string) (*Comp
 		return fail(err, compactCtx.Err() != nil || cancelledByExtension)
 	}
 
-	// µPi: archive displaced pre-compaction messages to disk outside s.mu before persisting the compaction entry.
-	s.archiveCompactionSegment(s.inner.Load(), displacedCompactionMessages(prep), result, fromExtension)
+	// µPi: archive displaced pre-compaction messages to disk and attach active-jobs (6a) + active-files (6c)
+	// checkpoints outside s.mu before persisting the compaction entry (skipped when fromExtension == true).
+	displaced := displacedCompactionMessages(prep)
+	s.archiveCompactionSegment(s.inner.Load(), displaced, result, fromExtension)
+	s.attachCompactionCheckpoints(displaced, result, fromExtension)
 
 	s.mu.Lock()
 	entryID, err := s.inner.Load().AppendCompactionEntry(icodingagent.CompactionEntry{Summary: result.Summary, FirstKeptEntryID: result.FirstKeptEntryID, TokensBefore: result.TokensBefore, Details: result.Details, Usage: result.Usage, UsageNull: result.UsageNull, UsageRaw: result.UsageRaw, FromHook: fromExtension})
@@ -3694,6 +3736,11 @@ func (s *Session) compact(ctx context.Context, customInstructions string) (*Comp
 		return fail(fmt.Errorf("coding: Compact: persist: %w", err), false)
 	}
 	s.refreshContext()
+	// µPi: M3↔M4 — compaction drops older file reads and nested instruction reminders from history.
+	if s.fileTracker != nil {
+		s.fileTracker.InvalidateHistoryResidency()
+		s.fileTracker.ResetNestedInstructions()
+	}
 	estimatedTokensAfter := estimateMessagesTokens(s.agent.Messages())
 	entry, haveEntry := s.inner.Load().GetEntry(entryID)
 	s.mu.Unlock()
@@ -3751,6 +3798,22 @@ func (s *Session) archiveCompactionSegment(in *icodingagent.Session, displaced [
 		return
 	}
 	result.Summary = cleanSummary + compaction.FormatArchiveHint(dir)
+}
+
+// µPi: attachCompactionCheckpoints appends live background jobs/subagents (6a) and recently active
+// workspace files fresh from disk (6c) to result.Summary when !fromExtension.
+func (s *Session) attachCompactionCheckpoints(displaced []agent.AgentMessage, result *sessionCompactionData, fromExtension bool) {
+	if fromExtension || result == nil {
+		return
+	}
+	summary := compaction.StripActiveJobsCheckpoint(compaction.StripActiveFilesRestoration(result.Summary))
+	if jobsBlock := compaction.FormatActiveJobsCheckpoint(s.backgroundJobs, time.Now()); jobsBlock != "" {
+		summary += jobsBlock
+	}
+	if filesBlock := compaction.FormatActiveFilesRestoration(s.CWD(), displaced); filesBlock != "" {
+		summary += filesBlock
+	}
+	result.Summary = summary
 }
 
 var errCompactionCancelled = errors.New("Compaction cancelled")
@@ -4413,6 +4476,7 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 			displaced = displacedCompactionMessages(prep)
 		}
 		s.archiveCompactionSegment(in, displaced, result, fromExtension)
+		s.attachCompactionCheckpoints(displaced, result, fromExtension)
 		entryID, err = in.AppendCompactionEntry(icodingagent.CompactionEntry{Summary: result.Summary, FirstKeptEntryID: result.FirstKeptEntryID, TokensBefore: result.TokensBefore, Details: result.Details, Usage: result.Usage, UsageNull: result.UsageNull, UsageRaw: result.UsageRaw, FromHook: fromExtension})
 	}
 	if err != nil {
@@ -4436,6 +4500,11 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 
 	s.thresholdCompactionFailed.Store(false)
 	s.refreshContext()
+	// µPi: M3↔M4 — auto-compaction drops older file reads and nested instruction reminders from history.
+	if s.fileTracker != nil {
+		s.fileTracker.InvalidateHistoryResidency()
+		s.fileTracker.ResetNestedInstructions()
+	}
 	estimatedTokensAfter := estimateMessagesTokens(s.agent.Messages())
 	if entry, haveEntry := in.GetEntry(entryID); haveEntry {
 		s.emitSessionCompact(compactCtx, entry, fromExtension, reason, willRetry)

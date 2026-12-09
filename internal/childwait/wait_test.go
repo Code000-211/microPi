@@ -425,3 +425,41 @@ func TestPipesWaitDeliversAChunkAReaderTookBeforeTheGraceReleasedTheHeldPipe(t *
 		t.Fatalf("output = %q, want %q", got.String(), "kept")
 	}
 }
+
+// µPi: guards that Hooks.MaxGrace caps post-exit wait even when a background descendant writes continuously
+// faster than Grace (100ms), while firing MaxGraceExpired and leaving Grace unchanged.
+func TestWaitIdleMaxGraceCapsContinuousWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		activity := make(chan struct{})
+		result := make(chan bool, 1)
+		var maxFired atomic.Bool
+		hooks := &Hooks{
+			MaxGrace:        1 * time.Second,
+			MaxGraceExpired: func() { maxFired.Store(true) },
+		}
+		go func() { result <- waitIdle(make(chan struct{}), activity, always(pipesQuiet), hooks) }()
+
+		// Send activity every 50ms for 950ms: must keep waiting until MaxGrace (1s).
+		for range 19 {
+			time.Sleep(50 * time.Millisecond)
+			select {
+			case activity <- struct{}{}:
+			case <-result:
+				t.Fatal("waitIdle resolved before MaxGrace (1s) elapsed")
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case closed := <-result:
+			if closed {
+				t.Fatal("waitIdle reported closed pipes; want release by MaxGrace")
+			}
+		default:
+			t.Fatal("waitIdle did not resolve once MaxGrace (1s) elapsed")
+		}
+		if !maxFired.Load() {
+			t.Fatal("MaxGraceExpired callback did not fire")
+		}
+	})
+}

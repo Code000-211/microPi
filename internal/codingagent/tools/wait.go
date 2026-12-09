@@ -253,7 +253,7 @@ func (t *WaitTool) Execute(ctx context.Context, _ string, _ json.RawMessage, _ a
 	}
 	t.mu.Unlock()
 
-	msg := fmt.Sprintf("No background job ended within %d s. Running: %s.", int(waitDur/time.Second), jobs.DescribeRunningJobs(running, time.Now()))
+	msg := fmt.Sprintf("No background job ended within %d s. Running: %s.", int(waitDur/time.Second), mgr.DescribeRunningJobsWithLiveness(running, time.Now()))
 	if rung >= 1 {
 		msg += fmt.Sprintf("\n\nNothing ended after %d s of back-to-back waits. Waiting is not progress: go on with everything that does not need these jobs, and call wait again only when nothing else is left. Their reports come on their own.", int(waited.Round(time.Second)/time.Second))
 	}

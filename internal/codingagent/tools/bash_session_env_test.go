@@ -143,3 +143,88 @@ func assertBinDirLeadsInheritedPath(t *testing.T, label, binDir, printed string)
 		t.Fatalf("%s PATH = %q, want %q before the inherited %q", label, printed, msys[0], msys[1])
 	}
 }
+
+// µPi: guards Item 2 non-interactive / noise-free shell env defaults when unset,
+// preservation of user-provided overrides, and the MICROPI_SHELL_ENV_DEFAULTS=0 kill-switch.
+func TestSessionEnvironmentDefaults(t *testing.T) {
+	keys := []string{"PAGER", "MANPAGER", "LESS", "PIP_PROGRESS_BAR", "TQDM_DISABLE"}
+	for _, k := range keys {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("NO_COLOR", "")
+	_ = os.Unsetenv("NO_COLOR")
+	t.Setenv("FORCE_COLOR", "")
+	_ = os.Unsetenv("FORCE_COLOR")
+
+	env := sessionEnvironment(context.Background(), false, "")
+	wants := map[string]string{
+		"PAGER":            "cat",
+		"MANPAGER":         "cat",
+		"LESS":             "-R",
+		"PIP_PROGRESS_BAR": "off",
+		"TQDM_DISABLE":     "1",
+		"NO_COLOR":         "1",
+	}
+	for k, want := range wants {
+		if got, ok := lookup(env, k); !ok || got != want {
+			t.Errorf("default %s = (%q, %v), want (%q, true)", k, got, ok, want)
+		}
+	}
+
+	// User-provided values must be preserved.
+	t.Setenv("PAGER", "less -FX")
+	t.Setenv("TQDM_DISABLE", "0")
+	envCustom := sessionEnvironment(context.Background(), false, "")
+	if got, _ := lookup(envCustom, "PAGER"); got != "less -FX" {
+		t.Errorf("user PAGER overwritten: got %q", got)
+	}
+	if got, _ := lookup(envCustom, "TQDM_DISABLE"); got != "0" {
+		t.Errorf("user TQDM_DISABLE overwritten: got %q", got)
+	}
+
+	// Kill-switch MICROPI_SHELL_ENV_DEFAULTS=0 disables the 5 new defaults.
+	for _, k := range keys {
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("MICROPI_SHELL_ENV_DEFAULTS", "0")
+	envDisabled := sessionEnvironment(context.Background(), false, "")
+	for _, k := range keys {
+		if got, ok := lookup(envDisabled, k); ok {
+			t.Errorf("MICROPI_SHELL_ENV_DEFAULTS=0 still set %s=%q", k, got)
+		}
+	}
+}
+
+// µPi: empirical test verifying a real bash tool invocation sees the non-interactive env defaults.
+func TestBashReceivesNonInteractiveEnvDefaults(t *testing.T) {
+	for _, k := range []string{"PAGER", "MANPAGER", "LESS", "PIP_PROGRESS_BAR", "TQDM_DISABLE", "NO_COLOR", "FORCE_COLOR"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	bt := &BashTool{CWD: t.TempDir()}
+	args, _ := json.Marshal(bashParams{Command: `printf '%s|%s|%s|%s|%s|%s' "$PAGER" "$MANPAGER" "$LESS" "$PIP_PROGRESS_BAR" "$TQDM_DISABLE" "$NO_COLOR"`})
+	res, err := bt.Execute(context.Background(), "env", args, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("execute err=%v res=%+v", err, res)
+	}
+	want := "cat|cat|-R|off|1|1"
+	if got := strings.TrimSpace(res.Text()); got != want {
+		t.Fatalf("real shell env = %q, want %q", got, want)
+	}
+	t.Logf("EMPIRICAL_ITEM2_SHELL_ENV: got=%q", strings.TrimSpace(res.Text()))
+}
+
+func BenchmarkSessionEnvironment(b *testing.B) {
+	ctx := agent.WithToolEnvironment(context.Background(), agent.ToolEnvironment{
+		SessionID:     "s1",
+		Provider:      "anthropic",
+		Model:         "claude-x",
+		ThinkingLevel: "high",
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = sessionEnvironment(ctx, true, "/agent/bin")
+	}
+}

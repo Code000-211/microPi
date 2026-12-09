@@ -314,7 +314,7 @@ func (r *loopRun) loop() error {
 			// µPi: deterministic stuck-/doom-loop detection with 1-shot nudge and hard stop.
 			if r.loopDetector != nil {
 				switch {
-				case hasUserMessage(pendingMessages):
+				case hasUserMessage(pendingMessages) || hasBackgroundJobMessage(pendingMessages):
 					r.loopDetector.reset()
 				case hasMoreToolCalls && turn.context.Message != nil && turn.context.Message.StopReason != ai.StopReasonLength:
 					switch decision := r.loopDetector.observe(turn.context.Message, turn.context.ToolResults); decision.action {

@@ -89,9 +89,10 @@ func rootInvokeTool() extension.ToolDefinition {
 							"prompt": { "type": "string", "description": "Clear, actionable task prompt for the subagent." },
 							"model": { "type": "string", "description": "Optional model override: inherit (default), tier (fast|balanced|strong), or provider/modelId." },
 							"thinking_level": { "type": "string", "description": "Optional thinking level override (off|minimal|low|medium|high|xhigh|max|inherit)." },
-							"workspace": { "type": "string", "enum": ["inherit", "worktree"], "description": "Workspace isolation: inherit (shared cwd, default) or worktree (isolated git worktree branch)." }
+							"workspace": { "type": "string", "enum": ["inherit", "worktree"], "description": "Workspace isolation: inherit (shared cwd, default) or worktree (isolated git worktree branch)." },
+							"fork": { "type": "boolean", "description": "Optional: if true, fork the parent session's completed-turn prefix and system/tool prefix for warm KV-cache reuse (defaults type_name to 'self')." }
 						},
-						"required": ["type_name", "role", "prompt"]
+						"required": ["role", "prompt"]
 					}
 				},
 				"wait": {

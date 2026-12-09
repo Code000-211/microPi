@@ -6,12 +6,16 @@ package tools
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/internal/outputfiles"
 	pitext "github.com/MichaelKinsy/PiG/internal/text"
@@ -28,6 +32,10 @@ type OutputSnapshot struct {
 	FullOutputPath string
 	// HeadLines is the number of head lines before the omission line, when the output is truncated and a head is kept.
 	HeadLines int
+	// FullOutputSHA256 is the hex-encoded SHA-256 digest of the full pre-truncation stream (µPi: loop-detector fingerprinting).
+	FullOutputSHA256 string `json:"fullOutputSha256,omitempty"`
+	// clean reports whether this snapshot came from µPi's cleaned shell accumulator.
+	clean bool
 }
 
 // OutputAccumulator incrementally tracks streaming output with bounded
@@ -50,9 +58,14 @@ type OutputAccumulator struct {
 	clean         bool
 	headLineLimit int
 	headByteLimit int
+	// µPi: maxLineChars caps overlong display lines (>2000 chars) on model-facing buffers while keeping disk spill intact.
+	maxLineChars int
+	// µPi: hasher computes a streaming SHA-256 digest over the full pre-truncation output stream.
+	hasher hash.Hash
 	// pendingANSI is an unfinished escape sequence at the end of the last chunk, openLine the cleaned line not yet ended.
 	pendingANSI   string
 	openLine      string
+	longLine      openLineShaper
 	headText      strings.Builder
 	headLineCount int
 	headFull      bool
@@ -108,25 +121,177 @@ func newOutputAccumulator(maxLines, maxBytes int, tempFilePrefix string) *Output
 	}
 }
 
-// µPi: what the model gets of a shell command's output: its first lines (the first error) and its end (the summary).
+// µPi: what the model gets of a shell command's output: its first lines (the first error) and its end (the summary),
+// with a 25/75 head/tail byte split (8 KiB head within 32 KiB total) and per-line shaping above 2,000 runes.
 const (
-	shellMaxBytes  = 32 * 1024
-	shellHeadLines = 40
-	shellHeadBytes = 4 * 1024
+	shellMaxBytes     = 32 * 1024
+	shellHeadLines    = 40
+	shellHeadBytes    = 8 * 1024
+	shellMaxLineChars = 2000
 )
 
 // newShellOutputAccumulator is microPi's shell tool accumulator: cleaned output, at most shellMaxBytes, with the first shellHeadLines lines
-// (up to shellHeadBytes) kept before the tail of truncated output.
+// (up to shellHeadBytes) kept before the tail of truncated output and overlong lines shaped on display buffers.
 func newShellOutputAccumulator(tempFilePrefix string) *OutputAccumulator {
 	a := newOutputAccumulator(DefaultMaxLinesUpstream, shellMaxBytes, tempFilePrefix)
 	a.clean = true
+	a.hasher = sha256.New()
 	a.headLineLimit, a.headByteLimit = shellHeadLines, shellHeadBytes
 	a.headFull = false
+	// µPi: kill-switch MICROPI_BASH_LINE_SHAPE=0 disables per-line shaping on display buffers.
+	if os.Getenv("MICROPI_BASH_LINE_SHAPE") != "0" {
+		a.maxLineChars = shellMaxLineChars
+	}
 	return a
+}
+
+// µPi: shapeLine caps a single line to at most maxChars runes by retaining its head and tail around an omission marker,
+// preserving UTF-8 rune boundaries without allocating a full []rune slice.
+func shapeLine(line string, maxChars int) string {
+	if maxChars <= 64 || len(line) <= maxChars {
+		return line
+	}
+	runeCount := utf8.RuneCountInString(line)
+	if runeCount <= maxChars {
+		return line
+	}
+	const markerReserve = 40
+	budget := maxChars - markerReserve
+	headKeep := budget / 2
+	tailKeep := budget - headKeep
+	omitted := runeCount - headKeep - tailKeep
+
+	headEnd := 0
+	for i := 0; i < headKeep && headEnd < len(line); i++ {
+		_, size := utf8.DecodeRuneInString(line[headEnd:])
+		headEnd += size
+	}
+	tailStart := len(line)
+	for i := 0; i < tailKeep && tailStart > headEnd; i++ {
+		_, size := utf8.DecodeLastRuneInString(line[:tailStart])
+		tailStart -= size
+	}
+	return line[:headEnd] + " [... " + strconv.Itoa(omitted) + " chars omitted ...] " + line[tailStart:]
+}
+
+// µPi: shapeLongLines applies shapeLine to any line in text longer than maxChars runes.
+// Returns text unchanged with zero allocations when every line fits within maxChars.
+func shapeLongLines(text string, maxChars int) string {
+	if maxChars <= 64 || len(text) <= maxChars {
+		return text
+	}
+	var b strings.Builder
+	built := false
+	pos := 0
+	for pos < len(text) {
+		nl := strings.IndexByte(text[pos:], '\n')
+		var lineEnd, nextPos int
+		if nl < 0 {
+			lineEnd = len(text)
+			nextPos = len(text)
+		} else {
+			lineEnd = pos + nl
+			nextPos = lineEnd + 1
+		}
+		line := text[pos:lineEnd]
+		if len(line) > maxChars {
+			shaped := shapeLine(line, maxChars)
+			if shaped != line {
+				if !built {
+					b.Grow(len(text))
+					b.WriteString(text[:pos])
+					built = true
+				}
+				b.WriteString(shaped)
+				if nl >= 0 {
+					b.WriteByte('\n')
+				}
+				pos = nextPos
+				continue
+			}
+		}
+		if built {
+			b.WriteString(text[pos:nextPos])
+		}
+		pos = nextPos
+	}
+	if !built {
+		return text
+	}
+	return b.String()
 }
 
 // maxOpenLineChars: an open line longer than this is passed on without waiting for its end; only its last rewrite is kept.
 const maxOpenLineChars = 16 * 1024
+
+// µPi: openLineShaper tracks a single overlong open line (>maxOpenLineChars) across chunk boundaries
+// with bounded memory (headKeep + rolling tailKeep runes) while raw cleaned bytes stream to disk/hasher.
+type openLineShaper struct {
+	active     bool
+	pendingCR  bool
+	headKeep   int
+	tailKeep   int
+	head       []byte
+	headRunes  int
+	tail       []rune
+	totalRunes int
+}
+
+func (s *openLineShaper) start(maxChars int) {
+	const markerReserve = 40
+	budget := maxChars - markerReserve
+	s.active = true
+	s.pendingCR = false
+	s.headKeep = budget / 2
+	s.tailKeep = budget - s.headKeep
+	s.head = s.head[:0]
+	s.headRunes = 0
+	s.tail = s.tail[:0]
+	s.totalRunes = 0
+}
+
+func (s *openLineShaper) reset() {
+	s.active = false
+	s.pendingCR = false
+	s.head = s.head[:0]
+	s.headRunes = 0
+	s.tail = s.tail[:0]
+	s.totalRunes = 0
+}
+
+func (s *openLineShaper) feed(text string) {
+	for _, r := range text {
+		s.totalRunes++
+		if s.headRunes < s.headKeep {
+			s.head = utf8.AppendRune(s.head, r)
+			s.headRunes++
+			continue
+		}
+		s.tail = append(s.tail, r)
+		if len(s.tail) > s.tailKeep*2 {
+			copy(s.tail, s.tail[len(s.tail)-s.tailKeep:])
+			s.tail = s.tail[:s.tailKeep]
+		}
+	}
+}
+
+func (s *openLineShaper) format() string {
+	t := s.tail
+	if len(t) > s.tailKeep {
+		t = t[len(t)-s.tailKeep:]
+	}
+	omitted := s.totalRunes - s.headRunes - len(t)
+	if omitted <= 0 {
+		return string(s.head) + string(t)
+	}
+	return string(s.head) + " [... " + strconv.Itoa(omitted) + " chars omitted ...] " + string(t)
+}
+
+func (s *openLineShaper) finish() string {
+	out := s.format()
+	s.reset()
+	return out
+}
 
 // collapseCarriageReturns keeps each line as it was last written: CRLF is a newline, text before a lone carriage return was overwritten.
 func collapseCarriageReturns(text string) string {
@@ -164,6 +329,9 @@ func (a *OutputAccumulator) Append(data []byte) error {
 		return nil
 	}
 	a.totalRawBytes += len(data)
+	if a.hasher != nil {
+		_, _ = a.hasher.Write(data)
+	}
 	a.decodeOntoTail(data, true)
 	a.store(data)
 	return nil
@@ -209,6 +377,20 @@ func (a *OutputAccumulator) writeTempBytes(data []byte) {
 	}
 }
 
+// flushLongLineRaw accounts for and stores raw cleaned bytes of an active overlong open line
+// so memory stays bounded while disk spill and SHA-256 receive the exact unshaped stream.
+func (a *OutputAccumulator) flushLongLineRaw(s string) {
+	if s == "" {
+		return
+	}
+	a.totalRawBytes += len(s)
+	a.totalDecodedBytes += len(s)
+	if a.hasher != nil {
+		_, _ = io.WriteString(a.hasher, s)
+	}
+	a.store([]byte(s))
+}
+
 // appendCleaned passes on the complete lines of text (all of it at the end), cleaned, as if the command had printed them.
 func (a *OutputAccumulator) appendCleaned(text string, end bool) {
 	complete := a.pendingANSI + text
@@ -216,7 +398,85 @@ func (a *OutputAccumulator) appendCleaned(text string, end bool) {
 	if !end {
 		complete, a.pendingANSI = SplitIncompleteAnsiSuffix(complete)
 	}
-	line := a.openLine + pitext.SanitizeBinaryOutput(pitext.StripANSIString(complete))
+	cleaned := pitext.SanitizeBinaryOutput(pitext.StripANSIString(complete))
+
+	// µPi: when streaming an overlong open line (>maxOpenLineChars) with line shaping enabled,
+	// keep raw cleaned bytes streaming to disk/hasher while maintaining one bounded shaped display line.
+	if a.longLine.active {
+		if a.longLine.pendingCR {
+			if cleaned == "" && !end {
+				return
+			}
+			a.longLine.pendingCR = false
+			if cleaned != "" && cleaned[0] != '\n' {
+				// Lone \r followed by non-newline overwrote the open line.
+				a.longLine.reset()
+			}
+		}
+	}
+	if a.longLine.active {
+		nl := strings.IndexByte(cleaned, '\n')
+		if nl < 0 && !end {
+			trailingCR := strings.HasSuffix(cleaned, "\r")
+			trimmed := strings.TrimRight(cleaned, "\r")
+			if j := strings.LastIndexByte(trimmed, '\r'); j >= 0 {
+				a.longLine.reset()
+				a.openLine = cleaned[j+1:]
+				return
+			}
+			a.longLine.feed(trimmed)
+			a.flushLongLineRaw(trimmed)
+			a.longLine.pendingCR = trailingCR
+			return
+		}
+		var seg, rest string
+		hasNL := nl >= 0
+		if hasNL {
+			seg, rest = cleaned[:nl], cleaned[nl+1:]
+		} else {
+			seg = cleaned
+		}
+		seg = strings.TrimRight(seg, "\r")
+		if j := strings.LastIndexByte(seg, '\r'); j >= 0 {
+			// Lone \r inside the final segment overwrote the overlong line.
+			a.longLine.reset()
+			seg = seg[j+1:]
+			rawSeg := seg
+			if hasNL {
+				rawSeg += "\n"
+			}
+			a.totalRawBytes += len(rawSeg)
+			if a.hasher != nil {
+				_, _ = io.WriteString(a.hasher, rawSeg)
+			}
+			display := rawSeg
+			if a.maxLineChars > 0 {
+				display = shapeLongLines(rawSeg, a.maxLineChars)
+			}
+			a.appendTextOntoTail([]byte(display), len(rawSeg))
+			a.store([]byte(rawSeg))
+		} else {
+			a.longLine.feed(seg)
+			shaped := a.longLine.finish()
+			rawSeg := seg
+			if hasNL {
+				rawSeg += "\n"
+				shaped += "\n"
+			}
+			a.totalRawBytes += len(rawSeg)
+			if a.hasher != nil {
+				_, _ = io.WriteString(a.hasher, rawSeg)
+			}
+			a.appendTextOntoTail([]byte(shaped), len(rawSeg))
+			a.store([]byte(rawSeg))
+		}
+		cleaned = rest
+		if cleaned == "" && !end {
+			return
+		}
+	}
+
+	line := a.openLine + cleaned
 	ready := ""
 	if end {
 		ready = strings.TrimRight(line, "\r")
@@ -226,10 +486,34 @@ func (a *OutputAccumulator) appendCleaned(text string, end bool) {
 	}
 	if len(line) > maxOpenLineChars {
 		// A line rewritten without end (a progress bar) or very long: keep its last rewrite, or pass it on.
+		trailingCR := strings.HasSuffix(line, "\r")
 		line = collapseCarriageReturns(strings.TrimRight(line, "\r"))
 		if len(line) > maxOpenLineChars {
+			if a.maxLineChars > 64 {
+				// Emit any completed lines before transitioning the overlong open line into streaming shaper mode.
+				if ready != "" {
+					ready = collapseCarriageReturns(ready)
+					if ready != "" {
+						a.totalRawBytes += len(ready)
+						if a.hasher != nil {
+							_, _ = io.WriteString(a.hasher, ready)
+						}
+						display := shapeLongLines(ready, a.maxLineChars)
+						a.appendTextOntoTail([]byte(display), len(ready))
+						a.store([]byte(ready))
+					}
+				}
+				a.longLine.start(a.maxLineChars)
+				a.longLine.feed(line)
+				a.flushLongLineRaw(line)
+				a.longLine.pendingCR = trailingCR
+				a.openLine = ""
+				return
+			}
 			ready += line
 			line = ""
+		} else if trailingCR {
+			line += "\r"
 		}
 	}
 	a.openLine = line
@@ -238,7 +522,14 @@ func (a *OutputAccumulator) appendCleaned(text string, end bool) {
 		return
 	}
 	a.totalRawBytes += len(ready)
-	a.appendTextOntoTail([]byte(ready))
+	if a.hasher != nil {
+		_, _ = io.WriteString(a.hasher, ready)
+	}
+	display := ready
+	if a.maxLineChars > 0 {
+		display = shapeLongLines(ready, a.maxLineChars)
+	}
+	a.appendTextOntoTail([]byte(display), len(ready))
 	a.store([]byte(ready))
 }
 
@@ -294,12 +585,18 @@ func (a *OutputAccumulator) Finish() {
 func (a *OutputAccumulator) Snapshot(persistIfTruncated bool) OutputSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	truncated := a.totalLines > a.maxLines || a.totalDecodedBytes > a.maxBytes
+	// µPi: an active open/long line is appended to text below; count it in totalLines and never cache mid-stream open-line snapshots.
+	hasOpenLine := a.longLine.active || a.openLine != ""
+	totalLines := a.totalLines
+	if hasOpenLine && !a.hasOpenLine {
+		totalLines++
+	}
+	truncated := totalLines > a.maxLines || a.totalDecodedBytes > a.maxBytes
 	if persistIfTruncated && truncated {
 		a.ensureTempFile()
 	}
 	a.flushTempFile()
-	if a.hasSnapshot && a.snapshotBytes == a.totalDecodedBytes && a.snapshot.FullOutputPath == a.tempFilePath && a.openLine == "" {
+	if a.hasSnapshot && a.snapshotBytes == a.totalDecodedBytes && a.snapshot.FullOutputPath == a.tempFilePath && !hasOpenLine {
 		return a.snapshot
 	}
 	head := ""
@@ -311,11 +608,29 @@ func (a *OutputAccumulator) Snapshot(persistIfTruncated bool) OutputSnapshot {
 		headLines = a.headLineCount
 	}
 	text := a.snapshotText()
-	if a.openLine != "" {
+	if a.longLine.active {
+		open := a.longLine.format()
+		text = append(append([]byte(nil), text...), open...)
+	} else if a.openLine != "" {
 		// While streaming, a line not yet ended shows as it was last written.
-		text = append(append([]byte(nil), text...), collapseCarriageReturns(strings.TrimRight(a.openLine, "\r"))...)
+		open := collapseCarriageReturns(strings.TrimRight(a.openLine, "\r"))
+		if a.maxLineChars > 0 {
+			open = shapeLongLines(open, a.maxLineChars)
+		}
+		text = append(append([]byte(nil), text...), open...)
 	}
 	tr := truncationResult(truncate.TruncateTailBytes(text, max(1, a.maxBytes-len(head)), max(1, a.maxLines-headLines)), a.maxBytes, a.maxLines)
+	useHead := false
+	omitted := 0
+	if head != "" {
+		omitted = totalLines - headLines - tr.OutputLines
+		if omitted > 0 {
+			useHead = true
+		} else {
+			// µPi: shaped tail already covers all or overlapping lines; recompute with full budget and omit head banner.
+			tr = truncationResult(truncate.TruncateTailBytes(text, a.maxBytes, a.maxLines), a.maxBytes, a.maxLines)
+		}
+	}
 	truncatedBy := ""
 	if truncated {
 		truncatedBy = tr.TruncatedBy
@@ -328,20 +643,36 @@ func (a *OutputAccumulator) Snapshot(persistIfTruncated bool) OutputSnapshot {
 	}
 	tr.Truncated = truncated
 	tr.TruncatedBy = truncatedBy
-	tr.TotalLines = a.totalLines
+	tr.TotalLines = totalLines
 	tr.TotalBytes = a.totalDecodedBytes
-	if head != "" {
-		omitted := a.totalLines - headLines - tr.OutputLines
+	fullSHA := ""
+	if (truncated || a.tempFilePath != "") && a.hasher != nil {
+		fullSHA = hex.EncodeToString(a.hasher.Sum(nil))
+	}
+	if useHead {
 		content := head + "\n[... " + strconv.Itoa(omitted) + " lines omitted ...]\n\n" + tr.Content
 		tr.Content = content
 		tr.OutputLines += headLines
 		tr.OutputBytes += len(head)
-		a.snapshot = OutputSnapshot{Content: content, Truncation: tr, FullOutputPath: a.tempFilePath, HeadLines: headLines}
-		a.snapshotBytes, a.hasSnapshot = a.totalDecodedBytes, true
+		a.snapshot = OutputSnapshot{
+			Content:          content,
+			Truncation:       tr,
+			FullOutputPath:   a.tempFilePath,
+			HeadLines:        headLines,
+			FullOutputSHA256: fullSHA,
+			clean:            a.clean,
+		}
+		a.snapshotBytes, a.hasSnapshot = a.totalDecodedBytes, !hasOpenLine
 		return a.snapshot
 	}
-	a.snapshot = OutputSnapshot{Content: tr.Content, Truncation: tr, FullOutputPath: a.tempFilePath}
-	a.snapshotBytes, a.hasSnapshot = a.totalDecodedBytes, true
+	a.snapshot = OutputSnapshot{
+		Content:          tr.Content,
+		Truncation:       tr,
+		FullOutputPath:   a.tempFilePath,
+		FullOutputSHA256: fullSHA,
+		clean:            a.clean,
+	}
+	a.snapshotBytes, a.hasSnapshot = a.totalDecodedBytes, !hasOpenLine
 	return a.snapshot
 }
 
@@ -379,18 +710,19 @@ func (a *OutputAccumulator) LastLineBytes() int {
 func (a *OutputAccumulator) decodeOntoTail(data []byte, stream bool) {
 	start := len(a.tail)
 	a.tail = a.decoder.AppendDecode(a.tail, data, stream)
-	a.countTail(start)
+	a.countTail(start, len(a.tail)-start)
 }
 
 // appendTextOntoTail appends already decoded text to the tail and counts it.
-func (a *OutputAccumulator) appendTextOntoTail(text []byte) {
+// origBytes is the pre-shaping cleaned byte count for TotalBytes and truncation accounting.
+func (a *OutputAccumulator) appendTextOntoTail(text []byte, origBytes int) {
 	start := len(a.tail)
 	a.tail = append(a.tail, text...)
-	a.countTail(start)
+	a.countTail(start, origBytes)
 }
 
 // countTail counts the text the tail gained after start.
-func (a *OutputAccumulator) countTail(start int) {
+func (a *OutputAccumulator) countTail(start, origBytes int) {
 	text := a.tail[start:]
 	size := len(text)
 	if size == 0 {
@@ -399,7 +731,7 @@ func (a *OutputAccumulator) countTail(start int) {
 	if !a.headFull {
 		a.appendHead(text)
 	}
-	a.totalDecodedBytes += size
+	a.totalDecodedBytes += origBytes
 	newlines := bytes.Count(text, newline)
 	if newlines == 0 {
 		a.currentLineBytes += size

@@ -30,10 +30,17 @@ type RoleOverride struct {
 
 // Config holds user/project settings under the top-level "subagents" key in settings.json.
 type Config struct {
-	MaxConcurrent int                     `json:"maxConcurrent,omitempty"`
-	MaxDepth      int                     `json:"maxDepth,omitempty"`
-	Tiers         map[string]string       `json:"tiers,omitempty"`
-	Roles         map[string]RoleOverride `json:"roles,omitempty"`
+	MaxConcurrent int `json:"maxConcurrent,omitempty"`
+	MaxDepth      int `json:"maxDepth,omitempty"`
+	// µPi: controls whether forked subagents may reuse the parent's conversation prefix for provider prompt-cache hits (default true).
+	CacheReuse *bool                   `json:"cacheReuse,omitempty"`
+	Tiers      map[string]string       `json:"tiers,omitempty"`
+	Roles      map[string]RoleOverride `json:"roles,omitempty"`
+}
+
+// CacheReuseEnabled reports whether subagent prompt-cache reuse is enabled in settings (defaults to true).
+func (c Config) CacheReuseEnabled() bool {
+	return c.CacheReuse == nil || *c.CacheReuse
 }
 
 // DefaultConfig returns the default subagent settings.
@@ -74,6 +81,10 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	}
 	if parsed.MaxDepth > 0 {
 		cfg.MaxDepth = parsed.MaxDepth
+	}
+	if parsed.CacheReuse != nil {
+		v := *parsed.CacheReuse
+		cfg.CacheReuse = &v
 	}
 	for k, v := range parsed.Tiers {
 		cfg.Tiers[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)

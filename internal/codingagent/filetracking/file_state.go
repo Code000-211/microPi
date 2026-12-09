@@ -19,6 +19,39 @@ type TrackedFileState struct {
 	ContentComplete bool
 	// ModifiedByAgent is true once the agent has written this file through edit/write.
 	ModifiedByAgent bool
+
+	// µPi: read-deduplication metadata (dev/ino/size/range + history residency, strictly decoupled from HasBeenRead).
+	Dev               uint64
+	Ino               uint64
+	SizeBytes         int64
+	LastReadWasFull   bool
+	LastReadOffset    int
+	LastReadLimit     int
+	LastReadStartLine int
+	LastReadEndLine   int
+	ResidentInHistory bool
+}
+
+// ReadDedupMeta captures file identity and line-range metadata for a local text read.
+//
+// µPi: recorded by ReadTool to detect unchanged re-reads whose content is still resident in history.
+type ReadDedupMeta struct {
+	Dev       uint64
+	Ino       uint64
+	MtimeMs   float64
+	SizeBytes int64
+	WasFull   bool
+	Offset    int
+	Limit     int
+	StartLine int
+	EndLine   int
+}
+
+// ReadDedupHit describes a matched unchanged resident read.
+type ReadDedupHit struct {
+	StartLine int
+	EndLine   int
+	SizeBytes int64
 }
 
 // IncludeSourceMatch pairs a source file that includes a header with the #include text it used.
@@ -169,6 +202,8 @@ func (t *FileStateTracker) RecordFileModifiedByAgent(absolutePath, newContent st
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	// µPi: ResidentInHistory intentionally stays false after edit/write because edit only outputs a snippet;
+	// an explicit subsequent read returns fresh content rather than claiming the pre-edit read is unchanged.
 	t.files[key] = &TrackedFileState{
 		AbsolutePath:    norm,
 		LastReadMtimeMs: newMtimeMs,
@@ -178,6 +213,103 @@ func (t *FileStateTracker) RecordFileModifiedByAgent(absolutePath, newContent st
 	}
 	if isCppOrHipSource(norm) {
 		t.indexLocalIncludesLocked(norm, newContent)
+	}
+}
+
+// RecordReadDedup attaches inode/dev/size/range metadata to an already-tracked file state and marks it resident
+// in active conversation history (when meta.Ino != 0).
+//
+// µPi: called after a local non-image read commits so identical subsequent reads can return a file_unchanged stub.
+func (t *FileStateTracker) RecordReadDedup(absolutePath string, meta ReadDedupMeta) {
+	if meta.Ino == 0 {
+		return
+	}
+	key := PathKey(absolutePath)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	state, ok := t.files[key]
+	if !ok {
+		return
+	}
+	state.Dev = meta.Dev
+	state.Ino = meta.Ino
+	state.LastReadMtimeMs = meta.MtimeMs
+	state.SizeBytes = meta.SizeBytes
+	state.LastReadWasFull = meta.WasFull
+	state.LastReadOffset = meta.Offset
+	state.LastReadLimit = meta.Limit
+	state.LastReadStartLine = meta.StartLine
+	state.LastReadEndLine = meta.EndLine
+	state.ResidentInHistory = true
+}
+
+// CheckReadDedup reports whether absolutePath is unchanged on disk (matching dev, ino, mtimeMs, sizeBytes)
+// and whether the requested line range is still resident in active conversation history.
+// Fails closed (ok=false) when ino == 0, residency was invalidated, or the requested offset exceeds the known range.
+//
+// µPi: inode/mtime/size/range-aware read deduplication check.
+func (t *FileStateTracker) CheckReadDedup(absolutePath string, dev, ino uint64, mtimeMs float64, sizeBytes int64, isFullRequest bool, offset, limit int) (ReadDedupHit, bool) {
+	if ino == 0 {
+		return ReadDedupHit{}, false
+	}
+	key := PathKey(absolutePath)
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	state, ok := t.files[key]
+	if !ok || !state.ResidentInHistory {
+		return ReadDedupHit{}, false
+	}
+	if state.Ino == 0 || state.Dev != dev || state.Ino != ino {
+		return ReadDedupHit{}, false
+	}
+	if state.SizeBytes != sizeBytes || state.LastReadMtimeMs != mtimeMs {
+		return ReadDedupHit{}, false
+	}
+	if state.LastReadWasFull {
+		if isFullRequest {
+			return ReadDedupHit{
+				StartLine: state.LastReadStartLine,
+				EndLine:   state.LastReadEndLine,
+				SizeBytes: state.SizeBytes,
+			}, true
+		}
+		if offset > state.LastReadEndLine && state.LastReadEndLine > 0 {
+			// Out-of-bounds offset: let ReadTool return the standard EOF offset error.
+			return ReadDedupHit{}, false
+		}
+		startLine := max(1, offset)
+		endLine := state.LastReadEndLine
+		if limit > 0 && startLine+limit-1 < endLine {
+			endLine = startLine + limit - 1
+		}
+		return ReadDedupHit{
+			StartLine: startLine,
+			EndLine:   endLine,
+			SizeBytes: state.SizeBytes,
+		}, true
+	}
+	if state.LastReadOffset == offset && state.LastReadLimit == limit {
+		return ReadDedupHit{
+			StartLine: state.LastReadStartLine,
+			EndLine:   state.LastReadEndLine,
+			SizeBytes: state.SizeBytes,
+		}, true
+	}
+	return ReadDedupHit{}, false
+}
+
+// InvalidateHistoryResidency clears ResidentInHistory on all tracked files without clearing HasBeenRead,
+// so post-compaction or post-pruning reads fetch fresh content while preserving edit permissions.
+//
+// µPi: M3 ↔ M4 contract (avoids revoking read-before-edit permissions on compaction/pruning).
+func (t *FileStateTracker) InvalidateHistoryResidency() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, state := range t.files {
+		state.ResidentInHistory = false
 	}
 }
 

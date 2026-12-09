@@ -210,6 +210,8 @@ type sessionToolRegistry struct {
 	addedDefaultTools []string
 	// µPi: remoteSuppressedLocalTools records local-only tools omitted at startup because remote mode was active.
 	remoteSuppressedLocalTools []string
+	// µPi: Item 11 — interactive PTY session manager owned by this session (closed on Session.Close).
+	ptyManager *tools.PTYManager
 }
 
 // µPi: isRemoteDisabledLocalTool reports whether a built-in search/listing tool operates strictly
@@ -333,7 +335,15 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 			if tools.PersistentShellEnabled() {
 				toolsOpts.ShellState = tools.NewShellState(services.CWD())
 			}
+			// µPi: Item 11 — optional interactive PTY mode (tty + write_stdin) when enabled and BackgroundJobs is available.
+			if tools.PTYEnabled() && opts.BackgroundJobs != nil {
+				registry.ptyManager = tools.NewPTYManager()
+				toolsOpts.PTY = registry.ptyManager
+			}
 			baseTools = tools.CreateAllTools(services.CWD(), toolsOpts)
+			if registry.ptyManager != nil {
+				baseTools = append(baseTools, tools.CreateWriteStdinTool(registry.ptyManager))
+			}
 		} else {
 			// upstream: agent-session.ts:3614-3620: an override is the minimal definition createToolDefinitionFromAgentTool synthesizes, with no built-in prompt snippet.
 			for _, entry := range opts.BaseToolsOverride {
@@ -370,6 +380,12 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 			activeNames = append(activeNames, overrideKeys...)
 		default:
 			activeNames = icodingagent.ApplyToolModifiers(services.SettingsManager().ResolvedDefaultTools(), opts.DefaultToolModifiers)
+		}
+		if registry.ptyManager != nil && registry.usesDefaultTools &&
+			services.SettingsManager().GetDefaultTools() == nil &&
+			!slices.Contains(opts.DefaultToolModifiers, "-write_stdin") &&
+			slices.Contains(activeNames, "bash") && !slices.Contains(activeNames, "write_stdin") {
+			activeNames = append(activeNames, "write_stdin")
 		}
 	}
 	var customActiveNames []string

@@ -461,6 +461,15 @@ run's time was the model's. So:
 </details>
 
 <details>
+<summary><b>Persistent Memory (opt-in)</b>: human-curated project and system-wide facts</summary>
+
+### Persistent Memory (opt-in)
+
+Off by default (0 token overhead until enabled via `upi memory enable`, `/memory enable`, `MICROPI_MEMORY=on`, or `microPi-Desktop`). Stores strictly persistent `fact`, `decision`, `lesson`, and `dead_end` entries separated into `project` and `system` scopes in a local SQLite + FTS5 store (`~/.micropi/state/memory/memory.db`). The model can only recall verified entries, propose candidates non-blockingly (`memory_propose`), or flag stale entries (`memory_flag_stale`); approval, rejection (with tombstones), periodic re-review, and deletion remain human-only via `upi memory`, `/memory`, or the Desktop Memory tab. See the full [Persistent Memory Guide](docs/memory.md).
+
+</details>
+
+<details>
 <summary><b>Melious provider</b>: built-in provider with live prices</summary>
 
 ### Melious provider
@@ -476,10 +485,11 @@ Melious lists that are not built in are added. Without a connection, the built-i
 
 ### Switches
 
-Everything above is on by default.
+Everything above is on by default (except persistent memory, which is opt-in).
 
 | Setting or variable | Effect |
 |---|---|
+| `MICROPI_MEMORY=on\|off` | Override opt-in persistent memory (`~/.micropi/agent/memory.json`; see [docs/memory.md](docs/memory.md)) |
 | `compaction.maxContextTokens` | Cap for the compaction threshold (default 128000; configurable live in `/settings` -> `Compaction limit`) |
 | `checks.enabled` | Toggle post-edit background compiler/linter checks live (configurable in `/settings` -> `Background checks`) |
 | `toolResultPruning` | Shortening old tool results: `enabled`, `triggerTokens` (40000), `keepRecent` (8), `minChars` (2000) |

@@ -411,3 +411,114 @@ func TestReenterPlanPreservesExternalDiskEdits(t *testing.T) {
 		t.Fatalf("in-memory c.plan.Markdown = %q, want %q", gotMem, updatedMD)
 	}
 }
+
+// µPi: guards that /plan read-only mode (including stacked /deep) allows defining strictly read-only
+// ad-hoc subagent roles while blocking write, nested-subagent, and MCP permissions.
+func TestPlanAllowsReadOnlyDefineSubagent(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	ctrl.startPlan("Design auth refactor")
+	ctrl.setDeepMode(true, false)
+
+	if blocked, reason := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":          "security-reader",
+		"description":   "Read-only security reviewer",
+		"system_prompt": "Inspect files only.",
+	}); blocked {
+		t.Fatalf("read-only define_subagent should be allowed in /plan + /deep, got blocked: %s", reason)
+	}
+	if blocked, reason := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":               "security-reader-2",
+		"enable_write_tools": false,
+	}); blocked {
+		t.Fatalf("explicit enable_write_tools=false should be allowed, got blocked: %s", reason)
+	}
+	if blocked, _ := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":               "writer",
+		"enable_write_tools": true,
+	}); !blocked {
+		t.Fatal("expected enable_write_tools=true to be blocked in /plan")
+	}
+	if blocked, _ := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":                  "spawner",
+		"enable_subagent_tools": true,
+	}); !blocked {
+		t.Fatal("expected enable_subagent_tools=true to be blocked in /plan")
+	}
+	if blocked, _ := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":             "mcp-user",
+		"enable_mcp_tools": true,
+	}); !blocked {
+		t.Fatal("expected enable_mcp_tools=true to be blocked in /plan")
+	}
+}
+
+// µPi: guards WorkflowSnapshot.Swarm exposure, status pill formatting, and UI actions
+// (plan_execute_swarm, swarm_start, swarm_retry_failed, swarm_stop).
+func TestSwarmSnapshotAndUIActions(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	// Plan -> approve as /swarm.
+	ctrl.startPlan("Parallel audit")
+	ctrl.mu.Lock()
+	ctrl.plan.Markdown = "# Parallel Audit"
+	ctrl.plan.Steps = []coding.PlanStepSnapshot{{Step: 1, Text: "Audit package A"}, {Step: 2, Text: "Audit package B"}}
+	ctrl.mu.Unlock()
+
+	snap, err := ctrl.Action(context.Background(), "plan_execute_swarm", nil)
+	if err != nil {
+		t.Fatalf("plan_execute_swarm failed: %v", err)
+	}
+	if snap.ActiveMode != "swarm" || snap.Swarm == nil || !snap.Swarm.Active {
+		t.Fatalf("expected active swarm snapshot after plan_execute_swarm, got %+v", snap)
+	}
+	if snap.Swarm.Objective != "Parallel audit" {
+		t.Fatalf("Swarm.Objective = %q, want %q", snap.Swarm.Objective, "Parallel audit")
+	}
+
+	// Inject units and verify snapshot + status pill + targeted retry + stop.
+	now := time.Now().UTC()
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units = []SwarmUnit{
+		{ID: "U1", Title: "Pkg A", TypeName: "research", Status: "done", Summary: "All clean", StartedAt: &now, CompletedAt: &now},
+		{ID: "U2", Title: "Pkg B", TypeName: "research", Status: "failed", Error: "429 rate limit", Retries: 1},
+		{ID: "U3", Title: "Pkg C", TypeName: "research", Status: "failed", Error: "timeout", Retries: 1},
+	}
+	ctrl.swarm.synthesisMarkdown = "# Synthesis\nDraft"
+	ctrl.mu.Unlock()
+
+	snap = ctrl.Snapshot()
+	if snap.Swarm == nil || len(snap.Swarm.Units) != 3 || snap.Swarm.SynthesisMarkdown != "# Synthesis\nDraft" {
+		t.Fatalf("unexpected Swarm snapshot: %+v", snap.Swarm)
+	}
+	if pill := formatStatusPill(snap); pill != "swarm 1/3" {
+		t.Fatalf("formatStatusPill = %q, want %q", pill, "swarm 1/3")
+	}
+
+	// Retry only U2 via swarm_retry_failed with unitId payload.
+	snap, err = ctrl.Action(context.Background(), "swarm_retry_failed", map[string]any{"unitId": "U2"})
+	if err != nil {
+		t.Fatalf("swarm_retry_failed(U2) failed: %v", err)
+	}
+	if snap.Swarm.Units[1].Status == "failed" {
+		t.Fatalf("expected U2 to leave failed state after retry, got %+v", snap.Swarm.Units[1])
+	}
+	if snap.Swarm.Units[2].Status != "failed" {
+		t.Fatalf("expected U3 to stay failed when retrying only U2, got %+v", snap.Swarm.Units[2])
+	}
+
+	// Stop swarm via UI action.
+	snap, err = ctrl.Action(context.Background(), "swarm_stop", nil)
+	if err != nil {
+		t.Fatalf("swarm_stop failed: %v", err)
+	}
+	if snap.ActiveMode != "" || snap.Swarm == nil || snap.Swarm.Active {
+		t.Fatalf("expected inactive swarm after swarm_stop, got %+v", snap)
+	}
+}

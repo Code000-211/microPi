@@ -437,6 +437,45 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 		}
 		snap.Teamwork = &ct
 	}
+	if c.swarm != nil {
+		b := c.swarm.board
+		units := make([]coding.SwarmUnitSnapshot, len(b.Units))
+		for i, u := range b.Units {
+			su := coding.SwarmUnitSnapshot{
+				ID:             u.ID,
+				Title:          u.Title,
+				TypeName:       u.TypeName,
+				Workspace:      u.Workspace,
+				Model:          u.Model,
+				Status:         u.Status,
+				WorkerID:       u.WorkerID,
+				WorktreeBranch: u.WorktreeBranch,
+				ResultPath:     u.ResultPath,
+				Summary:        u.Summary,
+				Error:          u.Error,
+				Retries:        u.Retries,
+			}
+			if u.StartedAt != nil {
+				ts := *u.StartedAt
+				su.StartedAt = &ts
+			}
+			if u.CompletedAt != nil {
+				ts := *u.CompletedAt
+				su.CompletedAt = &ts
+			}
+			units[i] = su
+		}
+		snap.Swarm = &coding.SwarmSnapshot{
+			Active:            b.Active,
+			Objective:         b.Objective,
+			MaxConcurrent:     b.MaxConcurrent,
+			MaxRetries:        b.MaxRetries,
+			ArtifactPath:      b.ArtifactPath,
+			SynthesisPath:     b.SynthesisPath,
+			SynthesisMarkdown: c.swarm.synthesisMarkdown,
+			Units:             units,
+		}
+	}
 	return snap
 }
 
@@ -527,7 +566,17 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 			parts = append(parts, "teamwork")
 		}
 	case "swarm":
-		parts = append(parts, "swarm")
+		if s.Swarm != nil && len(s.Swarm.Units) > 0 {
+			done := 0
+			for _, u := range s.Swarm.Units {
+				if u.Status == "done" {
+					done++
+				}
+			}
+			parts = append(parts, fmt.Sprintf("swarm %d/%d", done, len(s.Swarm.Units)))
+		} else {
+			parts = append(parts, "swarm")
+		}
 	}
 	if s.DeepReasoning {
 		if s.DeepPhase != "" {
@@ -562,6 +611,10 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		if err := c.approvePlan(ctx, "teamwork"); err != nil {
 			return c.Snapshot(), err
 		}
+	case "plan_execute_swarm":
+		if err := c.approvePlan(ctx, "swarm"); err != nil {
+			return c.Snapshot(), err
+		}
 	case "plan_refine":
 		feedback := ""
 		if payload != nil {
@@ -576,6 +629,28 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		c.stopGoal("Stopped by user")
 	case "teamwork_stop":
 		c.stopTeamwork("Stopped by user")
+	case "swarm_start":
+		objective := ""
+		if payload != nil {
+			if s, ok := payload["objective"].(string); ok {
+				objective = strings.TrimSpace(s)
+			}
+		}
+		if objective == "" {
+			return c.Snapshot(), errors.New("swarm objective must not be empty")
+		}
+		c.startSwarm(objective)
+		if c.pi != nil {
+			c.pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", objective), nil)
+		}
+	case "swarm_retry_failed":
+		unitID := ""
+		if payload != nil {
+			if s, ok := payload["unitId"].(string); ok {
+				unitID = strings.TrimSpace(s)
+			}
+		}
+		c.retrySwarmUnits(unitID)
 	case "swarm_stop":
 		c.stopSwarm("Stopped by user")
 	case "grill_stop":

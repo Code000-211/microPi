@@ -63,12 +63,13 @@ type SwarmBoard struct {
 }
 
 type swarmState struct {
-	board       SwarmBoard
-	schedCtx    context.Context
-	schedStop   context.CancelFunc
-	schedDone   chan struct{}
-	notified    bool
-	nextRetryAt map[string]time.Time
+	board             SwarmBoard
+	synthesisMarkdown string
+	schedCtx          context.Context
+	schedStop         context.CancelFunc
+	schedDone         chan struct{}
+	notified          bool
+	nextRetryAt       map[string]time.Time
 }
 
 func (c *Controller) swarmRunDir() string {
@@ -820,6 +821,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					if synthPath != "" {
 						ctrl.swarm.board.SynthesisPath = synthPath
 					}
+					ctrl.swarm.synthesisMarkdown = synthText
 					ctrl.swarm.board.Active = false
 					ctrl.persistSwarmLocked()
 				}
@@ -886,31 +888,10 @@ func registerSwarmCommand(pi extension.API) {
 				}
 				return nil
 			case lower == "retry-failed":
-				requeued := 0
+				requeued := ctrl.retrySwarmUnits("")
 				ctrl.mu.Lock()
-				if ctrl.swarm != nil && ctrl.swarm.board.Active {
-					for i := range ctrl.swarm.board.Units {
-						if ctrl.swarm.board.Units[i].Status == "failed" {
-							ctrl.swarm.board.Units[i].Status = "pending"
-							ctrl.swarm.board.Units[i].WorkerID = ""
-							ctrl.swarm.board.Units[i].Error = ""
-							ctrl.swarm.board.Units[i].CompletedAt = nil
-							ctrl.swarm.board.Units[i].Retries = 0
-							delete(ctrl.swarm.nextRetryAt, ctrl.swarm.board.Units[i].ID)
-							requeued++
-						}
-					}
-					ctrl.swarm.notified = false
-					ctrl.persistSwarmLocked()
-				}
 				ui := ctrl.lastUI
 				ctrl.mu.Unlock()
-				if requeued > 0 {
-					if schedCtx := ctrl.ensureSwarmSchedulerRunning(); schedCtx != nil {
-						ctrl.swarmTick(schedCtx)
-					}
-					ctrl.notify()
-				}
 				if ui != nil {
 					ui.Notify(fmt.Sprintf("Re-queued %d failed swarm unit(s).", requeued), "info")
 				}
@@ -922,4 +903,53 @@ func registerSwarmCommand(pi extension.API) {
 			}
 		},
 	})
+}
+
+// retrySwarmUnits re-queues failed swarm units (all failed units when unitID == "", or a single matching unit).
+// µPi: shared by /swarm retry-failed and Desktop UI swarm_retry_failed action.
+func (c *Controller) retrySwarmUnits(unitID string) int {
+	targetID := strings.TrimSpace(unitID)
+	requeued := 0
+	reactivated := false
+
+	c.mu.Lock()
+	if c.swarm != nil {
+		for i := range c.swarm.board.Units {
+			u := &c.swarm.board.Units[i]
+			if u.Status != "failed" {
+				continue
+			}
+			if targetID != "" && u.ID != targetID {
+				continue
+			}
+			u.Status = "pending"
+			u.WorkerID = ""
+			u.Error = ""
+			u.CompletedAt = nil
+			u.Retries = 0
+			delete(c.swarm.nextRetryAt, u.ID)
+			requeued++
+		}
+		if requeued > 0 {
+			if !c.swarm.board.Active {
+				c.swarm.board.Active = true
+				c.activeMode = "swarm"
+				reactivated = true
+			}
+			c.swarm.notified = false
+			c.persistSwarmLocked()
+		}
+	}
+	c.mu.Unlock()
+
+	if requeued > 0 {
+		if reactivated {
+			c.syncActiveWorkflowTools()
+		}
+		if schedCtx := c.ensureSwarmSchedulerRunning(); schedCtx != nil {
+			c.swarmTick(schedCtx)
+		}
+		c.notify()
+	}
+	return requeued
 }

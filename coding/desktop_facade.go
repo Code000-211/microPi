@@ -265,15 +265,48 @@ type TeamworkSnapshot struct {
 	ArtifactPath   string             `json:"artifactPath,omitempty"`
 }
 
+// SwarmUnitSnapshot describes one independent work unit in a /swarm fan-out/fan-in run.
+// µPi: exposed in WorkflowSnapshot for live Swarm UI panels.
+type SwarmUnitSnapshot struct {
+	ID             string     `json:"id"`
+	Title          string     `json:"title"`
+	TypeName       string     `json:"typeName"`
+	Workspace      string     `json:"workspace,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Status         string     `json:"status"` // "pending" | "running" | "done" | "failed"
+	WorkerID       string     `json:"workerId,omitempty"`
+	WorktreeBranch string     `json:"worktreeBranch,omitempty"`
+	ResultPath     string     `json:"resultPath,omitempty"`
+	Summary        string     `json:"summary,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	Retries        int        `json:"retries,omitempty"`
+	StartedAt      *time.Time `json:"startedAt,omitempty"`
+	CompletedAt    *time.Time `json:"completedAt,omitempty"`
+}
+
+// SwarmSnapshot describes the live state of a /swarm fan-out/fan-in session.
+// µPi: exposed in WorkflowSnapshot for live Swarm UI panels.
+type SwarmSnapshot struct {
+	Active            bool                `json:"active"`
+	Objective         string              `json:"objective,omitempty"`
+	MaxConcurrent     int                 `json:"maxConcurrent,omitempty"`
+	MaxRetries        int                 `json:"maxRetries,omitempty"`
+	ArtifactPath      string              `json:"artifactPath,omitempty"`
+	SynthesisPath     string              `json:"synthesisPath,omitempty"`
+	SynthesisMarkdown string              `json:"synthesisMarkdown,omitempty"`
+	Units             []SwarmUnitSnapshot `json:"units,omitempty"`
+}
+
 // WorkflowSnapshot aggregates the live state of all built-in microPi workflows for a session.
 type WorkflowSnapshot struct {
-	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork"
+	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork" | "swarm"
 	DeepReasoning bool              `json:"deepReasoning"`
 	DeepPhase     string            `json:"deepPhase,omitempty"`
 	GrillTopic    string            `json:"grillTopic,omitempty"`
 	Plan          *PlanSnapshot     `json:"plan,omitempty"`
 	Goal          *GoalSnapshot     `json:"goal,omitempty"`
 	Teamwork      *TeamworkSnapshot `json:"teamwork,omitempty"`
+	Swarm         *SwarmSnapshot    `json:"swarm,omitempty"`
 }
 
 // WorkflowController is implemented by the built-in workflows extension to expose live state and UI actions.

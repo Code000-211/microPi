@@ -125,6 +125,20 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		}
 		return c.startTeamwork(ctx, obj, steps)
 
+	case "swarm":
+		c.plan.Executing = false
+		c.persistPlanLocked()
+		c.mu.Unlock()
+		obj := planTitle
+		if obj == "" {
+			obj = "Execute approved plan (" + planPath + ")"
+		}
+		c.startSwarm(obj)
+		if c.pi != nil {
+			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan in parallel under /swarm mode using swarm_dispatch, then synthesize with swarm_collect. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), nil)
+		}
+		return nil
+
 	default: // "execute"
 		c.plan.Executing = true
 		c.activeMode = "plan"
@@ -188,7 +202,17 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 	case "edit", "write", "powershell":
 		return true, fmt.Sprintf("Tool %q is blocked while /plan read-only mode is active. Finalize your plan with plan_update and wait for user approval.", toolName)
 	case "define_subagent":
-		return true, "Defining new subagent roles is blocked while /plan read-only mode is active."
+		// µPi: allow defining strictly read-only ad-hoc subagent roles during /plan (and /plan + /deep);
+		// block any role requesting write, nested-subagent, or MCP tool permissions.
+		if b, _ := input["enable_write_tools"].(bool); b {
+			return true, "Defining write-capable subagent roles (enable_write_tools: true) is blocked while /plan read-only mode is active. Omit enable_write_tools (or set it to false) to define a read-only subagent."
+		}
+		if b, _ := input["enable_subagent_tools"].(bool); b {
+			return true, "Defining subagent-spawning roles (enable_subagent_tools: true) is blocked while /plan read-only mode is active."
+		}
+		if b, _ := input["enable_mcp_tools"].(bool); b {
+			return true, "Defining MCP-enabled subagent roles (enable_mcp_tools: true) is blocked while /plan read-only mode is active."
+		}
 	case "bash":
 		cmd, _ := input["command"].(string)
 		if !subagents.IsSafeReadOnlyBash(cmd) {

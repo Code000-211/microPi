@@ -1,0 +1,925 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/subagents"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+)
+
+// µPi: clean-room /swarm workflow — flat, bounded-concurrency Fan-Out / Fan-In parallel worker pool.
+// Unlike hierarchical gated /teamwork, /swarm splits broad independent tasks into N work units,
+// fans out concurrently up to MaxConcurrent with automatic wave queueing and retry, persists per-unit
+// results to disk, and aggregates them via swarm_collect for a final synthesis pass.
+
+const (
+	swarmPrompt = `[WORKFLOW: /swarm FAN-OUT / FAN-IN MODE]
+You are coordinating a flat, high-parallelism /swarm run:
+1. Split the objective into N independent, self-contained work units (each with a clear scope and output format).
+2. Dispatch them in one batch via swarm_dispatch (bounded concurrency and automatic wave queueing are handled by the harness).
+3. Do NOT poll swarm_status in a loop — wait for worker completions / wave notifications.
+4. Once all units finish, call swarm_collect to gather every unit's result and write the final synthesis (passing synthesis to swarm_collect to persist SWARM_SYNTHESIS.md and conclude the swarm).`
+
+	swarmInvokeRetryBackoff = time.Second
+)
+
+// SwarmUnit tracks one independent work unit in a /swarm run.
+type SwarmUnit struct {
+	ID             string     `json:"id"`
+	Title          string     `json:"title"`
+	Prompt         string     `json:"prompt"`
+	TypeName       string     `json:"typeName"`
+	Workspace      string     `json:"workspace,omitempty"` // "inherit" | "worktree"
+	Model          string     `json:"model,omitempty"`
+	Status         string     `json:"status"` // "pending" | "running" | "done" | "failed"
+	WorkerID       string     `json:"workerId,omitempty"`
+	WorktreeBranch string     `json:"worktreeBranch,omitempty"`
+	ResultPath     string     `json:"resultPath,omitempty"`
+	Summary        string     `json:"summary,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	Retries        int        `json:"retries,omitempty"`
+	StartedAt      *time.Time `json:"startedAt,omitempty"`
+	CompletedAt    *time.Time `json:"completedAt,omitempty"`
+}
+
+// SwarmBoard is the persisted JSON state of a /swarm session.
+type SwarmBoard struct {
+	Active        bool        `json:"active"`
+	Objective     string      `json:"objective"`
+	MaxConcurrent int         `json:"maxConcurrent"`
+	MaxRetries    int         `json:"maxRetries"`
+	ArtifactPath  string      `json:"artifactPath,omitempty"`
+	SynthesisPath string      `json:"synthesisPath,omitempty"`
+	Units         []SwarmUnit `json:"units"`
+}
+
+type swarmState struct {
+	board       SwarmBoard
+	schedCtx    context.Context
+	schedStop   context.CancelFunc
+	schedDone   chan struct{}
+	notified    bool
+	nextRetryAt map[string]time.Time
+}
+
+func (c *Controller) swarmRunDir() string {
+	dir := c.artifactDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "swarm")
+}
+
+func (c *Controller) isSwarmActive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeMode == "swarm" && c.swarm != nil && c.swarm.board.Active
+}
+
+func (c *Controller) swarmContextMessage() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active {
+		return ""
+	}
+	b := c.swarm.board
+	pending, running, done, failed := countSwarmUnits(b.Units)
+	return fmt.Sprintf("%s\n\nObjective: %s\nMaxConcurrent: %d | MaxRetries: %d\nBoard: %s\nUnits: total=%d pending=%d running=%d done=%d failed=%d",
+		swarmPrompt, b.Objective, b.MaxConcurrent, b.MaxRetries, b.ArtifactPath, len(b.Units), pending, running, done, failed)
+}
+
+func countSwarmUnits(units []SwarmUnit) (pending, running, done, failed int) {
+	for _, u := range units {
+		switch u.Status {
+		case "pending":
+			pending++
+		case "running":
+			running++
+		case "done":
+			done++
+		case "failed":
+			failed++
+		}
+	}
+	return
+}
+
+func (c *Controller) persistSwarmLocked() {
+	if c.swarm == nil {
+		return
+	}
+	dir := c.swarmRunDir()
+	if dir == "" {
+		return
+	}
+	boardMD := filepath.Join(dir, "SWARM_BOARD.md")
+	c.swarm.board.ArtifactPath = boardMD
+	if raw, err := json.MarshalIndent(c.swarm.board, "", "  "); err == nil {
+		_ = writeAtomicFile(filepath.Join(dir, "board.json"), raw)
+	}
+	_ = writeAtomicFile(boardMD, []byte(renderSwarmBoardMarkdown(c.swarm.board)))
+}
+
+func renderSwarmBoardMarkdown(b SwarmBoard) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# Swarm Board\n\nObjective: %s\nMaxConcurrent: %d | MaxRetries: %d\n\n", b.Objective, b.MaxConcurrent, b.MaxRetries)
+	if len(b.Units) == 0 {
+		sb.WriteString("_No work units dispatched yet._\n")
+		return sb.String()
+	}
+	for _, u := range b.Units {
+		extra := ""
+		if u.WorkerID != "" {
+			extra += " worker=" + u.WorkerID
+		}
+		if u.WorktreeBranch != "" {
+			extra += " wt=" + u.WorktreeBranch
+		}
+		if u.Retries > 0 {
+			extra += fmt.Sprintf(" retries=%d", u.Retries)
+		}
+		if u.Error != "" {
+			extra += " err=" + u.Error
+		}
+		fmt.Fprintf(&sb, "- [%s] **%s** (%s, role=%s%s)\n", u.Status, u.ID, u.Title, u.TypeName, extra)
+	}
+	if b.SynthesisPath != "" {
+		fmt.Fprintf(&sb, "\nSynthesis: `%s`\n", b.SynthesisPath)
+	}
+	return sb.String()
+}
+
+func (c *Controller) startSwarm(objective string) {
+	c.deactivateOtherModes("swarm")
+	// Stop any previously active swarm and kill its running workers before replacing c.swarm (B3).
+	c.stopSwarm("")
+	cfg := c.config().Swarm
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = DefaultSwarmMaxConcurrent
+	}
+	maxRetries := cfg.EffectiveMaxRetries()
+
+	c.mu.Lock()
+	c.activeMode = "swarm"
+	c.swarm = &swarmState{
+		board: SwarmBoard{
+			Active:        true,
+			Objective:     strings.TrimSpace(objective),
+			MaxConcurrent: cfg.MaxConcurrent,
+			MaxRetries:    maxRetries,
+		},
+		nextRetryAt: make(map[string]time.Time),
+	}
+	if dir := c.swarmRunDir(); dir != "" {
+		_ = writeAtomicFile(filepath.Join(dir, "SWARM_OBJECTIVE.md"), []byte("# Swarm Objective\n\n"+strings.TrimSpace(objective)+"\n"))
+	}
+	c.persistSwarmLocked()
+	c.mu.Unlock()
+
+	c.syncActiveWorkflowTools()
+	c.notify()
+}
+
+func (c *Controller) stopSwarmScheduler() {
+	c.mu.Lock()
+	var stop context.CancelFunc
+	var done chan struct{}
+	if c.swarm != nil {
+		stop = c.swarm.schedStop
+		done = c.swarm.schedDone
+		c.swarm.schedStop = nil
+		c.swarm.schedDone = nil
+		c.swarm.schedCtx = nil
+	}
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (c *Controller) stopSwarm(reason string) {
+	c.stopSwarmScheduler()
+	var runningWorkers []string
+	c.mu.Lock()
+	if c.swarm != nil {
+		for _, u := range c.swarm.board.Units {
+			if u.Status == "running" && u.WorkerID != "" {
+				runningWorkers = append(runningWorkers, u.WorkerID)
+			}
+		}
+		c.swarm.board.Active = false
+		c.persistSwarmLocked()
+	}
+	if c.activeMode == "swarm" {
+		c.activeMode = ""
+	}
+	ui := c.lastUI
+	c.mu.Unlock()
+
+	if c.sess != nil {
+		if mgr := subagents.ForSession(c.sess); mgr != nil {
+			for _, id := range runningWorkers {
+				mgr.PreserveWorktree(id, false)
+				mgr.Kill(id)
+			}
+		}
+	}
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if ui != nil && reason != "" {
+		ui.Notify("Swarm stopped: "+reason, "info")
+	}
+}
+
+func (c *Controller) ensureSwarmSchedulerRunning() context.Context {
+	c.mu.Lock()
+	if c.disposed || c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active {
+		c.mu.Unlock()
+		return nil
+	}
+	if c.swarm.schedStop != nil && c.swarm.schedCtx != nil {
+		ctx := c.swarm.schedCtx
+		c.mu.Unlock()
+		return ctx
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	c.swarm.schedCtx = ctx
+	c.swarm.schedStop = cancel
+	c.swarm.schedDone = done
+	c.mu.Unlock()
+
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			if c.swarm != nil && c.swarm.schedDone == done {
+				c.swarm.schedStop = nil
+				c.swarm.schedDone = nil
+				c.swarm.schedCtx = nil
+			}
+			c.mu.Unlock()
+			close(done)
+		}()
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if stop := c.swarmTick(ctx); stop {
+					// Re-check under c.mu before exiting so a second-wave swarm_dispatch / retry-failed
+					// that raced with the drain notification cannot be left without a running scheduler (B2).
+					c.mu.Lock()
+					shouldExit := true
+					if !c.disposed && c.activeMode == "swarm" && c.swarm != nil && c.swarm.board.Active && c.swarm.schedDone == done {
+						pending, running, _, _ := countSwarmUnits(c.swarm.board.Units)
+						if pending > 0 || running > 0 {
+							shouldExit = false
+						}
+					}
+					if shouldExit && c.swarm != nil && c.swarm.schedDone == done {
+						c.swarm.schedStop = nil
+						c.swarm.schedDone = nil
+						c.swarm.schedCtx = nil
+					}
+					c.mu.Unlock()
+					if shouldExit {
+						return
+					}
+				}
+			}
+		}
+	}()
+	return ctx
+}
+
+// swarmTick reconciles running swarm workers against the job hub, captures completed results,
+// retries failed units up to MaxRetries, and dispatches queued pending units up to MaxConcurrent.
+// Serialized by c.swarmTickMu and merges updates back by unit ID so concurrent swarm_dispatch /
+// retry-failed mutations are never overwritten.
+func (c *Controller) swarmTick(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return true
+	}
+	if c.sess == nil || c.sess.BackgroundJobs() == nil {
+		return true
+	}
+	mgr := subagents.ForSession(c.sess)
+	if mgr == nil {
+		return true
+	}
+
+	c.swarmTickMu.Lock()
+	defer c.swarmTickMu.Unlock()
+
+	c.mu.Lock()
+	if c.disposed || c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active {
+		c.mu.Unlock()
+		return true
+	}
+	sw := c.swarm
+	unitsSnap := slices.Clone(sw.board.Units)
+	maxConcurrent := sw.board.MaxConcurrent
+	maxRetries := sw.board.MaxRetries
+	runDir := c.swarmRunDir()
+	retryAfter := make(map[string]time.Time, len(sw.nextRetryAt))
+	for k, v := range sw.nextRetryAt {
+		retryAfter[k] = v
+	}
+	c.mu.Unlock()
+
+	if maxConcurrent <= 0 {
+		maxConcurrent = DefaultSwarmMaxConcurrent
+	}
+
+	updates := make(map[string]SwarmUnit)
+	newRetryAfter := make(map[string]time.Time)
+	clearRetryAfter := make(map[string]struct{})
+	now := time.Now().UTC()
+
+	failOrRetryUnit := func(u *SwarmUnit, errMsg string) {
+		if u.Retries < maxRetries {
+			u.Retries++
+			u.Status = "pending"
+			u.WorkerID = ""
+			u.WorktreeBranch = ""
+			u.Error = errMsg
+			backoffUntil := now.Add(swarmInvokeRetryBackoff)
+			newRetryAfter[u.ID] = backoffUntil
+			// Update local retryAfter too so Step 2 in the same tick honors the backoff (M2).
+			retryAfter[u.ID] = backoffUntil
+		} else {
+			u.Status = "failed"
+			u.WorkerID = ""
+			u.WorktreeBranch = ""
+			u.Error = errMsg
+			u.CompletedAt = &now
+			clearRetryAfter[u.ID] = struct{}{}
+		}
+		updates[u.ID] = *u
+	}
+
+	// 1. Reconcile running units against jobs.Manager.
+	for i := range unitsSnap {
+		u := &unitsSnap[i]
+		if u.Status != "running" || u.WorkerID == "" {
+			continue
+		}
+		job, ok := c.sess.BackgroundJobs().Get(u.WorkerID)
+		if !ok {
+			u.Status = "failed"
+			u.Error = "worker disappeared from hub"
+			u.CompletedAt = &now
+			updates[u.ID] = *u
+			continue
+		}
+		switch job.Status {
+		case jobs.StatusIdle, jobs.StatusDone:
+			// Subagent runLoop transitions to StatusIdle with StateDetail="error: ..." on turn errors (B1).
+			if strings.HasPrefix(job.StateDetail, "error:") {
+				errMsg := strings.TrimSpace(strings.TrimPrefix(job.StateDetail, "error:"))
+				if errMsg == "" {
+					errMsg = strings.TrimSpace(job.Tail)
+				}
+				if errMsg == "" {
+					errMsg = job.StateDetail
+				}
+				mgr.PreserveWorktree(u.WorkerID, false)
+				mgr.Kill(u.WorkerID)
+				failOrRetryUnit(u, errMsg)
+				continue
+			}
+			summary := extractLastAssistantText(c.sess.BackgroundJobs().Transcript(u.WorkerID))
+			if summary == "" {
+				summary = strings.TrimSpace(job.Tail)
+			}
+			u.Status = "done"
+			u.Summary = summary
+			u.CompletedAt = &now
+			if runDir != "" {
+				resPath := filepath.Join(runDir, "units", sanitizeSwarmID(u.ID)+".md")
+				_ = writeAtomicFile(resPath, []byte(fmt.Sprintf("# Swarm Unit %s: %s\n\nWorker: %s\nStatus: done\n\n%s\n", u.ID, u.Title, u.WorkerID, summary)))
+				u.ResultPath = resPath
+			}
+			// Preserve worktree + branch only on successful completion before releasing the idle worker slot (M1).
+			if u.WorktreeBranch != "" {
+				mgr.PreserveWorktree(u.WorkerID, true)
+			}
+			mgr.Kill(u.WorkerID)
+			clearRetryAfter[u.ID] = struct{}{}
+			updates[u.ID] = *u
+		case jobs.StatusFailed, jobs.StatusTimedOut, jobs.StatusKilled:
+			errMsg := strings.TrimSpace(job.Tail)
+			if errMsg == "" {
+				errMsg = "worker ended with status " + string(job.Status)
+			}
+			mgr.PreserveWorktree(u.WorkerID, false)
+			failOrRetryUnit(u, errMsg)
+		}
+	}
+
+	// 2. Dispatch queued pending units while below MaxConcurrent.
+	_, runningCount, _, _ := countSwarmUnits(unitsSnap)
+	for i := range unitsSnap {
+		if runningCount >= maxConcurrent || ctx.Err() != nil {
+			break
+		}
+		u := &unitsSnap[i]
+		if u.Status != "pending" {
+			continue
+		}
+		if until, ok := retryAfter[u.ID]; ok && now.Before(until) {
+			continue
+		}
+		typeName := u.TypeName
+		if typeName == "" {
+			typeName = "research"
+		}
+		res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
+			TypeName:     typeName,
+			Role:         fmt.Sprintf("Swarm %s: %s", u.ID, u.Title),
+			Prompt:       u.Prompt,
+			Model:        u.Model,
+			Workspace:    u.Workspace,
+			KeepWorktree: false, // Preserved explicitly on Status=="done" so failed/stopped workers clean up worktrees (M1).
+			SilentParent: true,
+		})
+		if err != nil {
+			failOrRetryUnit(u, err.Error())
+			continue
+		}
+		// Guard against shutdown/stop/replacement racing with mgr.Invoke: kill orphaned worker immediately (B3).
+		c.mu.Lock()
+		stillActive := !c.disposed && c.activeMode == "swarm" && c.swarm == sw && sw.board.Active && ctx.Err() == nil
+		c.mu.Unlock()
+		if !stillActive {
+			mgr.PreserveWorktree(res.ID, false)
+			mgr.Kill(res.ID)
+			return true
+		}
+		u.Status = "running"
+		u.WorkerID = res.ID
+		u.WorktreeBranch = res.WorktreeBranch
+		started := time.Now().UTC()
+		u.StartedAt = &started
+		u.CompletedAt = nil
+		u.Error = ""
+		delete(newRetryAfter, u.ID)
+		clearRetryAfter[u.ID] = struct{}{}
+		updates[u.ID] = *u
+		runningCount++
+	}
+
+	// 3. Merge updates by unit ID under c.mu so concurrently added/re-queued units are preserved.
+	var ui extension.UIContext
+	shouldNotifyDrain := false
+	allDrained := false
+	totalUnits, doneCount, failedCount := 0, 0, 0
+	changed := len(updates) > 0
+
+	c.mu.Lock()
+	if !c.disposed && c.activeMode == "swarm" && c.swarm == sw && sw.board.Active {
+		if sw.nextRetryAt == nil {
+			sw.nextRetryAt = make(map[string]time.Time)
+		}
+		for id := range clearRetryAfter {
+			delete(sw.nextRetryAt, id)
+		}
+		for id, until := range newRetryAfter {
+			sw.nextRetryAt[id] = until
+		}
+		for i := range sw.board.Units {
+			if upd, ok := updates[sw.board.Units[i].ID]; ok {
+				sw.board.Units[i] = upd
+			}
+		}
+		if changed {
+			c.persistSwarmLocked()
+		}
+		pending, running, done, failed := countSwarmUnits(sw.board.Units)
+		totalUnits, doneCount, failedCount = len(sw.board.Units), done, failed
+		allDrained = totalUnits > 0 && pending == 0 && running == 0
+		if allDrained && !sw.notified {
+			sw.notified = true
+			shouldNotifyDrain = true
+		}
+		ui = c.lastUI
+	}
+	c.mu.Unlock()
+
+	if changed {
+		c.notify()
+	}
+	if shouldNotifyDrain {
+		if ui != nil {
+			ui.Notify(fmt.Sprintf("Swarm wave complete: %d done, %d failed. Call swarm_collect to synthesize.", doneCount, failedCount), "info")
+		}
+		if c.sess.BackgroundJobs() != nil {
+			_, _ = c.sess.BackgroundJobs().SendMessage("swarm", jobs.RootAgentID,
+				fmt.Sprintf("All %d swarm unit(s) finished (%d done, %d failed). Call swarm_collect now to read all results and write the final synthesis.", totalUnits, doneCount, failedCount))
+		}
+	}
+	return allDrained
+}
+
+func extractLastAssistantText(entries []jobs.TranscriptEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Role == "assistant" && strings.TrimSpace(entries[i].Text) != "" {
+			return strings.TrimSpace(entries[i].Text)
+		}
+	}
+	return ""
+}
+
+func sanitizeSwarmID(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "unit"
+	}
+	return b.String()
+}
+
+// ─── Swarm Tools ─────────────────────────────────────────────────────────────
+
+func swarmDispatchTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "swarm_dispatch",
+		Label:         "swarm_dispatch",
+		Description:   "Dispatch N independent work units to the /swarm parallel fan-out pool. Units run concurrently up to MaxConcurrent with automatic wave queueing and retries.",
+		PromptSnippet: "Fan out independent parallel work units in /swarm.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"units": {
+					"type": "array",
+					"minItems": 1,
+					"items": {
+						"type": "object",
+						"properties": {
+							"id": { "type": "string", "description": "Short unique unit ID (e.g. U1)." },
+							"title": { "type": "string", "description": "Short unit title." },
+							"prompt": { "type": "string", "description": "Self-contained task prompt for this worker." },
+							"type_name": { "type": "string", "description": "Subagent role (default: research; use implementer for code edits)." },
+							"workspace": { "type": "string", "enum": ["inherit", "worktree"], "description": "Optional worktree isolation." },
+							"model": { "type": "string", "description": "Optional model or tier override." }
+						},
+						"required": ["title", "prompt"]
+					}
+				}
+			},
+			"required": ["units"]
+		}`),
+		ExecutionMode: "sequential",
+		DefaultActive: new(false),
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			var input struct {
+				Units []struct {
+					ID        string `json:"id"`
+					Title     string `json:"title"`
+					Prompt    string `json:"prompt"`
+					TypeName  string `json:"type_name"`
+					Workspace string `json:"workspace"`
+					Model     string `json:"model"`
+				} `json:"units"`
+			}
+			if err := json.Unmarshal(args, &input); err != nil {
+				return extension.AgentToolResult{}, fmt.Errorf("invalid swarm_dispatch arguments: %w", err)
+			}
+			if len(input.Units) == 0 {
+				return extension.AgentToolResult{}, errors.New("units list must not be empty")
+			}
+
+			ctrl.mu.Lock()
+			if ctrl.activeMode != "swarm" || ctrl.swarm == nil || !ctrl.swarm.board.Active {
+				ctrl.mu.Unlock()
+				return extension.AgentToolResult{}, errors.New("no active /swarm session (start with /swarm <objective>)")
+			}
+			existingRaw := make(map[string]struct{}, len(ctrl.swarm.board.Units)+len(input.Units))
+			existingSafe := make(map[string]struct{}, len(ctrl.swarm.board.Units)+len(input.Units))
+			for _, u := range ctrl.swarm.board.Units {
+				existingRaw[u.ID] = struct{}{}
+				existingSafe[strings.ToLower(sanitizeSwarmID(u.ID))] = struct{}{}
+			}
+			// Pre-validate fields and pre-register explicit IDs (case-insensitive sanitized filenames for macOS/Windows) (L2).
+			for i, u := range input.Units {
+				if strings.TrimSpace(u.Title) == "" {
+					ctrl.mu.Unlock()
+					return extension.AgentToolResult{}, fmt.Errorf("swarm unit[%d] title must not be empty", i)
+				}
+				if strings.TrimSpace(u.Prompt) == "" {
+					ctrl.mu.Unlock()
+					return extension.AgentToolResult{}, fmt.Errorf("swarm unit[%d] prompt must not be empty", i)
+				}
+				if id := strings.TrimSpace(u.ID); id != "" {
+					if _, dup := existingRaw[id]; dup {
+						ctrl.mu.Unlock()
+						return extension.AgentToolResult{}, fmt.Errorf("duplicate swarm unit id %q", id)
+					}
+					safeKey := strings.ToLower(sanitizeSwarmID(id))
+					if _, dup := existingSafe[safeKey]; dup {
+						ctrl.mu.Unlock()
+						return extension.AgentToolResult{}, fmt.Errorf("swarm unit id %q collides with sanitized filename %q", id, safeKey)
+					}
+					existingRaw[id] = struct{}{}
+					existingSafe[safeKey] = struct{}{}
+				}
+			}
+			staged := make([]SwarmUnit, 0, len(input.Units))
+			nextAuto := len(ctrl.swarm.board.Units) + 1
+			for _, u := range input.Units {
+				id := strings.TrimSpace(u.ID)
+				if id == "" {
+					for {
+						cand := fmt.Sprintf("U%d", nextAuto)
+						nextAuto++
+						safeKey := strings.ToLower(sanitizeSwarmID(cand))
+						if _, dupRaw := existingRaw[cand]; !dupRaw {
+							if _, dupSafe := existingSafe[safeKey]; !dupSafe {
+								id = cand
+								existingRaw[id] = struct{}{}
+								existingSafe[safeKey] = struct{}{}
+								break
+							}
+						}
+					}
+				}
+				typeName := strings.TrimSpace(u.TypeName)
+				if typeName == "" {
+					typeName = "research"
+				}
+				staged = append(staged, SwarmUnit{
+					ID:        id,
+					Title:     strings.TrimSpace(u.Title),
+					Prompt:    strings.TrimSpace(u.Prompt),
+					TypeName:  typeName,
+					Workspace: strings.TrimSpace(u.Workspace),
+					Model:     strings.TrimSpace(u.Model),
+					Status:    "pending",
+				})
+			}
+			// Commit validated batch atomically.
+			ctrl.swarm.board.Units = append(ctrl.swarm.board.Units, staged...)
+			ctrl.swarm.notified = false
+			ctrl.persistSwarmLocked()
+			maxC := ctrl.swarm.board.MaxConcurrent
+			ctrl.mu.Unlock()
+
+			// Start background scheduler first and run one immediate scheduling pass on its context.
+			if schedCtx := ctrl.ensureSwarmSchedulerRunning(); schedCtx != nil {
+				ctrl.swarmTick(schedCtx)
+			}
+			ctrl.notify()
+
+			return textResult(
+				fmt.Sprintf("Dispatched %d swarm unit(s) (maxConcurrent=%d; do not poll — wait for automatic wave completion message):\n%s", len(staged), maxC, marshalJSON(staged)),
+				map[string]any{"added": staged, "maxConcurrent": maxC},
+			), nil
+		},
+	}
+}
+
+func swarmStatusTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "swarm_status",
+		Label:         "swarm_status",
+		Description:   "Inspect the live /swarm board (pending, running, done, failed units).",
+		PromptSnippet: "Inspect live /swarm unit statuses.",
+		Parameters:    json.RawMessage(`{"type":"object","properties":{}}`),
+		ExecutionMode: "parallel",
+		DefaultActive: new(false),
+		Execute: func(ctx context.Context, _ string, _ json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			ctrl.mu.Lock()
+			if ctrl.swarm == nil {
+				ctrl.mu.Unlock()
+				return textResult("No /swarm session.", nil), nil
+			}
+			board := ctrl.swarm.board
+			board.Units = slices.Clone(board.Units)
+			ctrl.mu.Unlock()
+			return textResult(marshalJSON(board), board), nil
+		},
+	}
+}
+
+func swarmCollectTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "swarm_collect",
+		Label:         "swarm_collect",
+		Description:   "Collect results from all completed /swarm units for synthesis. Pass optional synthesis markdown to persist SWARM_SYNTHESIS.md and conclude the /swarm run once all units have finished.",
+		PromptSnippet: "Collect completed /swarm unit results and optionally record final synthesis.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"synthesis": { "type": "string", "description": "Optional final synthesis markdown. When provided (only after all units are done/failed), writes SWARM_SYNTHESIS.md and marks the /swarm run complete." }
+			}
+		}`),
+		ExecutionMode: "sequential",
+		DefaultActive: new(false),
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			var input struct {
+				Synthesis string `json:"synthesis"`
+			}
+			if len(args) > 0 {
+				if err := json.Unmarshal(args, &input); err != nil {
+					return extension.AgentToolResult{}, fmt.Errorf("invalid swarm_collect arguments: %w", err)
+				}
+			}
+
+			ctrl.mu.Lock()
+			if ctrl.swarm == nil {
+				ctrl.mu.Unlock()
+				return extension.AgentToolResult{}, errors.New("no /swarm session")
+			}
+			units := slices.Clone(ctrl.swarm.board.Units)
+			runDir := ctrl.swarmRunDir()
+			ctrl.mu.Unlock()
+
+			synthText := strings.TrimSpace(input.Synthesis)
+			pending, running, _, _ := countSwarmUnits(units)
+			if synthText != "" {
+				if len(units) == 0 {
+					return extension.AgentToolResult{}, errors.New("cannot finalize /swarm synthesis with 0 dispatched units")
+				}
+				if pending > 0 || running > 0 {
+					return extension.AgentToolResult{}, fmt.Errorf("cannot finalize /swarm synthesis while %d unit(s) are still pending/running (wait for completion or run /swarm stop)", pending+running)
+				}
+			}
+
+			type collectedUnit struct {
+				ID             string `json:"id"`
+				Title          string `json:"title"`
+				Status         string `json:"status"`
+				WorktreeBranch string `json:"worktreeBranch,omitempty"`
+				ResultPath     string `json:"resultPath,omitempty"`
+				Summary        string `json:"summary,omitempty"`
+				Error          string `json:"error,omitempty"`
+			}
+			out := make([]collectedUnit, 0, len(units))
+			for _, u := range units {
+				summary := u.Summary
+				if summary == "" && u.ResultPath != "" {
+					if data, err := os.ReadFile(u.ResultPath); err == nil {
+						summary = strings.TrimSpace(string(data))
+					}
+				}
+				out = append(out, collectedUnit{
+					ID:             u.ID,
+					Title:          u.Title,
+					Status:         u.Status,
+					WorktreeBranch: u.WorktreeBranch,
+					ResultPath:     u.ResultPath,
+					Summary:        summary,
+					Error:          u.Error,
+				})
+			}
+
+			synthPath := ""
+			if synthText != "" {
+				if runDir != "" {
+					synthPath = filepath.Join(runDir, "SWARM_SYNTHESIS.md")
+					_ = writeAtomicFile(synthPath, []byte(synthText+"\n"))
+				}
+				ctrl.stopSwarmScheduler()
+				ctrl.mu.Lock()
+				if ctrl.swarm != nil {
+					if synthPath != "" {
+						ctrl.swarm.board.SynthesisPath = synthPath
+					}
+					ctrl.swarm.board.Active = false
+					ctrl.persistSwarmLocked()
+				}
+				if ctrl.activeMode == "swarm" {
+					ctrl.activeMode = ""
+				}
+				ctrl.mu.Unlock()
+				ctrl.syncActiveWorkflowTools()
+				ctrl.notify()
+			}
+
+			payload := map[string]any{
+				"units":         out,
+				"synthesisPath": synthPath,
+			}
+			if synthText != "" {
+				if synthPath != "" {
+					return textResult(fmt.Sprintf("Swarm complete. Synthesis saved to %s.\n%s", synthPath, marshalJSON(payload)), payload), nil
+				}
+				return textResult(fmt.Sprintf("Swarm complete.\n%s", marshalJSON(payload)), payload), nil
+			}
+			return textResult(marshalJSON(payload), payload), nil
+		},
+	}
+}
+
+// ─── /swarm Slash Command ────────────────────────────────────────────────────
+
+func registerSwarmCommand(pi extension.API) {
+	pi.RegisterCommand("swarm", extension.CommandOptions{
+		Description: "Start a flat high-parallelism Fan-Out/Fan-In swarm (/swarm <objective> | status | stop | retry-failed)",
+		Handler: func(ctx context.Context, args string) error {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return err
+			}
+			ctrl.uiContext(ctx)
+			trimmed := strings.TrimSpace(args)
+			lower := strings.ToLower(trimmed)
+
+			switch {
+			case lower == "stop" || lower == "off":
+				ctrl.stopSwarm("Stopped by user")
+				return nil
+			case lower == "status" || trimmed == "":
+				ctrl.mu.Lock()
+				var msg string
+				switch {
+				case ctrl.swarm == nil:
+					msg = "No active /swarm run. Start one with: /swarm <objective>"
+				case ctrl.swarm.board.Active:
+					p, r, d, f := countSwarmUnits(ctrl.swarm.board.Units)
+					msg = fmt.Sprintf("Swarm active (%s): %d units (pending=%d, running=%d, done=%d, failed=%d)",
+						ctrl.swarm.board.Objective, len(ctrl.swarm.board.Units), p, r, d, f)
+				default:
+					p, r, d, f := countSwarmUnits(ctrl.swarm.board.Units)
+					msg = fmt.Sprintf("Last /swarm (%s, inactive): %d units (pending=%d, running=%d, done=%d, failed=%d)",
+						ctrl.swarm.board.Objective, len(ctrl.swarm.board.Units), p, r, d, f)
+				}
+				ui := ctrl.lastUI
+				ctrl.mu.Unlock()
+				if ui != nil {
+					ui.Notify(msg, "info")
+				}
+				return nil
+			case lower == "retry-failed":
+				requeued := 0
+				ctrl.mu.Lock()
+				if ctrl.swarm != nil && ctrl.swarm.board.Active {
+					for i := range ctrl.swarm.board.Units {
+						if ctrl.swarm.board.Units[i].Status == "failed" {
+							ctrl.swarm.board.Units[i].Status = "pending"
+							ctrl.swarm.board.Units[i].WorkerID = ""
+							ctrl.swarm.board.Units[i].Error = ""
+							ctrl.swarm.board.Units[i].CompletedAt = nil
+							ctrl.swarm.board.Units[i].Retries = 0
+							delete(ctrl.swarm.nextRetryAt, ctrl.swarm.board.Units[i].ID)
+							requeued++
+						}
+					}
+					ctrl.swarm.notified = false
+					ctrl.persistSwarmLocked()
+				}
+				ui := ctrl.lastUI
+				ctrl.mu.Unlock()
+				if requeued > 0 {
+					if schedCtx := ctrl.ensureSwarmSchedulerRunning(); schedCtx != nil {
+						ctrl.swarmTick(schedCtx)
+					}
+					ctrl.notify()
+				}
+				if ui != nil {
+					ui.Notify(fmt.Sprintf("Re-queued %d failed swarm unit(s).", requeued), "info")
+				}
+				return nil
+			default:
+				ctrl.startSwarm(trimmed)
+				pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", trimmed), nil)
+				return nil
+			}
+		},
+	})
+}

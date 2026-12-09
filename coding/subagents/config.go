@@ -206,6 +206,20 @@ Responsibilities:
 - Check every acceptance criterion explicitly against real command output and git diff.
 - End your report with a clear verdict line: VERDICT: PASS or VERDICT: FAIL, followed by concrete evidence for each criterion.`),
 		},
+		// µPi: clean-room forensic & Victory Auditor role for gated /teamwork verification waves.
+		"auditor": {
+			Name:          "auditor",
+			Description:   "Independent forensic & Victory Auditor (read-only + safe verification commands). Audits git diff hygiene, scope compliance against ORIGINAL_REQUEST.md, test integrity, and real build/test results.",
+			Model:         "inherit",
+			ThinkingLevel: "high",
+			AllowTestBash: true,
+			SystemPrompt: strings.TrimSpace(`You are an independent Forensic & Victory Auditor.
+Responsibilities:
+- Do NOT edit source code or mutate git state.
+- Audit git status and git diff against the original request: flag unrelated edits, scope creep, weakened/skipped tests, lint bypasses, or untracked clutter.
+- Independently re-verify key build, vet/lint, and test claims against real execution.
+- End your report with a clear verdict line: VERDICT: CLEAN (for milestone audits) or VERDICT: VICTORY CONFIRMED (for final victory audits), or VERDICT: FAIL with concrete blocking findings.`),
+		},
 		"self": {
 			Name:            "self",
 			Description:     "General-purpose subagent inheriting full read/write and subagent capabilities from the parent session.",

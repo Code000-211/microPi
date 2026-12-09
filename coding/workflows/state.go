@@ -40,7 +40,9 @@ type Controller struct {
 	plan     *coding.PlanSnapshot
 	goal     *goalState
 	teamwork *teamworkState
+	swarm    *swarmState
 
+	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once
 	lastUI            extension.UIContext
 	lastStatus        string
@@ -57,6 +59,8 @@ type goalState struct {
 
 type teamworkState struct {
 	snap          coding.TeamworkSnapshot
+	gates         *TeamworkGateLedger
+	skipInterview bool
 	nextTaskNum   int
 	lastProgress  time.Time
 	watchdogStop  context.CancelFunc
@@ -170,13 +174,27 @@ func (c *Controller) loadArtifacts() {
 		var tw coding.TeamworkSnapshot
 		if json.Unmarshal(raw, &tw) == nil {
 			tw.ArtifactPath = filepath.Join(dir, "team-board.json")
+			gates := &TeamworkGateLedger{}
+			if gateRaw, gErr := os.ReadFile(filepath.Join(dir, "teamwork", "gates.json")); gErr == nil {
+				_ = json.Unmarshal(gateRaw, gates)
+			}
 			c.teamwork = &teamworkState{
 				snap:         tw,
+				gates:        gates,
 				nextTaskNum:  maxTaskNum(tw.Tasks),
 				lastProgress: time.Now(),
 			}
 			// Do not auto-restart orphaned watchdog loops on cold reload without user prompt.
 			c.teamwork.snap.Active = false
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "swarm", "board.json")); err == nil {
+		var sb SwarmBoard
+		if json.Unmarshal(raw, &sb) == nil {
+			sb.ArtifactPath = filepath.Join(dir, "swarm", "SWARM_BOARD.md")
+			// Do not auto-restart orphaned swarm schedulers on cold reload; keep board readable for /swarm status.
+			sb.Active = false
+			c.swarm = &swarmState{board: sb}
 		}
 	}
 }
@@ -300,10 +318,12 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 		c.stopGoal("")
 	case "teamwork":
 		c.stopTeamwork("")
+	case "swarm":
+		c.stopSwarm("")
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -323,6 +343,11 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["goal_complete"] = true
 	case "teamwork":
 		want["team_task_list"] = true
+		want["team_victory_audit"] = true
+	case "swarm":
+		want["swarm_dispatch"] = true
+		want["swarm_status"] = true
+		want["swarm_collect"] = true
 	}
 
 	current := c.pi.GetActiveTools()
@@ -483,6 +508,8 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 		} else {
 			parts = append(parts, "teamwork")
 		}
+	case "swarm":
+		parts = append(parts, "swarm")
 	}
 	if s.DeepReasoning {
 		if s.DeepPhase != "" {
@@ -531,6 +558,8 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		c.stopGoal("Stopped by user")
 	case "teamwork_stop":
 		c.stopTeamwork("Stopped by user")
+	case "swarm_stop":
+		c.stopSwarm("Stopped by user")
 	case "grill_stop":
 		c.stopGrill()
 	default:
@@ -539,7 +568,7 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 	return c.Snapshot(), nil
 }
 
-// Dispose stops background goroutines (e.g. teamwork watchdog) on session shutdown.
+// Dispose stops background goroutines (e.g. teamwork watchdog, swarm scheduler) on session shutdown.
 func (c *Controller) Dispose() {
 	c.mu.Lock()
 	if c.disposed {
@@ -547,21 +576,31 @@ func (c *Controller) Dispose() {
 		return
 	}
 	c.disposed = true
-	var stop context.CancelFunc
-	var done chan struct{}
+	var stop, swarmStop context.CancelFunc
+	var done, swarmDone chan struct{}
 	if c.teamwork != nil {
 		stop = c.teamwork.watchdogStop
 		done = c.teamwork.watchdogDone
 		c.teamwork.watchdogStop = nil
 	}
+	if c.swarm != nil {
+		swarmStop = c.swarm.schedStop
+		swarmDone = c.swarm.schedDone
+		c.swarm.schedStop = nil
+	}
 	c.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
+	if swarmStop != nil {
+		swarmStop()
+	}
+	for _, ch := range []chan struct{}{done, swarmDone} {
+		if ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(2 * time.Second):
+			}
 		}
 	}
 }

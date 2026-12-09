@@ -1,0 +1,378 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/subagents"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+)
+
+func sessionTestCtx(sess *coding.Session) context.Context {
+	extCtx := extension.NewContext(sess.CWD(), extension.NoopUIContext, func() error { return nil }, extension.ContextActions{
+		HostSession: func() any { return sess },
+	})
+	return extension.WithContext(context.Background(), extCtx)
+}
+
+// µPi: guards the clean-room auditor role permissions (AllowTestBash, no file writes or nested subagents).
+func TestBuiltinAuditorRolePermissions(t *testing.T) {
+	roles := subagents.BuiltinRoles()
+	aud, ok := roles["auditor"]
+	if !ok {
+		t.Fatal("missing built-in auditor role")
+	}
+	if !aud.AllowTestBash || aud.EnableWrite || aud.EnableSubagents {
+		t.Fatalf("auditor role permissions = %+v, want AllowTestBash=true, EnableWrite=false, EnableSubagents=false", aud)
+	}
+}
+
+// µPi: guards Sentinel sandbox against write_stdin and interactive bash(tty: true) bypasses (Blocker 4).
+func TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY(t *testing.T) {
+	ctrl := &Controller{
+		activeMode: "teamwork",
+		teamwork: &teamworkState{
+			snap:          coding.TeamworkSnapshot{Active: true, Objective: "ship"},
+			skipInterview: true,
+		},
+	}
+	for _, tc := range []struct {
+		tool  string
+		input map[string]any
+		block bool
+	}{
+		{"write_stdin", map[string]any{"session_id": "pty1", "chars": "rm -rf /\n"}, true},
+		{"bash", map[string]any{"command": "cat", "tty": true}, true},
+		{"bash", map[string]any{"command": "rm -rf /tmp/x"}, true},
+		{"bash", map[string]any{"command": "git status"}, false},
+		{"edit", map[string]any{"path": "a.go"}, true},
+	} {
+		got, _ := ctrl.checkTeamworkSentinelToolCall(tc.tool, tc.input)
+		if got != tc.block {
+			t.Errorf("checkTeamworkSentinelToolCall(%q, %v) = %v, want %v", tc.tool, tc.input, got, tc.block)
+		}
+	}
+	// Guards Blocker 5: [skip-interview] is surfaced in teamworkContextMessage().
+	if msg := ctrl.teamworkContextMessage(); !strings.Contains(msg, "[skip-interview]") {
+		t.Fatalf("teamworkContextMessage missing [skip-interview] notice:\n%s", msg)
+	}
+}
+
+// µPi: guards the clean-room 3-role adversarial verification gate (reviewer + challenger + auditor, unanimous PASS)
+// and case-insensitive milestone grouping + role-specific CLEAN validation.
+func TestTeamworkGateLedgerUnanimousThreeRoleGate(t *testing.T) {
+	ledger := &TeamworkGateLedger{}
+
+	if eval := ledger.EvaluateMilestoneGate("M1", 1); eval.Passed || len(eval.BlockingReasons) != 3 {
+		t.Fatalf("empty gate = %+v, want 3 missing-role blockers", eval)
+	}
+
+	ledger.Verdicts = append(ledger.Verdicts,
+		TeamworkGateVerdict{Milestone: "M1", Iteration: 1, Role: "reviewer", Verdict: "APPROVE", Summary: "looks good"},
+		TeamworkGateVerdict{Milestone: "m1", Iteration: 1, Role: "challenger", Verdict: "REJECT", Summary: "race on cancel"},
+		TeamworkGateVerdict{Milestone: "M1", Iteration: 1, Role: "auditor", Verdict: "CLEAN"},
+	)
+	eval1 := ledger.EvaluateMilestoneGate("M1", 1)
+	if eval1.Passed {
+		t.Fatalf("gate with challenger REJECT must fail: %+v", eval1)
+	}
+
+	// Iteration 2 with fresh unanimous verdicts must pass independently of iteration 1.
+	ledger.Verdicts = append(ledger.Verdicts,
+		TeamworkGateVerdict{Milestone: "M1", Iteration: 2, Role: "reviewer", Verdict: "APPROVE"},
+		TeamworkGateVerdict{Milestone: "M1", Iteration: 2, Role: "challenger", Verdict: "APPROVE"},
+		TeamworkGateVerdict{Milestone: "M1", Iteration: 2, Role: "auditor", Verdict: "CLEAN"},
+	)
+	eval2 := ledger.EvaluateMilestoneGate("M1", 2)
+	if !eval2.Passed || !eval2.HasReviewer || !eval2.HasChallenger || !eval2.HasAuditor {
+		t.Fatalf("unanimous iter 2 gate must pass: %+v", eval2)
+	}
+
+	md := renderGateStatusMarkdown(ledger)
+	if strings.Count(md, "## M1 — Iteration 1 (FAIL)") != 1 {
+		t.Fatalf("expected single case-normalized M1 iter 1 header:\n%s", md)
+	}
+	for _, want := range []string{"## M1 — Iteration 1 (FAIL)", "## M1 — Iteration 2 (PASS)", "race on cancel"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("GATE_STATUS.md missing %q:\n%s", want, md)
+		}
+	}
+
+	// Verify team_gate_record rejects CLEAN for non-auditor roles.
+	ctrl := &Controller{
+		activeMode: "teamwork",
+		teamwork: &teamworkState{
+			snap:  coding.TeamworkSnapshot{Active: true},
+			gates: &TeamworkGateLedger{},
+		},
+	}
+	tool := ctrl.makeTeamGateRecordTool("orch1")
+	if _, err := tool.Execute(context.Background(), "c1", json.RawMessage(`{"milestone":"M1","role":"reviewer","verdict":"CLEAN"}`), nil); err == nil {
+		t.Fatal("expected team_gate_record to reject CLEAN for reviewer")
+	}
+	if _, err := tool.Execute(context.Background(), "c2", json.RawMessage(`{"milestone":"M1","role":"auditor","verdict":"CLEAN"}`), nil); err != nil {
+		t.Fatalf("expected team_gate_record to accept CLEAN for auditor: %v", err)
+	}
+}
+
+// µPi: guards parseVictoryAuditVerdict against false positives (Blocker 3, M3).
+func TestParseVictoryAuditVerdict(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"All checks pass.\nVERDICT: VICTORY CONFIRMED", true},
+		{"All checks pass.\nVERDICT: **VICTORY CONFIRMED**", true},
+		{"All checks pass.\n**VERDICT:** VICTORY CONFIRMED.", true},
+		{"Hygiene clean.\n- VERDICT: CLEAN — all checks green", true},
+		{"Hygiene clean.\nVERDICT: CLEAN", true},
+		{"Found 2 blockers.\nVERDICT: FAIL", false},
+		{"VERDICT: REJECT — tree is not CLEAN", false},
+		{"VERDICT: FAIL — VICTORY CONFIRMED denied", false},
+		{"VERDICT: NOT VICTORY CONFIRMED", false},
+		{"Cannot approve claimed VERDICT: VICTORY CONFIRMED", false},
+		{"Do not treat as VERDICT: CLEAN", false},
+		{"VERDICT: CLEANUP NEEDED", false},
+		{"VERDICT: VICTORY CONFIRMED\nVERDICT: INCOMPLETE", false},
+		{"No verdict line at all.", false},
+	}
+	for _, tc := range cases {
+		if got, _ := parseVictoryAuditVerdict(tc.text); got != tc.want {
+			t.Errorf("parseVictoryAuditVerdict(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+// µPi: guards SwarmConfig explicit maxRetries: 0 vs default 1.
+func TestSwarmConfigMaxRetries(t *testing.T) {
+	def := DefaultConfig()
+	if got := def.Swarm.EffectiveMaxRetries(); got != DefaultSwarmMaxRetries {
+		t.Fatalf("default EffectiveMaxRetries = %d, want %d", got, DefaultSwarmMaxRetries)
+	}
+	zero := 0
+	if got := (SwarmConfig{MaxRetries: &zero}).EffectiveMaxRetries(); got != 0 {
+		t.Fatalf("explicit 0 EffectiveMaxRetries = %d, want 0", got)
+	}
+}
+
+// µPi: guards clean-room /swarm lifecycle, board persistence, swarm_dispatch validation (L2),
+// swarm_collect premature/empty guards (Blocker 7, L1), and clean Dispose.
+func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "unit ok"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+	ctrl.startSwarm("Audit 3 packages in parallel")
+
+	dispatchTool := swarmDispatchTool(nil)
+	collectTool := swarmCollectTool(nil)
+
+	// L1: swarm_collect rejects synthesis with 0 dispatched units.
+	if _, err := collectTool.Execute(ctx, "c0", json.RawMessage(`{"synthesis":"done"}`), nil); err == nil {
+		t.Fatal("expected swarm_collect to reject synthesis when 0 units dispatched")
+	}
+
+	// L2: swarm_dispatch rejects empty title/prompt and case-insensitive / sanitized filename collisions.
+	for _, badArgs := range []string{
+		`{"units":[{"id":"U1","title":"   ","prompt":"do work"}]}`,
+		`{"units":[{"id":"U1","title":"work","prompt":"  "}]}`,
+		`{"units":[{"id":"U1","title":"a","prompt":"p1"},{"id":"u1","title":"b","prompt":"p2"}]}`,
+		`{"units":[{"id":"a/b","title":"a","prompt":"p1"},{"id":"a_b","title":"b","prompt":"p2"}]}`,
+	} {
+		if _, err := dispatchTool.Execute(ctx, "bad", json.RawMessage(badArgs), nil); err == nil {
+			t.Fatalf("expected swarm_dispatch to reject %s", badArgs)
+		}
+	}
+
+	// Verify sanitized path traversal safety.
+	if safe := sanitizeSwarmID("../../etc/passwd"); strings.Contains(safe, "/") || strings.Contains(safe, "..") {
+		t.Fatalf("unsafe sanitized swarm ID: %q", safe)
+	}
+
+	// Blocker 7: swarm_collect rejects synthesis while units are still pending/running.
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units = []SwarmUnit{
+		{ID: "U1", Title: "pkg a", Status: "done", Summary: "a ok"},
+		{ID: "U2", Title: "pkg b", Status: "running", WorkerID: "sub2"},
+		{ID: "U3", Title: "pkg c", Status: "pending"},
+	}
+	ctrl.mu.Unlock()
+	if _, err := collectTool.Execute(ctx, "c1", json.RawMessage(`{"synthesis":"too early"}`), nil); err == nil {
+		t.Fatal("expected swarm_collect to reject premature synthesis while units are pending/running")
+	}
+
+	p, r, d, f := countSwarmUnits(ctrl.swarm.board.Units)
+	if p != 1 || r != 1 || d != 1 || f != 0 {
+		t.Fatalf("counts = (%d,%d,%d,%d), want (1,1,1,0)", p, r, d, f)
+	}
+	if ctxMsg := ctrl.swarmContextMessage(); !strings.Contains(ctxMsg, "FAN-OUT / FAN-IN") || !strings.Contains(ctxMsg, "total=3 pending=1 running=1 done=1 failed=0") {
+		t.Fatalf("unexpected swarmContextMessage:\n%s", ctxMsg)
+	}
+
+	md := renderSwarmBoardMarkdown(ctrl.swarm.board)
+	if !strings.Contains(md, "# Swarm Board") || !strings.Contains(md, "**U1**") || !strings.Contains(md, "worker=sub2") {
+		t.Fatalf("unexpected SWARM_BOARD.md:\n%s", md)
+	}
+
+	snap, err := ctrl.Action(context.Background(), "swarm_stop", nil)
+	if err != nil {
+		t.Fatalf("Action(swarm_stop): %v", err)
+	}
+	if snap.ActiveMode != "" || ctrl.isSwarmActive() {
+		t.Fatalf("swarm still active after swarm_stop: activeMode=%q", snap.ActiveMode)
+	}
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "board.json")
+	raw, _ := json.Marshal(ctrl.swarm.board)
+	if err := writeAtomicFile(target, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target + ".tmp"); !os.IsNotExist(err) {
+		t.Fatal("stale .tmp file left after writeAtomicFile")
+	}
+}
+
+// µPi: guards B1 (StatusIdle with StateDetail="error: ..." routed to retry, not done),
+// M2 (retry backoff respected in the same tick without double-increment),
+// B2 (second-wave dispatch after Wave 1 drain does not wedge scheduler), and B3 (active swarm replacement).
+func TestSwarmErrorRetryBackoffAndSecondWave(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+	ctrl.startSwarm("Test error retry and wave 2")
+
+	// B1 + M2: simulate a running worker that errored into StatusIdle + StateDetail="error: rate limit".
+	handle := sess.BackgroundJobs().Add(jobs.JobSpec{
+		Kind: jobs.KindSubagent,
+	}, time.Now())
+	var fakeWorkerID string
+	handle.Update(func(j *jobs.Job) {
+		fakeWorkerID = j.ID
+		j.Status = jobs.StatusIdle
+		j.StateDetail = "error: rate limit"
+		j.Tail = "Error: rate limit"
+	})
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units = []SwarmUnit{{
+		ID:       "U1",
+		Title:    "flaky unit",
+		Prompt:   "check pkg",
+		TypeName: "research",
+		Status:   "running",
+		WorkerID: fakeWorkerID,
+	}}
+	ctrl.mu.Unlock()
+
+	// Single swarmTick must detect error, increment Retries to 1, set Status="pending",
+	// and NOT immediately re-dispatch in Step 2 of the same tick (M2).
+	if drained := ctrl.swarmTick(ctx); drained {
+		t.Fatal("expected swarmTick not to report drained while U1 is pending retry")
+	}
+	ctrl.mu.Lock()
+	u1 := ctrl.swarm.board.Units[0]
+	retryAt := ctrl.swarm.nextRetryAt["U1"]
+	ctrl.mu.Unlock()
+	if u1.Status != "pending" || u1.Retries != 1 || u1.Error != "rate limit" {
+		t.Fatalf("after error tick: got %+v, want Status=pending Retries=1 Error='rate limit'", u1)
+	}
+	if !retryAt.After(time.Now().UTC().Add(-time.Second)) {
+		t.Fatalf("expected future retry backoff timestamp, got %v", retryAt)
+	}
+
+	// Expire backoff, start scheduler, and wait for U1 to complete via real scriptedProvider worker.
+	ctrl.mu.Lock()
+	delete(ctrl.swarm.nextRetryAt, "U1")
+	ctrl.mu.Unlock()
+	if schedCtx := ctrl.ensureSwarmSchedulerRunning(); schedCtx != nil {
+		ctrl.swarmTick(schedCtx)
+	}
+	waitForSwarmDone := func(wantCount int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			ctrl.mu.Lock()
+			_, _, done, failed := countSwarmUnits(ctrl.swarm.board.Units)
+			ctrl.mu.Unlock()
+			if done == wantCount && failed == 0 {
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		ctrl.mu.Lock()
+		units := ctrl.swarm.board.Units
+		ctrl.mu.Unlock()
+		t.Fatalf("timed out waiting for %d done swarm units; board=%+v", wantCount, units)
+	}
+	waitForSwarmDone(1)
+
+	// B2: immediately dispatch Wave 2 after Wave 1 drained — scheduler must reconcile U2 to done.
+	dispatchTool := swarmDispatchTool(nil)
+	if _, err := dispatchTool.Execute(ctx, "w2", json.RawMessage(`{"units":[{"id":"U2","title":"wave 2","prompt":"check wave 2"}]}`), nil); err != nil {
+		t.Fatalf("wave 2 swarm_dispatch failed: %v", err)
+	}
+	waitForSwarmDone(2)
+
+	// Finalize with synthesis and verify SWARM_SYNTHESIS.md + deactivation.
+	collectTool := swarmCollectTool(nil)
+	if _, err := collectTool.Execute(ctx, "fin", json.RawMessage(`{"synthesis":"# Final\nBoth waves succeeded."}`), nil); err != nil {
+		t.Fatalf("swarm_collect finalize failed: %v", err)
+	}
+	if ctrl.isSwarmActive() {
+		t.Fatal("swarm should be inactive after swarm_collect synthesis")
+	}
+
+	// B3: starting a new swarm over an active swarm cleanly replaces it.
+	ctrl.startSwarm("Swarm A")
+	ctrl.startSwarm("Swarm B")
+	ctrl.mu.Lock()
+	obj := ctrl.swarm.board.Objective
+	ctrl.mu.Unlock()
+	if obj != "Swarm B" || !ctrl.isSwarmActive() {
+		t.Fatalf("expected active Swarm B, got objective=%q active=%v", obj, ctrl.isSwarmActive())
+	}
+}
+
+// µPi: guards team_victory_audit OneShot auditor execution and VICTORY_AUDIT.md persistence (Blocker 6).
+func TestTeamVictoryAuditOneShotAndReport(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "Phase A-C verified.\nVERDICT: VICTORY CONFIRMED"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap:  coding.TeamworkSnapshot{Active: true, Objective: "Ship clean-room workflows"},
+		gates: &TeamworkGateLedger{},
+	}
+	ctrl.writeOriginalRequestLocked("Ship clean-room workflows")
+	ctrl.mu.Unlock()
+
+	res, err := ctrl.makeTeamVictoryAuditTool().Execute(ctx, "va1", json.RawMessage(`{"summary":"All milestones green"}`), nil)
+	if err != nil {
+		t.Fatalf("team_victory_audit failed: %v", err)
+	}
+	details, _ := res.Details.(map[string]any)
+	if confirmed, _ := details["confirmed"].(bool); !confirmed {
+		t.Fatalf("expected confirmed=true, got details=%+v", details)
+	}
+	reportPath, _ := details["reportPath"].(string)
+	if reportPath == "" {
+		t.Fatal("expected non-empty VICTORY_AUDIT.md reportPath")
+	}
+	if raw, err := os.ReadFile(reportPath); err != nil || !strings.Contains(string(raw), "VICTORY CONFIRMED") {
+		t.Fatalf("unexpected VICTORY_AUDIT.md (%v): %s", err, string(raw))
+	}
+}

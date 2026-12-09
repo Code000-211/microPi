@@ -825,11 +825,12 @@ func formatShellOutput(snapshot OutputSnapshot, lastLineBytes int, emptyText str
 		FullOutputPath:   snapshot.FullOutputPath,
 		FullOutputSHA256: snapshot.FullOutputSHA256,
 	}
-	// µPi: embed a 16-hex-char full-output SHA-256 digest in truncated µPi shell notices so loop detection
-	// distinguishes output mutating past the truncation window (kill-switch: MICROPI_TRUNCATE_SHA256=0).
-	shaSuffix := ""
+	// µPi: emit a 16-hex-char full-output SHA-256 digest right before the [Showing ... Full output: <path>]
+	// bracket so loop detection distinguishes output mutating past the truncation window without altering the
+	// Full output: <path>] anchor expected by PiG parity tests (kill-switch: MICROPI_TRUNCATE_SHA256=0).
+	shaPrefix := ""
 	if snapshot.clean && snapshot.FullOutputSHA256 != "" && os.Getenv("MICROPI_TRUNCATE_SHA256") != "0" {
-		shaSuffix = " (full sha256: " + snapshot.FullOutputSHA256[:min(16, len(snapshot.FullOutputSHA256))] + ")"
+		shaPrefix = "(full sha256: " + snapshot.FullOutputSHA256[:min(16, len(snapshot.FullOutputSHA256))] + ")\n"
 	}
 	// µPi: the kept head is named before the tail (microPi bash.ts CallOutput.format).
 	startLine := tr.TotalLines - (tr.OutputLines - snapshot.HeadLines) + 1
@@ -841,14 +842,14 @@ func formatShellOutput(snapshot OutputSnapshot, lastLineBytes int, emptyText str
 	}
 	switch {
 	case tr.LastLinePartial:
-		text += fmt.Sprintf("\n\n[Showing %sthe last %s of line %d (line is %s). Full output: %s%s]",
-			head, FormatSize(tr.OutputBytes), endLine, FormatSize(lastLineBytes), snapshot.FullOutputPath, shaSuffix)
+		text += fmt.Sprintf("\n\n%s[Showing %sthe last %s of line %d (line is %s). Full output: %s]",
+			shaPrefix, head, FormatSize(tr.OutputBytes), endLine, FormatSize(lastLineBytes), snapshot.FullOutputPath)
 	case tr.TruncatedBy == "lines":
-		text += fmt.Sprintf("\n\n[Showing %s%d-%d of %d. Full output: %s%s]",
-			lines, startLine, endLine, tr.TotalLines, snapshot.FullOutputPath, shaSuffix)
+		text += fmt.Sprintf("\n\n%s[Showing %s%d-%d of %d. Full output: %s]",
+			shaPrefix, lines, startLine, endLine, tr.TotalLines, snapshot.FullOutputPath)
 	default:
-		text += fmt.Sprintf("\n\n[Showing %s%d-%d of %d (%s limit). Full output: %s%s]",
-			lines, startLine, endLine, tr.TotalLines, FormatSize(tr.MaxBytes), snapshot.FullOutputPath, shaSuffix)
+		text += fmt.Sprintf("\n\n%s[Showing %s%d-%d of %d (%s limit). Full output: %s]",
+			shaPrefix, lines, startLine, endLine, tr.TotalLines, FormatSize(tr.MaxBytes), snapshot.FullOutputPath)
 	}
 	shareTruncatedContent(details.Truncation, text)
 	return text, details

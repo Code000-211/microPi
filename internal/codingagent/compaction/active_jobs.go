@@ -142,17 +142,12 @@ func StripActiveJobsCheckpoint(summary string) string {
 
 func stripTaggedBlock(text, openTag, closeTag string) string {
 	for {
-		start := strings.Index(text, openTag)
-		if start < 0 {
+		start, end, ok := findLineAnchoredTaggedBlock(text, openTag, closeTag)
+		if !ok {
 			return text
 		}
-		end := strings.LastIndex(text[start:], closeTag)
-		if end < 0 {
-			return strings.TrimRight(text[:start], "\n")
-		}
-		after := start + end + len(closeTag)
 		before := strings.TrimRight(text[:start], "\n")
-		rest := strings.TrimLeft(text[after:], "\n")
+		rest := strings.TrimLeft(text[end:], "\n")
 		switch {
 		case before == "":
 			text = rest
@@ -162,6 +157,48 @@ func stripTaggedBlock(text, openTag, closeTag string) string {
 			text = before + "\n\n" + rest
 		}
 	}
+}
+
+// findLineAnchoredTaggedBlock locates a checkpoint block whose openTag and closeTag each occupy their own line.
+// Inline mentions or unclosed tags are left untouched so summary prose is never truncated.
+func findLineAnchoredTaggedBlock(text, openTag, closeTag string) (start, end int, ok bool) {
+	offset := 0
+	for offset < len(text) {
+		lineEnd := strings.IndexByte(text[offset:], '\n')
+		var line string
+		var nextOffset int
+		if lineEnd < 0 {
+			line = text[offset:]
+			nextOffset = len(text)
+		} else {
+			line = text[offset : offset+lineEnd]
+			nextOffset = offset + lineEnd + 1
+		}
+		if strings.TrimRight(line, "\r") == openTag {
+			// Scan forward for a matching closeTag on its own line.
+			scan := nextOffset
+			for scan < len(text) {
+				cEnd := strings.IndexByte(text[scan:], '\n')
+				var cLine string
+				var cNext int
+				if cEnd < 0 {
+					cLine = text[scan:]
+					cNext = len(text)
+				} else {
+					cLine = text[scan : scan+cEnd]
+					cNext = scan + cEnd + 1
+				}
+				if strings.TrimRight(cLine, "\r") == closeTag {
+					return offset, cNext, true
+				}
+				scan = cNext
+			}
+			// Unclosed tag: do not truncate the rest of the summary.
+			return 0, 0, false
+		}
+		offset = nextOffset
+	}
+	return 0, 0, false
 }
 
 func truncateCheckpointText(s string, maxRunes int) string {

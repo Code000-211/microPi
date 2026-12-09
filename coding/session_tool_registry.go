@@ -381,10 +381,12 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 		default:
 			activeNames = icodingagent.ApplyToolModifiers(services.SettingsManager().ResolvedDefaultTools(), opts.DefaultToolModifiers)
 		}
+		_, writeStdinExcluded := opts.ExcludedTools["write_stdin"]
 		if registry.ptyManager != nil && registry.usesDefaultTools &&
 			services.SettingsManager().GetDefaultTools() == nil &&
 			!slices.Contains(opts.DefaultToolModifiers, "-write_stdin") &&
-			slices.Contains(activeNames, "bash") && !slices.Contains(activeNames, "write_stdin") {
+			!writeStdinExcluded &&
+			slices.Contains(activeNames, "bash") && slices.Contains(activeNames, "wait") && !slices.Contains(activeNames, "write_stdin") {
 			activeNames = append(activeNames, "write_stdin")
 		}
 	}

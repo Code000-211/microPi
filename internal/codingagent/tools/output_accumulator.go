@@ -489,7 +489,10 @@ func (a *OutputAccumulator) appendCleaned(text string, end bool) {
 		trailingCR := strings.HasSuffix(line, "\r")
 		line = collapseCarriageReturns(strings.TrimRight(line, "\r"))
 		if len(line) > maxOpenLineChars {
-			if a.maxLineChars > 64 {
+			// µPi: only engage per-line shaping on multi-line streams (>= 3 lines) so 1-2 line >32KB outputs
+			// retain the full 32KB partial tail and LastLinePartial parity.
+			multiLine := a.completedLines >= 2 || strings.Count(ready, "\n") >= 3
+			if a.maxLineChars > 64 && multiLine {
 				// Emit any completed lines before transitioning the overlong open line into streaming shaper mode.
 				if ready != "" {
 					ready = collapseCarriageReturns(ready)
@@ -526,7 +529,7 @@ func (a *OutputAccumulator) appendCleaned(text string, end bool) {
 		_, _ = io.WriteString(a.hasher, ready)
 	}
 	display := ready
-	if a.maxLineChars > 0 {
+	if a.maxLineChars > 0 && (a.completedLines >= 2 || strings.Count(ready, "\n") >= 3) {
 		display = shapeLongLines(ready, a.maxLineChars)
 	}
 	a.appendTextOntoTail([]byte(display), len(ready))
@@ -624,7 +627,7 @@ func (a *OutputAccumulator) Snapshot(persistIfTruncated bool) OutputSnapshot {
 	omitted := 0
 	if head != "" {
 		omitted = totalLines - headLines - tr.OutputLines
-		if omitted > 0 {
+		if omitted > 0 || (omitted == 0 && tr.LastLinePartial) {
 			useHead = true
 		} else {
 			// µPi: shaped tail already covers all or overlapping lines; recompute with full budget and omit head banner.

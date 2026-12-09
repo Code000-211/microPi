@@ -139,6 +139,24 @@ func (s *ShellState) Snapshot() (cwd, snapshot string) {
 	return s.cwd, s.snapshot
 }
 
+// HasFunctionsOrAliases reports whether the persisted snapshot defines any shell functions or aliases
+// that could shadow standard commands during speculative early execution.
+func (s *ShellState) HasFunctionsOrAliases() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	snap := s.snapshot
+	s.mu.RUnlock()
+	for line := range strings.SplitSeq(snap, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "alias ") || strings.HasSuffix(trimmed, " ()") || strings.Contains(trimmed, " () ") {
+			return true
+		}
+	}
+	return false
+}
+
 // UpdateFromDump parses a raw fd-4 bash state dump using the default markers and updates ShellState if valid.
 // Returns the new working directory and whether cwd changed relative to the prior cwd.
 func (s *ShellState) UpdateFromDump(raw string) (newCWD string, changed bool) {

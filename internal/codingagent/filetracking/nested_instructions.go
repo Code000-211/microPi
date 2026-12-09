@@ -54,9 +54,30 @@ func truncateUTF8Bytes(b []byte, maxBytes int) []byte {
 	return b[:cut]
 }
 
-func loadInstructionFileFromDir(dir string) *InstructionFile {
+func isWithinRealRoot(realRoot, targetPath string) bool {
+	if realRoot == "" {
+		return false
+	}
+	realTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func loadInstructionFileFromDir(dir, realRoot string) *InstructionFile {
+	if !isWithinRealRoot(realRoot, dir) {
+		return nil
+	}
 	for _, filename := range nestedInstructionCandidates {
 		filePath := filepath.Join(dir, filename)
+		if !isWithinRealRoot(realRoot, filePath) {
+			continue
+		}
 		info, err := os.Stat(filePath)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
@@ -162,6 +183,11 @@ func (n *NestedInstructions) Discover(readAbsolutePath, workspaceCwd string) []I
 	if !strings.HasPrefix(readKey, rootPrefix) {
 		return nil
 	}
+	// µPi: resolve realRoot via EvalSymlinks so symlinks inside the workspace cannot escape workspaceCwd.
+	realRoot, err := filepath.EvalSymlinks(rootNorm)
+	if err != nil {
+		return nil
+	}
 
 	// Collect ancestor directories between rootNorm (exclusive) and dirname(readNorm) (inclusive), root-first.
 	var dirs []string
@@ -198,7 +224,7 @@ func (n *NestedInstructions) Discover(readAbsolutePath, workspaceCwd string) []I
 		dirKey := PathKey(dir)
 		cached, ok := n.dirInstructionCache[dirKey]
 		if !ok {
-			if f := loadInstructionFileFromDir(dir); f != nil {
+			if f := loadInstructionFileFromDir(dir, realRoot); f != nil {
 				cached = cachedInstruction{file: f}
 				n.dirInstructionCache[dirKey] = cached
 			}

@@ -323,6 +323,13 @@ func (m *PTYManager) Start(ctx context.Context, shell ShellConfig, command, cwd 
 		m.mu.Unlock()
 		return ptyStepResult{SessionID: id, Output: out, Exited: true, ExitCode: code}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		m.mu.Lock()
+		delete(m.sessions, id)
+		m.mu.Unlock()
+		sess.killAndClose()
+		return ptyStepResult{}, err
+	}
 	return ptyStepResult{SessionID: id, Output: out, Exited: false}, nil
 }
 
@@ -364,6 +371,9 @@ func (m *PTYManager) WriteAndRead(ctx context.Context, sessionID, chars string, 
 		delete(m.sessions, sessionID)
 		m.mu.Unlock()
 		return ptyStepResult{SessionID: sessionID, Output: out, Exited: true, ExitCode: code}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return ptyStepResult{}, err
 	}
 	return ptyStepResult{SessionID: sessionID, Output: out, Exited: false}, nil
 }

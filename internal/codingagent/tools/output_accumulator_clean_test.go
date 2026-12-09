@@ -61,10 +61,11 @@ func TestShellOutputAccumulatorKeepsTheHeadOfTruncatedOutput(t *testing.T) {
 // µPi: guards Item 1 per-line shaping (>2000 chars) on display buffers while preserving full disk-spill output,
 // UTF-8 rune boundaries, head error retention, and the MICROPI_BASH_LINE_SHAPE=0 kill-switch.
 func TestShellOutputAccumulatorShapesOverlongLines(t *testing.T) {
-	// 100KB minified JS/JSON single line (with multibyte runes) + trailing error summary.
+	// 100KB minified JS/JSON line (with multibyte runes) inside a multi-line bundler output + trailing error summary.
+	header := "Bundling assets...\n"
 	minified := "const bundle = \"" + strings.Repeat("αβγ1234567", 10000) + "\";\n"
 	trailing := "ERROR: ReferenceError: foo is not defined at line 2\n"
-	fullInput := minified + trailing
+	fullInput := header + minified + trailing
 
 	a := newShellOutputAccumulator("pi-shape-test")
 	if err := a.Append([]byte(fullInput)); err != nil {
@@ -288,10 +289,10 @@ func TestShellOutputAccumulatorSHA256(t *testing.T) {
 // µPi: guards streaming line shaping for chunked overlong lines (>16 KiB maxOpenLineChars),
 // ensuring 1 shaped line <= 2000 runes, single accurate omission marker, valid UTF-8, and exact full output.
 func TestShellOutputAccumulatorChunkedOverlongLines(t *testing.T) {
-	// 1. 5,000 4-byte emoji (20,000 bytes) fed in 7-13 byte chunks (splits UTF-8 runes and crosses 16 KiB).
-	t.Run("5000_emoji_tiny_chunks", func(t *testing.T) {
-		payload := strings.Repeat("🔥", 5000)
-		a := newShellOutputAccumulator("pi-chunk-emoji")
+	// 1. 5,000 4-byte UTF-8 runes (20,000 bytes) after 2 header lines, fed in 7-13 byte chunks (splits UTF-8 runes and crosses 16 KiB).
+	t.Run("5000_multibyte_tiny_chunks", func(t *testing.T) {
+		payload := "hdr1\nhdr2\n" + strings.Repeat("\U00010348", 5000)
+		a := newShellOutputAccumulator("pi-chunk-utf8")
 		chunkSizes := []int{7, 11, 13, 9}
 		for pos, ci := 0, 0; pos < len(payload); ci++ {
 			n := chunkSizes[ci%len(chunkSizes)]
@@ -309,10 +310,12 @@ func TestShellOutputAccumulatorChunkedOverlongLines(t *testing.T) {
 		_ = a.CloseTempFile()
 
 		if !utf8.ValidString(snap.Content) {
-			t.Fatal("chunked emoji snapshot contains invalid UTF-8")
+			t.Fatal("chunked utf8 snapshot contains invalid UTF-8")
 		}
-		if gotRunes := utf8.RuneCountInString(snap.Content); gotRunes > shellMaxLineChars {
-			t.Fatalf("chunked emoji shaped line has %d runes, want <= %d", gotRunes, shellMaxLineChars)
+		lines := strings.Split(snap.Content, "\n")
+		shapedLine := lines[len(lines)-1]
+		if gotRunes := utf8.RuneCountInString(shapedLine); gotRunes > shellMaxLineChars {
+			t.Fatalf("chunked utf8 shaped line has %d runes, want <= %d", gotRunes, shellMaxLineChars)
 		}
 		if strings.Count(snap.Content, "chars omitted") != 1 {
 			t.Fatalf("expected exactly 1 omission marker, got %d", strings.Count(snap.Content, "chars omitted"))
@@ -331,15 +334,16 @@ func TestShellOutputAccumulatorChunkedOverlongLines(t *testing.T) {
 			t.Fatal(err)
 		}
 		if full.Content != payload {
-			t.Fatalf("ReadFullOutput len=%d, want %d exact emoji payload", len(full.Content), len(payload))
+			t.Fatalf("ReadFullOutput len=%d, want %d exact payload", len(full.Content), len(payload))
 		}
 	})
 
-	// 2. 100 KB single line + trailing error fed in 4 KB pipe chunks (spills to disk).
+	// 2. 100 KB line inside a multi-line log + trailing error fed in 4 KB pipe chunks (spills to disk).
 	t.Run("100kb_4k_chunks", func(t *testing.T) {
-		line1 := "HEAD_" + strings.Repeat("a", 100*1024) + "_TAIL\n"
-		line2 := "ERROR: boom\n"
-		payload := line1 + line2
+		hdr := "build step 1\nbuild step 2\n"
+		longLine := "HEAD_" + strings.Repeat("a", 100*1024) + "_TAIL\n"
+		errLine := "ERROR: boom\n"
+		payload := hdr + longLine + errLine
 
 		a := newShellOutputAccumulator("pi-chunk-100k")
 		for pos := 0; pos < len(payload); pos += 4096 {
@@ -358,15 +362,24 @@ func TestShellOutputAccumulatorChunkedOverlongLines(t *testing.T) {
 		if !utf8.ValidString(snap.Content) {
 			t.Fatal("100KB chunked snapshot contains invalid UTF-8")
 		}
-		firstLine, _, _ := strings.Cut(snap.Content, "\n")
-		if gotRunes := utf8.RuneCountInString(firstLine); gotRunes > shellMaxLineChars {
-			t.Fatalf("100KB chunked first line has %d runes, want <= %d", gotRunes, shellMaxLineChars)
+		var shapedLine string
+		for l := range strings.SplitSeq(snap.Content, "\n") {
+			if strings.HasPrefix(l, "HEAD_") {
+				shapedLine = l
+				break
+			}
+		}
+		if shapedLine == "" {
+			t.Fatalf("missing HEAD_ shaped line in %q", snap.Content)
+		}
+		if gotRunes := utf8.RuneCountInString(shapedLine); gotRunes > shellMaxLineChars {
+			t.Fatalf("100KB chunked line has %d runes, want <= %d", gotRunes, shellMaxLineChars)
 		}
 		if strings.Count(snap.Content, "chars omitted") != 1 {
 			t.Fatalf("expected exactly 1 omission marker, got %d", strings.Count(snap.Content, "chars omitted"))
 		}
-		if !strings.HasPrefix(firstLine, "HEAD_") || !strings.HasSuffix(firstLine, "_TAIL") {
-			t.Fatalf("first line lost HEAD_/TAIL anchors: %q", firstLine[:min(60, len(firstLine))])
+		if !strings.HasPrefix(shapedLine, "HEAD_") || !strings.HasSuffix(shapedLine, "_TAIL") {
+			t.Fatalf("shaped line lost HEAD_/TAIL anchors: %q", shapedLine[:min(60, len(shapedLine))])
 		}
 		if strings.Count(snap.Content, "ERROR: boom") != 1 {
 			t.Fatalf("expected ERROR: boom exactly once, got %d", strings.Count(snap.Content, "ERROR: boom"))

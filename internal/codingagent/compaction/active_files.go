@@ -142,7 +142,7 @@ func FormatActiveFilesRestoration(cwd string, messages []agent.AgentMessage) str
 			continue
 		}
 		info, err := os.Stat(realPath)
-		if err != nil || info.IsDir() {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 

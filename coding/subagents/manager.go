@@ -260,7 +260,7 @@ func (m *Manager) IsRoleReadOnly(name string) bool {
 }
 
 func isSpecStrictlyReadOnly(spec RoleSpec) bool {
-	return !spec.EnableWrite && spec.ReadOnlyBash && !spec.AllowTestBash && !spec.EnableSubagents
+	return !spec.EnableWrite && spec.ReadOnlyBash && !spec.AllowTestBash && !spec.EnableSubagents && !spec.EnableMCP
 }
 
 // IsSubagentReadOnly reports whether an existing subagent instance was launched with a strictly read-only role.

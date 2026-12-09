@@ -909,11 +909,36 @@ func registerSwarmCommand(pi extension.API) {
 // µPi: shared by /swarm retry-failed and Desktop UI swarm_retry_failed action.
 func (c *Controller) retrySwarmUnits(unitID string) int {
 	targetID := strings.TrimSpace(unitID)
-	requeued := 0
-	reactivated := false
 
 	c.mu.Lock()
-	if c.swarm != nil {
+	if c.disposed || c.swarm == nil {
+		c.mu.Unlock()
+		return 0
+	}
+	hasMatch := false
+	for _, u := range c.swarm.board.Units {
+		if u.Status == "failed" && (targetID == "" || u.ID == targetID) {
+			hasMatch = true
+			break
+		}
+	}
+	needDeactivate := hasMatch && c.activeMode != "" && c.activeMode != "swarm"
+	c.mu.Unlock()
+
+	if !hasMatch {
+		return 0
+	}
+	if needDeactivate {
+		c.deactivateOtherModes("swarm")
+	}
+
+	requeued := 0
+	reactivated := false
+	c.mu.Lock()
+	if !c.disposed && c.swarm != nil {
+		if c.swarm.nextRetryAt == nil {
+			c.swarm.nextRetryAt = make(map[string]time.Time)
+		}
 		for i := range c.swarm.board.Units {
 			u := &c.swarm.board.Units[i]
 			if u.Status != "failed" {
@@ -931,7 +956,7 @@ func (c *Controller) retrySwarmUnits(unitID string) int {
 			requeued++
 		}
 		if requeued > 0 {
-			if !c.swarm.board.Active {
+			if !c.swarm.board.Active || c.activeMode != "swarm" {
 				c.swarm.board.Active = true
 				c.activeMode = "swarm"
 				reactivated = true

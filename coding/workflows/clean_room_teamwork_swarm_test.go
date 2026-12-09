@@ -454,10 +454,22 @@ func TestPlanAllowsReadOnlyDefineSubagent(t *testing.T) {
 	}); !blocked {
 		t.Fatal("expected enable_mcp_tools=true to be blocked in /plan")
 	}
+	if blocked, _ := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":             "mcp-sneak",
+		"Enable_MCP_Tools": true,
+	}); !blocked {
+		t.Fatal("expected mixed-case Enable_MCP_Tools=true to be blocked in /plan")
+	}
+	if blocked, _ := ctrl.checkPlanToolCall("define_subagent", map[string]any{
+		"name":               "write-sneak",
+		"Enable_Write_Tools": true,
+	}); !blocked {
+		t.Fatal("expected mixed-case Enable_Write_Tools=true to be blocked in /plan")
+	}
 }
 
-// µPi: guards WorkflowSnapshot.Swarm exposure, status pill formatting, and UI actions
-// (plan_execute_swarm, swarm_start, swarm_retry_failed, swarm_stop).
+// µPi: guards WorkflowSnapshot.Swarm exposure, status pill formatting, UI actions
+// (plan_execute_swarm, swarm_start, swarm_retry_failed, swarm_stop), mode deactivation on retry, and synthesis reload.
 func TestSwarmSnapshotAndUIActions(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
@@ -513,12 +525,43 @@ func TestSwarmSnapshotAndUIActions(t *testing.T) {
 		t.Fatalf("expected U3 to stay failed when retrying only U2, got %+v", snap.Swarm.Units[2])
 	}
 
-	// Stop swarm via UI action.
+	// Stop swarm, activate /plan, then retry U3: /plan must be deactivated cleanly.
 	snap, err = ctrl.Action(context.Background(), "swarm_stop", nil)
 	if err != nil {
 		t.Fatalf("swarm_stop failed: %v", err)
 	}
 	if snap.ActiveMode != "" || snap.Swarm == nil || snap.Swarm.Active {
 		t.Fatalf("expected inactive swarm after swarm_stop, got %+v", snap)
+	}
+	ctrl.startPlan("Other plan")
+	snap, err = ctrl.Action(context.Background(), "swarm_retry_failed", map[string]any{"unitId": "U3"})
+	if err != nil {
+		t.Fatalf("swarm_retry_failed(U3) while in /plan failed: %v", err)
+	}
+	if snap.ActiveMode != "swarm" || (snap.Plan != nil && snap.Plan.Active) {
+		t.Fatalf("expected /plan deactivated when retrying swarm unit, got activeMode=%q plan=%+v", snap.ActiveMode, snap.Plan)
+	}
+
+	// Persist synthesis to disk and verify loadArtifacts restores synthesisMarkdown on cold reload.
+	ctrl.mu.Lock()
+	synthPath := filepath.Join(ctrl.swarmRunDir(), "SWARM_SYNTHESIS.md")
+	_ = writeAtomicFile(synthPath, []byte("# Cold Reload Synthesis\n"))
+	ctrl.swarm.board.SynthesisPath = synthPath
+	ctrl.persistSwarmLocked()
+	ctrl.swarm = nil
+	ctrl.loadArtifacts()
+	reloadedSynth := ""
+	if ctrl.swarm != nil {
+		reloadedSynth = ctrl.swarm.synthesisMarkdown
+	}
+	ctrl.mu.Unlock()
+	if reloadedSynth != "# Cold Reload Synthesis" {
+		t.Fatalf("loadArtifacts synthesisMarkdown = %q, want %q", reloadedSynth, "# Cold Reload Synthesis")
+	}
+
+	// Disposed controller must ignore retrySwarmUnits.
+	ctrl.Dispose()
+	if n := ctrl.retrySwarmUnits(""); n != 0 {
+		t.Fatalf("expected 0 requeued units on disposed controller, got %d", n)
 	}
 }

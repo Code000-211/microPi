@@ -194,7 +194,17 @@ func (c *Controller) loadArtifacts() {
 			sb.ArtifactPath = filepath.Join(dir, "swarm", "SWARM_BOARD.md")
 			// Do not auto-restart orphaned swarm schedulers on cold reload; keep board readable for /swarm status.
 			sb.Active = false
-			c.swarm = &swarmState{board: sb}
+			synthMD := ""
+			if sb.SynthesisPath != "" {
+				if data, readErr := os.ReadFile(sb.SynthesisPath); readErr == nil {
+					synthMD = strings.TrimSpace(string(data))
+				}
+			}
+			c.swarm = &swarmState{
+				board:             sb,
+				synthesisMarkdown: synthMD,
+				nextRetryAt:       make(map[string]time.Time),
+			}
 		}
 	}
 }

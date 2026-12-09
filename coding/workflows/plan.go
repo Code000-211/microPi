@@ -203,15 +203,24 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 		return true, fmt.Sprintf("Tool %q is blocked while /plan read-only mode is active. Finalize your plan with plan_update and wait for user approval.", toolName)
 	case "define_subagent":
 		// µPi: allow defining strictly read-only ad-hoc subagent roles during /plan (and /plan + /deep);
-		// block any role requesting write, nested-subagent, or MCP tool permissions.
-		if b, _ := input["enable_write_tools"].(bool); b {
-			return true, "Defining write-capable subagent roles (enable_write_tools: true) is blocked while /plan read-only mode is active. Omit enable_write_tools (or set it to false) to define a read-only subagent."
-		}
-		if b, _ := input["enable_subagent_tools"].(bool); b {
-			return true, "Defining subagent-spawning roles (enable_subagent_tools: true) is blocked while /plan read-only mode is active."
-		}
-		if b, _ := input["enable_mcp_tools"].(bool); b {
-			return true, "Defining MCP-enabled subagent roles (enable_mcp_tools: true) is blocked while /plan read-only mode is active."
+		// match keys case-insensitively to align with Go json.Unmarshal struct tag matching and block
+		// any role requesting write, nested-subagent, or MCP tool permissions.
+		for k, v := range input {
+			if v == nil {
+				continue
+			}
+			b, isBool := v.(bool)
+			if isBool && !b {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "enable_write_tools":
+				return true, "Defining write-capable subagent roles (enable_write_tools: true) is blocked while /plan read-only mode is active. Omit enable_write_tools (or set it to false) to define a read-only subagent."
+			case "enable_subagent_tools":
+				return true, "Defining subagent-spawning roles (enable_subagent_tools: true) is blocked while /plan read-only mode is active."
+			case "enable_mcp_tools":
+				return true, "Defining MCP-enabled subagent roles (enable_mcp_tools: true) is blocked while /plan read-only mode is active."
+			}
 		}
 	case "bash":
 		cmd, _ := input["command"].(string)
@@ -289,6 +298,7 @@ func (c *Controller) onPlanAgentSettled(ctx context.Context) {
 				{Label: "Execute now", Description: "Exit read-only mode and execute steps sequentially", Recommended: true},
 				{Label: "Run as /goal", Description: "Execute autonomously with verification loop and guardrails"},
 				{Label: "Run as /teamwork", Description: "Delegate to Sentinel -> Orchestrator -> parallel Workers"},
+				{Label: "Run as /swarm", Description: "Fan out independent parallel workers and synthesize results"},
 				{Label: "Stay in plan mode", Description: "Keep reviewing or editing the plan"},
 			},
 		}},
@@ -314,6 +324,8 @@ func (c *Controller) onPlanAgentSettled(ctx context.Context) {
 		_ = c.approvePlan(ctx, "goal")
 	case "Run as /teamwork":
 		_ = c.approvePlan(ctx, "teamwork")
+	case "Run as /swarm":
+		_ = c.approvePlan(ctx, "swarm")
 	default:
 		// Stay in plan mode with AwaitApprove=true so user can click Approve later or send follow-up feedback.
 	}

@@ -49,6 +49,9 @@ func TestGoogleAIUltraAuthIsOAuthOnly(t *testing.T) {
 	if auth.OAuth == nil || !auth.OAuth.IsSubscription {
 		t.Fatalf("OAuth = %+v, want the plan's subscription sign-in", auth.OAuth)
 	}
+	if auth.OAuth.SignedInLabel != "Google AI Ultra plan connected" {
+		t.Fatalf("SignedInLabel = %q, want %q", auth.OAuth.SignedInLabel, "Google AI Ultra plan connected")
+	}
 	provider, ok := GetOAuthProvider(string(KnownProviderGoogleAIUltra))
 	if !ok {
 		t.Fatal("the plan has no auth provider in the registry")

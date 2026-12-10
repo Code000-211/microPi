@@ -715,8 +715,8 @@ func GoogleAIUltraModels() []*Model {
 	return models
 }
 
-// GoogleAIUltraProvider builds the ModelsProvider for the Google AI Ultra plan.
-// Not part of BuiltinProviders(); apps register it with their own Google OAuth client.
+// GoogleAIUltraProvider builds a standalone ModelsProvider for the Google AI Ultra plan with an
+// explicit Google OAuth client.
 func GoogleAIUltraProvider(client GoogleAIUltraClient) *ModelsProvider {
 	models := GoogleAIUltraModels()
 	anyModels := make([]AnyModel, len(models))

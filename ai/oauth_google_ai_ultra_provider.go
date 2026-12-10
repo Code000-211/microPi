@@ -22,22 +22,38 @@ func (p GoogleAIUltraOAuthProvider) IsSubscription() bool                { retur
 func (p GoogleAIUltraOAuthProvider) UsesCallbackServer() bool            { return true }
 func (p GoogleAIUltraOAuthProvider) GetAPIKey(c OAuthCredentials) string { return c.Access }
 
-// Login runs the Google AI Ultra plan sign-in.
+// Login runs the Google AI Ultra plan sign-in without cancellation. Prefer LoginContext.
 func (p GoogleAIUltraOAuthProvider) Login(callbacks OAuthLoginCallbacks) (OAuthCredentials, error) {
-	credential, err := loginGoogleAIUltra(context.Background(), p.oauthClient(), googleAIUltraInteraction(callbacks))
+	return p.LoginContext(context.Background(), callbacks)
+}
+
+// LoginContext runs the Google AI Ultra plan sign-in with cancellation.
+func (p GoogleAIUltraOAuthProvider) LoginContext(ctx context.Context, callbacks OAuthLoginCallbacks) (OAuthCredentials, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	credential, err := loginGoogleAIUltra(ctx, p.oauthClient(), googleAIUltraInteraction(callbacks))
 	if err != nil {
 		return OAuthCredentials{}, err
 	}
 	return googleAIUltraOAuthCredentials(credential)
 }
 
-// RefreshToken refreshes a stored Google AI Ultra plan credential.
+// RefreshToken refreshes a stored Google AI Ultra plan credential without cancellation. Prefer RefreshTokenContext.
 func (p GoogleAIUltraOAuthProvider) RefreshToken(creds OAuthCredentials) (OAuthCredentials, error) {
+	return p.RefreshTokenContext(context.Background(), creds)
+}
+
+// RefreshTokenContext refreshes a stored Google AI Ultra plan credential with cancellation.
+func (p GoogleAIUltraOAuthProvider) RefreshTokenContext(ctx context.Context, creds OAuthCredentials) (OAuthCredentials, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	credential, err := credentialFromOAuth(creds)
 	if err != nil {
 		return OAuthCredentials{}, err
 	}
-	refreshed, err := refreshGoogleAIUltra(context.Background(), p.oauthClient(), credential)
+	refreshed, err := refreshGoogleAIUltra(ctx, p.oauthClient(), credential)
 	if err != nil {
 		return OAuthCredentials{}, err
 	}

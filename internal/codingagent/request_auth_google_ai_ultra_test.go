@@ -27,18 +27,12 @@ func TestRequestAuthRuntimeComposesTheGoogleAIUltraPlan(t *testing.T) {
 	if provider.Auth.APIKey != nil {
 		t.Fatal("the plan gained an API-key method")
 	}
-	models := runtimeModelsOf(provider)
-	if len(models) == 0 {
+	if len(provider.models) == 0 {
 		t.Fatal("the plan lists no models")
 	}
-	for _, model := range models {
+	for _, model := range provider.models {
 		if model.Provider != string(ai.KnownProviderGoogleAIUltra) {
 			t.Fatalf("model %s belongs to %s", model.ID, model.Provider)
 		}
 	}
-}
-
-// runtimeModelsOf lists a composed provider's models.
-func runtimeModelsOf(provider *RuntimeProvider) []RuntimeModel {
-	return provider.models
 }

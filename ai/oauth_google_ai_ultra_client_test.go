@@ -1,6 +1,9 @@
 package ai
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -53,5 +56,84 @@ func TestGoogleAIUltraOAuthProviderDescribesThePlan(t *testing.T) {
 	var registered OAuthProviderInterface = provider
 	if key := registered.GetAPIKey(OAuthCredentials{Access: "token"}); key != "token" {
 		t.Fatalf("api key = %q", key)
+	}
+}
+
+// µPi: guards that Google AI Ultra's DPoP key, nonce, and email extra fields survive the
+// Credential -> OAuthCredentials -> Credential roundtrip used by Login and RefreshToken.
+func TestGoogleAIUltraOAuthCredentialsPreserveDPoPFields(t *testing.T) {
+	jwk, err := createGoogleAIUltraDPoPKey()
+	if err != nil {
+		t.Fatalf("createGoogleAIUltraDPoPKey: %v", err)
+	}
+	jwkRaw, err := json.Marshal(jwk)
+	if err != nil {
+		t.Fatalf("marshal jwk: %v", err)
+	}
+	orig := Credential{
+		Type:    CredentialOAuth,
+		Access:  "access-1",
+		Refresh: "refresh-1",
+		Expires: 4102444800000,
+		Extra: map[string]json.RawMessage{
+			"dpopKey":   jwkRaw,
+			"dpopNonce": json.RawMessage(`"nonce-abc"`),
+			"email":     json.RawMessage(`"user@example.com"`),
+		},
+	}
+
+	oauthCreds, err := googleAIUltraOAuthCredentials(orig)
+	if err != nil {
+		t.Fatalf("googleAIUltraOAuthCredentials: %v", err)
+	}
+	roundtripped, err := credentialFromOAuth(oauthCreds)
+	if err != nil {
+		t.Fatalf("credentialFromOAuth: %v", err)
+	}
+	if roundtripped.Access != orig.Access || roundtripped.Refresh != orig.Refresh || roundtripped.Expires != orig.Expires {
+		t.Fatalf("core fields changed: got %+v, want %+v", roundtripped, orig)
+	}
+	var gotJWK googleAIUltraECPrivateJWK
+	if err := json.Unmarshal(roundtripped.Extra["dpopKey"], &gotJWK); err != nil {
+		t.Fatalf("unmarshal dpopKey: %v", err)
+	}
+	if gotJWK != jwk {
+		t.Fatalf("dpopKey = %+v, want %+v", gotJWK, jwk)
+	}
+	if got := string(roundtripped.Extra["dpopNonce"]); got != `"nonce-abc"` {
+		t.Fatalf("dpopNonce = %s, want %q", got, "nonce-abc")
+	}
+	if got := string(roundtripped.Extra["email"]); got != `"user@example.com"` {
+		t.Fatalf("email = %s, want %q", got, "user@example.com")
+	}
+}
+
+// µPi: guards that LoginContext and RefreshTokenContext respect context cancellation.
+func TestGoogleAIUltraOAuthProviderRespectsContextCancellation(t *testing.T) {
+	provider := GoogleAIUltraOAuthProvider{Client: DefaultGoogleAIUltraClient()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := provider.LoginContext(ctx, OAuthLoginCallbacks{}); err == nil || (!errors.Is(err, context.Canceled) && err.Error() != "Login cancelled") {
+		t.Fatalf("LoginContext with canceled ctx = %v, want cancellation error", err)
+	}
+
+	jwk, err := createGoogleAIUltraDPoPKey()
+	if err != nil {
+		t.Fatalf("createGoogleAIUltraDPoPKey: %v", err)
+	}
+	jwkRaw, _ := json.Marshal(jwk)
+	creds, err := googleAIUltraOAuthCredentials(Credential{
+		Type:    CredentialOAuth,
+		Access:  "old-access",
+		Refresh: "old-refresh",
+		Expires: 1,
+		Extra:   map[string]json.RawMessage{"dpopKey": jwkRaw},
+	})
+	if err != nil {
+		t.Fatalf("googleAIUltraOAuthCredentials: %v", err)
+	}
+	if _, err := provider.RefreshTokenContext(ctx, creds); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RefreshTokenContext with canceled ctx = %v, want context.Canceled", err)
 	}
 }

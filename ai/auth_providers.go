@@ -461,6 +461,11 @@ var builtinOAuthLoginLabels = map[string]string{
 	"google-ai-ultra": "Sign in with Google (AI Ultra)",
 }
 
+// µPi: provider-owned post-login confirmation labels from lazyOAuth metadata.
+var builtinOAuthSignedInLabels = map[string]string{
+	"google-ai-ultra": "Google AI Ultra plan connected",
+}
+
 // OAuthProviderAuth returns the OAuth auth method for a provider registered
 // in the OAuth provider registry.
 func OAuthProviderAuth(providerID string) (*OAuthAuth, bool) {
@@ -478,6 +483,7 @@ func oauthProviderAuth(providerID string, provider OAuthProviderInterface) *OAut
 	if label, ok := builtinOAuthLoginLabels[providerID]; ok {
 		loginLabel = label
 	}
+	signedInLabel := builtinOAuthSignedInLabels[providerID]
 	if builtin, ok := builtinOAuthNames[providerID]; ok {
 		name, subscription = builtin.name, builtin.subscription
 	} else if flagged, ok := provider.(OAuthSubscriptionProvider); ok {
@@ -485,10 +491,11 @@ func oauthProviderAuth(providerID string, provider OAuthProviderInterface) *OAut
 		subscription = flagged.IsSubscription()
 	}
 	// providers/openai.ts:14 and its siblings advertise OAuth through lazyOAuth: the flow is built on the first login, refresh or toAuth call.
-	auth := LazyOAuth(LazyOAuthInput{Name: name, IsSubscription: subscription, LoginLabel: loginLabel, Load: func() (*OAuthAuth, error) {
+	auth := LazyOAuth(LazyOAuthInput{Name: name, IsSubscription: subscription, LoginLabel: loginLabel, SignedInLabel: signedInLabel, Load: func() (*OAuthAuth, error) {
 		return &OAuthAuth{
 			Name:           name,
 			LoginLabel:     loginLabel,
+			SignedInLabel:  signedInLabel,
 			IsSubscription: subscription,
 			Login:          oauthNativeLogin(provider),
 			Refresh:        oauthRefresh(provider),

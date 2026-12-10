@@ -75,6 +75,8 @@ func directSimpleAPIKey(meta ProviderMetadata, options StreamOptions) (string, e
 		return "", nil
 	case APIAnthropicMessages:
 		allowed = []string{"authorization", "x-api-key", "cf-aig-authorization"}
+	case APIGoogleInteractions:
+		allowed = []string{"authorization"}
 	case APIOpenAICompletions, APIOpenAIResponses:
 		allowed = []string{"authorization", "cf-aig-authorization"}
 	}
@@ -84,7 +86,7 @@ func directSimpleAPIKey(meta ProviderMetadata, options StreamOptions) (string, e
 		}
 		for _, accepted := range allowed {
 			if strings.EqualFold(name, accepted) {
-				if meta.API == APIAnthropicMessages {
+				if meta.API == APIAnthropicMessages || meta.API == APIGoogleInteractions {
 					return "", nil
 				}
 				return "unused", nil
@@ -132,6 +134,8 @@ func directAPIProviderFor(api API, model *Model, key string, env ProviderEnv) (P
 		return NewGoogleProvider(GoogleConfig{ModelMetadata: model, APIKey: key, Model: model.ID, ProviderID: meta.ProviderID, BaseURL: meta.BaseURL, ExtraHeaders: meta.Headers, ThinkingLevelMap: model.ThinkingLevelMap}), nil
 	case APIGoogleVertex:
 		return NewGoogleVertexAPIProvider(GoogleVertexConfig{ModelMetadata: model, APIKey: key, Model: model.ID, ProviderID: meta.ProviderID, BaseURL: meta.BaseURL, Headers: meta.Headers, ThinkingLevelMap: model.ThinkingLevelMap})
+	case APIGoogleInteractions:
+		return NewGoogleInteractionsProvider(GoogleInteractionsConfig{ModelMetadata: model, APIKey: key, Model: model.ID, ProviderID: meta.ProviderID, BaseURL: meta.BaseURL, ExtraHeaders: meta.Headers, ThinkingLevelMap: model.ThinkingLevelMap}), nil
 	case APIMistralConversations:
 		return NewMistralAPIProvider(MistralConfig{ModelMetadata: model, APIKey: key, Model: model.ID, ProviderID: meta.ProviderID, BaseURL: meta.BaseURL, ExtraHeaders: meta.Headers, Reasoning: meta.Reasoning})
 	default:
@@ -142,7 +146,7 @@ func directAPIProviderFor(api API, model *Model, key string, env ProviderEnv) (P
 // directAPIKnown reports whether directAPIProviderFor builds a provider for api: the cases of its switch.
 func directAPIKnown(api API) bool {
 	switch api {
-	case APIAnthropicMessages, APIOpenAICompletions, APIOpenAIResponses, APIAzureOpenAIResponses, APIOpenAICodexResponses, APIBedrockConverseStream, APIGoogleGenerativeAI, APIGoogleVertex, APIMistralConversations:
+	case APIAnthropicMessages, APIOpenAICompletions, APIOpenAIResponses, APIAzureOpenAIResponses, APIOpenAICodexResponses, APIBedrockConverseStream, APIGoogleGenerativeAI, APIGoogleVertex, APIGoogleInteractions, APIMistralConversations:
 		return true
 	}
 	return false

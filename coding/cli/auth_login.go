@@ -89,6 +89,13 @@ func RunAuthLogin(ctx context.Context, args []string, options AuthLoginOptions) 
 		terminal.Error(message)
 		return 1
 	}
+	actionLabel := "Saved API key for " + provider.Name
+	if authType == ai.CredentialOAuth {
+		actionLabel = "Logged in to " + provider.Name
+		if provider.Auth.OAuth != nil && provider.Auth.OAuth.SignedInLabel != "" {
+			actionLabel = provider.Auth.OAuth.SignedInLabel
+		}
+	}
 	_, err := modelRuntime.Login(ctx, provider.ID, authType, createLoginInteraction(provider.ID, authType, request, terminal),
 		ai.LoginOptions{GetDeviceID: options.GetDeviceID})
 	// The login that ends with ctx leaves its prompt behind (settlingTerminal): nothing goes on, prints or ends the command until the prompt has given the terminal back.
@@ -96,7 +103,7 @@ func RunAuthLogin(ctx context.Context, args []string, options AuthLoginOptions) 
 	if err != nil {
 		message := err.Error()
 		if _, ok := errors.AsType[*codingagent.CredentialSynchronizationError](err); ok {
-			terminal.Error("Logged in to " + provider.Name + ", but local model state could not be synchronized: " + message)
+			terminal.Error(actionLabel + ", but local model state could not be synchronized: " + message)
 		} else if ctx.Err() != nil || message == errLoginCancelled.Error() { //portlint:allow erroridentity Pi compares the message (auth-login.ts:78 `message === "Login cancelled"`): providers, extension subprocesses and the OAuth callback server each build their own "Login cancelled" error, so there is no shared identity to match
 			terminal.Error("Login cancelled.")
 		} else {
@@ -105,11 +112,7 @@ func RunAuthLogin(ctx context.Context, args []string, options AuthLoginOptions) 
 		return 1
 	}
 
-	if authType == ai.CredentialOAuth {
-		terminal.Write("Logged in to " + provider.Name + ". Credentials saved to " + authJSONPath(options.AgentDir))
-	} else {
-		terminal.Write("Saved API key for " + provider.Name + ". Credentials saved to " + authJSONPath(options.AgentDir))
-	}
+	terminal.Write(actionLabel + ". Credentials saved to " + authJSONPath(options.AgentDir))
 	refreshProviderCatalog(ctx, provider, modelRuntime, terminal)
 	if provider.ID == ai.RadiusProviderID {
 		configureRadiusMcpServer(provider, options)

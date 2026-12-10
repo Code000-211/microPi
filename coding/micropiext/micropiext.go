@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
@@ -24,6 +25,7 @@ var BuiltInNames = []string{
 	workflows.ExtensionName,
 	memoryext.ExtensionName,
 	radianceext.ExtensionName,
+	string(ai.KnownProviderGoogleAIUltra),
 }
 
 // BuiltInExtensions returns microPi's native built-in extension factories for cli.MainOptions
@@ -34,6 +36,15 @@ func BuiltInExtensions() []extension.InlineExtension {
 		workflows.InlineExtension(),
 		memoryext.InlineExtension(),
 		radianceext.InlineExtension(),
+		extension.NamedInlineExtension{
+			Name:        string(ai.KnownProviderGoogleAIUltra),
+			Replaceable: true,
+			Builtin:     true,
+			Factory: func(pi extension.API) error {
+				pi.RegisterNativeProvider(ai.GoogleAIUltraProvider(ai.DefaultGoogleAIUltraClient()))
+				return nil
+			},
+		},
 	}
 }
 

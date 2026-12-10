@@ -36,12 +36,21 @@ func (m *InteractiveMode) synchronizeLoginCredential(ctx context.Context, provid
 	if redact == nil {
 		redact = func(text string) string { return text }
 	}
-	actionLabel := "Logged in to " + providerName
+	actionLabel := m.oauthSignedInLabel(providerID, providerName)
 	if authType == ai.CredentialAPIKey {
 		actionLabel = "Saved API key for " + providerName
 	}
 	m.showError(redact(actionLabel + ", but local model state could not be synchronized: " + err.Error()))
 	return true
+}
+
+func (m *InteractiveMode) oauthSignedInLabel(providerID, providerName string) string {
+	if m.opts.ModelRegistry != nil {
+		if p := m.opts.ModelRegistry.GetProvider(providerID); p != nil && p.Auth.OAuth != nil && p.Auth.OAuth.SignedInLabel != "" {
+			return p.Auth.OAuth.SignedInLabel
+		}
+	}
+	return "Logged in to " + providerName
 }
 
 // completeProviderAuthentication completes local selection before starting the bounded catalog refresh. Deferred selection never replaces a model or session chosen during that refresh. authPath is the credential store's reported location; an empty path uses the ordinary auth.json store.
@@ -54,7 +63,7 @@ func (m *InteractiveMode) completeProviderAuthentication(providerID, providerNam
 	if authPath == "" {
 		authPath = filepath.Join(m.opts.AgentDir, "auth.json")
 	}
-	actionLabel := "Logged in to " + providerName
+	actionLabel := m.oauthSignedInLabel(providerID, providerName)
 	if authType == ai.CredentialAPIKey {
 		actionLabel = "Saved API key for " + providerName
 	}

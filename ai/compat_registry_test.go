@@ -112,7 +112,8 @@ func TestCompatRegistryOrderReplacementAndReset(t *testing.T) {
 		}
 		return out
 	}
-	builtin := []API{APIAnthropicMessages, APIOpenAICompletions, APIOpenAIResponses, APIOpenAICodexResponses, APIAzureOpenAIResponses, APIGoogleGenerativeAI, APIGoogleVertex, APIMistralConversations, APIBedrockConverseStream, APIPiMessages}
+	// µPi (earendil-works/pi#12614): includes APIGoogleInteractions right after APIGoogleVertex.
+	builtin := []API{APIAnthropicMessages, APIOpenAICompletions, APIOpenAIResponses, APIOpenAICodexResponses, APIAzureOpenAIResponses, APIGoogleGenerativeAI, APIGoogleVertex, APIGoogleInteractions, APIMistralConversations, APIBedrockConverseStream, APIPiMessages}
 	resetCompatRegistry(t)
 	if got := apis(); !slices.Equal(got, builtin) {
 		t.Fatalf("built-in order = %v", got)

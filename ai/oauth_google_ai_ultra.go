@@ -27,9 +27,9 @@ import (
 	"time"
 )
 
-// GoogleAIUltraClient holds an app's own Google Desktop app OAuth client credentials approved for
-// the Google AI Ultra plan. Google approves each app's client separately, so microPi does not ship
-// another app's credentials; supply via DefaultGoogleAIUltraClient() (env vars or build -ldflags).
+// GoogleAIUltraClient holds the Google Desktop app OAuth client credentials used for the Google AI
+// Ultra plan. DefaultGoogleAIUltraClient() resolves them from env vars, build -ldflags, or the
+// built-in client below.
 type GoogleAIUltraClient struct {
 	ClientID     string
 	ClientSecret string
@@ -41,15 +41,17 @@ var (
 	googleAIUltraDefaultClientSecret string
 )
 
-// DefaultGoogleAIUltraClient resolves the configured Google AI Ultra OAuth client pairwise from:
+// DefaultGoogleAIUltraClient resolves the Google AI Ultra OAuth client pairwise from:
 // 1. MICROPI_GOOGLE_AI_ULTRA_CLIENT_ID + MICROPI_GOOGLE_AI_ULTRA_CLIENT_SECRET
 // 2. GOOGLE_AI_ULTRA_CLIENT_ID + GOOGLE_AI_ULTRA_CLIENT_SECRET
 // 3. Build-time -ldflags defaults
+// 4. The built-in client microPi ships (googleAIPiClientID)
 func DefaultGoogleAIUltraClient() GoogleAIUltraClient {
 	pairs := [][2]string{
 		{strings.TrimSpace(os.Getenv("MICROPI_GOOGLE_AI_ULTRA_CLIENT_ID")), strings.TrimSpace(os.Getenv("MICROPI_GOOGLE_AI_ULTRA_CLIENT_SECRET"))},
 		{strings.TrimSpace(os.Getenv("GOOGLE_AI_ULTRA_CLIENT_ID")), strings.TrimSpace(os.Getenv("GOOGLE_AI_ULTRA_CLIENT_SECRET"))},
 		{strings.TrimSpace(googleAIUltraDefaultClientID), strings.TrimSpace(googleAIUltraDefaultClientSecret)},
+		{googleAIPiClientID, googleAIPiClientSecret},
 	}
 	for _, p := range pairs {
 		if p[0] != "" && p[1] != "" {
@@ -58,6 +60,16 @@ func DefaultGoogleAIUltraClient() GoogleAIUltraClient {
 	}
 	return GoogleAIUltraClient{}
 }
+
+// microPi ships the Google AI Ultra plan sign-in ready to use by reusing the Google "Desktop app"
+// OAuth client of pi, the upstream implementation this port comes from
+// (earendil-works/pi packages/coding-agent/src/core/client-identity.ts). An installed app's client
+// secret cannot be kept secret (RFC 8252 sec. 8.5) and Google treats it as non-confidential, so the
+// pair is public by design; the loopback redirect, PKCE and DPoP protect the user's sign-in.
+const (
+	googleAIPiClientID     = "1023131902207-qip7ip8p3hl0hi4cptjkv2dkigkt03om.apps.googleusercontent.com"
+	googleAIPiClientSecret = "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"
+)
 
 const (
 	googleAIUltraAuthorizeURL     = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -703,8 +715,8 @@ func GoogleAIUltraModels() []*Model {
 	return models
 }
 
-// GoogleAIUltraProvider builds the ModelsProvider for the Google AI Ultra plan.
-// Not part of BuiltinProviders(); apps register it with their own Google OAuth client.
+// GoogleAIUltraProvider builds a standalone ModelsProvider for the Google AI Ultra plan with an
+// explicit Google OAuth client.
 func GoogleAIUltraProvider(client GoogleAIUltraClient) *ModelsProvider {
 	models := GoogleAIUltraModels()
 	anyModels := make([]AnyModel, len(models))

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 	"github.com/MichaelKinsy/PiG/internal/ownerfile"
 )
 
@@ -167,11 +168,21 @@ func validateStandaloneReceipt(exe string) error {
 	if InstalledPigVersion == "" {
 		return fmt.Errorf("running PiG release identity is unavailable")
 	}
-	if receipt.PigVersion != InstalledPigVersion {
+	// µPi: install.sh and µPi self-updates record MicroPiVersion in pig-version, while PiG tests
+	// record InstalledPigVersion (PigVersion). Accept MicroPiVersion when running the real binary.
+	versionMatches := receipt.PigVersion == InstalledPigVersion ||
+		(InstalledPigVersion == pigversion.PigVersion && receipt.PigVersion == pigversion.MicroPiVersion)
+	if !versionMatches {
 		return fmt.Errorf("standalone receipt release %s does not match running PiG %s", receipt.PigVersion, InstalledPigVersion)
 	}
-	if receipt.UpdateSource != UpdateSourceURL() {
-		return fmt.Errorf("standalone receipt update source %s does not match configured source %s", receipt.UpdateSource, UpdateSourceURL())
+	// µPi: when no explicit update URL or sidecar is configured, upi self-update uses
+	// MicroPiReleasesAPIBase, so standalone receipts bind to it.
+	expectedSource := UpdateSourceURL()
+	if expectedSource == "" {
+		expectedSource = MicroPiReleasesAPIBase
+	}
+	if receipt.UpdateSource != expectedSource {
+		return fmt.Errorf("standalone receipt update source %s does not match configured source %s", receipt.UpdateSource, expectedSource)
 	}
 	transportCA, err := readUpdateTransportCA()
 	if err != nil {

@@ -24,7 +24,7 @@ func (p GoogleAIUltraOAuthProvider) GetAPIKey(c OAuthCredentials) string { retur
 
 // Login runs the Google AI Ultra plan sign-in.
 func (p GoogleAIUltraOAuthProvider) Login(callbacks OAuthLoginCallbacks) (OAuthCredentials, error) {
-	credential, err := loginGoogleAIUltra(context.Background(), p.Client, googleAIUltraInteraction(callbacks))
+	credential, err := loginGoogleAIUltra(context.Background(), p.oauthClient(), googleAIUltraInteraction(callbacks))
 	if err != nil {
 		return OAuthCredentials{}, err
 	}
@@ -37,11 +37,20 @@ func (p GoogleAIUltraOAuthProvider) RefreshToken(creds OAuthCredentials) (OAuthC
 	if err != nil {
 		return OAuthCredentials{}, err
 	}
-	refreshed, err := refreshGoogleAIUltra(context.Background(), p.Client, credential)
+	refreshed, err := refreshGoogleAIUltra(context.Background(), p.oauthClient(), credential)
 	if err != nil {
 		return OAuthCredentials{}, err
 	}
 	return googleAIUltraOAuthCredentials(refreshed)
+}
+
+// oauthClient resolves the OAuth client when a flow runs, so a program that sets the client through
+// the environment after start — and the registry's zero-value entry — use the same client.
+func (p GoogleAIUltraOAuthProvider) oauthClient() GoogleAIUltraClient {
+	if p.Client.ClientID != "" && p.Client.ClientSecret != "" {
+		return p.Client
+	}
+	return DefaultGoogleAIUltraClient()
 }
 
 // googleAIUltraInteraction presents the plan's sign-in through OAuthLoginCallbacks.

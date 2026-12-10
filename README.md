@@ -481,6 +481,22 @@ Melious lists that are not built in are added. Without a connection, the built-i
 </details>
 
 <details>
+<summary><b>Google AI Ultra plan</b>: sign in with an AI Ultra subscription</summary>
+
+### Google AI Ultra plan
+
+Provider `google-ai-ultra` is part of the bundled catalog, with the plan's four models (`gemini-4-hydrogen` as
+default, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) and an OAuth subscription sign-in, so
+`upi login google-ai-ultra`, `/login` and `upi --list-models` see it like any other provider. Calls go through the
+`google-interactions` API. µPi ships the same Google "Desktop app" OAuth client as pi, so the sign-in needs no setup:
+an installed app's client secret cannot be kept secret (RFC 8252 sec. 8.5) and Google treats it as
+non-confidential, while the loopback redirect, PKCE and DPoP protect the sign-in. A Google Cloud Desktop app client
+of your own overrides it with `MICROPI_GOOGLE_AI_ULTRA_CLIENT_ID` and `MICROPI_GOOGLE_AI_ULTRA_CLIENT_SECRET` (or
+`GOOGLE_AI_ULTRA_CLIENT_ID` and `GOOGLE_AI_ULTRA_CLIENT_SECRET`).
+
+</details>
+
+<details>
 <summary><b>Switches</b>: every setting and variable</summary>
 
 ### Switches

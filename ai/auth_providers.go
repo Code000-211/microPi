@@ -439,13 +439,15 @@ var builtinOAuthNames = map[string]struct {
 }{
 	"anthropic":      {"Anthropic (Claude Pro/Max)", true},
 	"github-copilot": {"GitHub Copilot", true},
-	"kimi-coding":    {"Kimi Code (subscription)", true},
-	"meta":           {"Meta (Muse subscription)", true},
-	"openai":         {OpenAIChatGPTOAuthName, true},
-	"openai-codex":   {"OpenAI (ChatGPT Plus/Pro)", true},
-	"openrouter":     {"OpenRouter OAuth", false},
-	"radius":         {"Radius", false},
-	"xai":            {"xAI (Grok/X subscription)", true},
+	// µPi: the Google AI Ultra plan signs in as a subscription, like pi's lazyOAuth entry.
+	"google-ai-ultra": {"Google AI Ultra plan", true},
+	"kimi-coding":     {"Kimi Code (subscription)", true},
+	"meta":            {"Meta (Muse subscription)", true},
+	"openai":          {OpenAIChatGPTOAuthName, true},
+	"openai-codex":    {"OpenAI (ChatGPT Plus/Pro)", true},
+	"openrouter":      {"OpenRouter OAuth", false},
+	"radius":          {"Radius", false},
+	"xai":             {"xAI (Grok/X subscription)", true},
 }
 
 // Provider-owned labels from the matching packages/ai/src/providers/*.ts lazyOAuth metadata.
@@ -455,6 +457,8 @@ var builtinOAuthLoginLabels = map[string]string{
 	"kimi-coding": "Sign in with Kimi Code",
 	"meta":        "Sign in with Meta",
 	"xai":         "Sign in with SuperGrok or X Premium",
+	// µPi: the label pi's catalog provider shows for the plan.
+	"google-ai-ultra": "Sign in with Google (AI Ultra)",
 }
 
 // OAuthProviderAuth returns the OAuth auth method for a provider registered
@@ -526,7 +530,9 @@ var builtinAPIKeyAuthMethods = map[string]func() *APIKeyAuth{
 	"cloudflare-ai-gateway": cloudflareAIGatewayAuth,
 	"cloudflare-workers-ai": cloudflareWorkersAIAuth,
 	"google-vertex":         vertexAuth,
-	"openai-codex":          func() *APIKeyAuth { return nil },
+	// µPi: the Google AI Ultra plan signs in with an account, so it has no API-key method.
+	"google-ai-ultra": func() *APIKeyAuth { return nil },
+	"openai-codex":    func() *APIKeyAuth { return nil },
 }
 
 func newBuiltinAPIKeyAuth(providerID string) (*APIKeyAuth, bool) {

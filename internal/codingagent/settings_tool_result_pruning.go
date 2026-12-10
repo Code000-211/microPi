@@ -27,33 +27,40 @@ func DefaultToolResultPruningConfig() ToolResultPruningConfig {
 // least its minimum (0, or 1 for keepRecent) is the default, and an enabled that is null or absent is the default (µPi
 // settings-manager.ts getToolResultPruningSettings).
 func (sm *SettingsManager) GetToolResultPruningSettings() ToolResultPruningConfig {
-	result := DefaultToolResultPruningConfig()
+	cfg, _, _ := sm.GetToolResultPruningSettingsWithExplicit()
+	return cfg
+}
+
+// GetToolResultPruningSettingsWithExplicit returns GetToolResultPruningSettings along with whether
+// triggerTokens and keepRecent were explicitly configured by the user.
+func (sm *SettingsManager) GetToolResultPruningSettingsWithExplicit() (result ToolResultPruningConfig, triggerExplicit, keepRecentExplicit bool) {
+	result = DefaultToolResultPruningConfig()
 	sm.mu.RLock()
 	raw, ok := sm.merged.extra["toolResultPruning"]
 	sm.mu.RUnlock()
 	if !ok {
-		return result
+		return result, false, false
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
-		return result
+		return result, false, false
 	}
 	if value := fields["enabled"]; !isNullish(value) {
 		result.Enabled = jsTruthy(value)
 	}
-	count := func(name string, fallback, least int) int {
+	count := func(name string, fallback, least int) (int, bool) {
 		var value any
 		if json.Unmarshal(fields[name], &value) != nil {
-			return fallback
+			return fallback, false
 		}
 		number, ok := value.(float64)
 		if !ok || math.Trunc(number) != number || math.Abs(number) > 1<<53-1 || number < float64(least) {
-			return fallback
+			return fallback, false
 		}
-		return int(number)
+		return int(number), true
 	}
-	result.TriggerTokens = count("triggerTokens", result.TriggerTokens, 0)
-	result.KeepRecent = count("keepRecent", result.KeepRecent, 1)
-	result.MinChars = count("minChars", result.MinChars, 0)
-	return result
+	result.TriggerTokens, triggerExplicit = count("triggerTokens", result.TriggerTokens, 0)
+	result.KeepRecent, keepRecentExplicit = count("keepRecent", result.KeepRecent, 1)
+	result.MinChars, _ = count("minChars", result.MinChars, 0)
+	return result, triggerExplicit, keepRecentExplicit
 }

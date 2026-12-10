@@ -712,9 +712,15 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 			}
 			// upstream: agent-session.ts:1683-1706 (_installHiddenDeclarationsProjection) runs before convertToLlm.
 			messages = sess.hideDeclarations(messages)
-			// µPi: the toolResultPruning settings of settings.json (sdk.ts convertToLlmWithBlockImages, getToolResultPruningSettings).
+			// µPi: the toolResultPruning settings of settings.json, scaled to 70% of the compaction threshold.
 			beforePrune := messages
-			messages = compaction.PruneToolResults(messages, svcs.SettingsManager().GetToolResultPruningSettings())
+			var pruningSettings compaction.ToolResultPruningSettings
+			if sess != nil {
+				pruningSettings = sess.effectiveToolResultPruningSettings()
+			} else {
+				pruningSettings = svcs.SettingsManager().GetToolResultPruningSettings()
+			}
+			messages = compaction.PruneToolResults(messages, pruningSettings)
 			// µPi: M3↔M4 — invalidate read-dedup history residency whenever tool results are pruned (keeps HasBeenRead intact).
 			if len(messages) > 0 && len(beforePrune) > 0 && &messages[0] != &beforePrune[0] {
 				if sess != nil && sess.fileTracker != nil {
@@ -4225,7 +4231,7 @@ func (s *Session) checkCompactionDecision(ctx context.Context, assistantMsg *age
 		directContextTokens = agent.CalculateContextTokens(*assistantMsg.Usage)
 	}
 	// µPi (8f722e90): what the next request sends: tool-result pruning may clear more of it than of the last one.
-	pruning := s.SettingsManager().GetToolResultPruningSettings()
+	pruning := s.effectiveToolResultPruningSettings()
 	switch {
 	case projection.HasContextEdits:
 		estimate := compaction.EstimateProjectedContextTokens(projection, branch)

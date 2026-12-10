@@ -28,6 +28,40 @@ func DefaultToolResultPruningSettings() ToolResultPruningSettings {
 	return codingagent.DefaultToolResultPruningConfig()
 }
 
+const (
+	adaptivePruningThresholdPct    = 70
+	adaptivePruningLargeCtxWindow  = 128_000
+	adaptivePruningLargeKeepRecent = 16
+)
+
+// EffectiveToolResultPruningSettings scales the default pruning trigger to 70% of the active
+// model's compaction threshold (GetCompactionThreshold, respecting both ReserveTokens and
+// MaxContextTokens, falling back to 70% of ContextWindow if threshold <= 0) and uses KeepRecent=16
+// when the effective context budget is at least 128k tokens. Explicit triggerTokens / keepRecent
+// overrides in settings.json always win.
+// µPi: adaptive high-watermark tool-result pruning.
+func EffectiveToolResultPruningSettings(settings ToolResultPruningSettings, triggerExplicit, keepRecentExplicit bool, model *ai.Model, compSettings CompactionSettings) ToolResultPruningSettings {
+	if !settings.Enabled || model == nil || model.Capabilities.ContextWindow <= 0 {
+		return settings
+	}
+	ctxWin := model.Capabilities.ContextWindow
+	if !triggerExplicit {
+		threshold := GetCompactionThreshold(ctxWin, compSettings)
+		if threshold <= 0 {
+			threshold = ctxWin
+		}
+		settings.TriggerTokens = threshold * adaptivePruningThresholdPct / 100
+	}
+	effectiveWin := ctxWin
+	if compSettings.MaxContextTokens > 0 {
+		effectiveWin = min(effectiveWin, compSettings.MaxContextTokens)
+	}
+	if !keepRecentExplicit && effectiveWin >= adaptivePruningLargeCtxWindow && settings.KeepRecent < adaptivePruningLargeKeepRecent {
+		settings.KeepRecent = adaptivePruningLargeKeepRecent
+	}
+	return settings
+}
+
 // toolResultOf returns msg as a tool result message.
 func toolResultOf(msg ai.Message) (ai.ToolResultMessage, bool) {
 	switch m := msg.(type) {

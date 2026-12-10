@@ -188,3 +188,61 @@ func TestPruneToolResultsKeepsTheResultsTheModelHasNotSeen(t *testing.T) {
 		t.Fatalf("cleared %d results, want the 7 the model has seen", got)
 	}
 }
+
+// µPi: guards adaptive high-watermark tool-result pruning (70% of GetCompactionThreshold,
+// threshold <= 0 fallback to 70% of contextWindow, KeepRecent=16 on >=128k effective budget)
+// plus explicit settings.json overrides.
+func TestEffectiveToolResultPruningAdaptiveHighWatermark(t *testing.T) {
+	comp := DefaultCompactionSettings // ReserveTokens = 16384
+	cases := []struct {
+		name        string
+		ctxWin      int
+		reserve     int
+		maxCtx      int
+		wantTrigger int
+		wantKeep    int
+	}{
+		{"tiny 8k threshold<=0 fallback", 8_192, 16_384, 0, 8_192 * 70 / 100, 8},
+		{"small 32k", 32_000, 16_384, 0, (32_000 - 16_384) * 70 / 100, 8},
+		{"medium 64k", 64_000, 16_384, 0, (64_000 - 16_384) * 70 / 100, 8},
+		{"explicit reserveTokens=0", 64_000, 0, 0, 64_000 * 70 / 100, 8},
+		{"large 128k", 128_000, 16_384, 0, (128_000 - 16_384) * 70 / 100, 16},
+		{"200k", 200_000, 16_384, 0, (200_000 - 16_384) * 70 / 100, 16},
+		{"1M uncapped", 1_048_576, 16_384, 0, (1_048_576 - 16_384) * 70 / 100, 16},
+		{"1M capped at 128k", 1_048_576, 16_384, 128_000, 128_000 * 70 / 100, 16},
+		{"1M capped below 128k keeps KeepRecent=8", 1_048_576, 16_384, 100_000, 70_000, 8},
+	}
+	for _, tc := range cases {
+		m := &ai.Model{ID: tc.name, Capabilities: ai.ModelCapabilities{ContextWindow: tc.ctxWin}}
+		c := comp
+		c.ReserveTokens = tc.reserve
+		c.MaxContextTokens = tc.maxCtx
+		got := EffectiveToolResultPruningSettings(DefaultToolResultPruningSettings(), false, false, m, c)
+		if !got.Enabled || got.TriggerTokens != tc.wantTrigger || got.KeepRecent != tc.wantKeep {
+			t.Errorf("%s: got %+v, want TriggerTokens=%d KeepRecent=%d", tc.name, got, tc.wantTrigger, tc.wantKeep)
+		}
+	}
+
+	// Nil model, disabled pruning, or unknown context window keeps base settings.
+	if got := EffectiveToolResultPruningSettings(DefaultToolResultPruningSettings(), false, false, nil, comp); got.TriggerTokens != 40_000 || got.KeepRecent != 8 {
+		t.Fatalf("nil model changed defaults: %+v", got)
+	}
+	disabled := DefaultToolResultPruningSettings()
+	disabled.Enabled = false
+	if got := EffectiveToolResultPruningSettings(disabled, false, false, &ai.Model{Capabilities: ai.ModelCapabilities{ContextWindow: 200_000}}, comp); got.Enabled || got.TriggerTokens != 40_000 {
+		t.Fatalf("disabled pruning mutated: %+v", got)
+	}
+
+	// Partial & full explicit overrides (including explicit keepRecent=8 on >=128k model).
+	explicit := DefaultToolResultPruningSettings()
+	explicit.TriggerTokens = 55_000
+	explicit.KeepRecent = 8
+	got := EffectiveToolResultPruningSettings(explicit, true, true, &ai.Model{Capabilities: ai.ModelCapabilities{ContextWindow: 200_000}}, comp)
+	if got.TriggerTokens != 55_000 || got.KeepRecent != 8 {
+		t.Fatalf("explicit overrides were overwritten: %+v", got)
+	}
+	partial := EffectiveToolResultPruningSettings(DefaultToolResultPruningSettings(), false, true, &ai.Model{Capabilities: ai.ModelCapabilities{ContextWindow: 200_000}}, comp)
+	if partial.TriggerTokens != 128_000*70/100 || partial.KeepRecent != 8 {
+		t.Fatalf("partial keepRecent override failed: %+v", partial)
+	}
+}

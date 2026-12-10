@@ -34,6 +34,22 @@ func TestToolResultPruningSettingsWithDefaults(t *testing.T) {
 	}
 }
 
+// µPi: guards explicit triggerTokens/keepRecent detection even when values match defaults.
+func TestToolResultPruningSettingsWithExplicit(t *testing.T) {
+	_, trigExp, keepExp := settingsManagerOf(t, `{}`).GetToolResultPruningSettingsWithExplicit()
+	if trigExp || keepExp {
+		t.Fatalf("empty settings: triggerExplicit=%v keepRecentExplicit=%v, want false/false", trigExp, keepExp)
+	}
+	cfg, trigExp, keepExp := settingsManagerOf(t, `{"toolResultPruning":{"triggerTokens":40000,"keepRecent":8}}`).GetToolResultPruningSettingsWithExplicit()
+	if !trigExp || !keepExp || cfg.TriggerTokens != 40000 || cfg.KeepRecent != 8 {
+		t.Fatalf("explicit defaults: cfg=%+v triggerExplicit=%v keepRecentExplicit=%v", cfg, trigExp, keepExp)
+	}
+	cfg, trigExp, keepExp = settingsManagerOf(t, `{"toolResultPruning":{"triggerTokens":0,"keepRecent":0}}`).GetToolResultPruningSettingsWithExplicit()
+	if !trigExp || keepExp || cfg.TriggerTokens != 0 || cfg.KeepRecent != 8 {
+		t.Fatalf("zero values: cfg=%+v triggerExplicit=%v keepRecentExplicit=%v", cfg, trigExp, keepExp)
+	}
+}
+
 // µPi (710e4993): ports the maxContextTokens cases of compaction-window-scaling.test.ts that PiG's settings model has (it has no
 // thresholdPercent, summaryMaxTokens or window-scaled keepRecentTokens).
 func TestCompactionMaxContextTokensSetting(t *testing.T) {

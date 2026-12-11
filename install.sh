@@ -75,7 +75,60 @@ mkdir -p "$BIN_DIR"
 # Replaced by rename, so a running upi keeps its file.
 mv -f "$TMP/upi" "$BIN_DIR/upi.new" && mv -f "$BIN_DIR/upi.new" "$BIN_DIR/upi"
 
-printf 'Installed %s as %s\n' "$("$BIN_DIR/upi" --version 2>/dev/null)" "$BIN_DIR/upi"
+VER_LINE=$("$BIN_DIR/upi" --version 2>/dev/null || true)
+# Write owner-only standalone install receipt so `upi update` can verify ownership and update in place.
+if [ -n "${MICROPI_HOME:-}" ]; then
+	CONFIG_ROOT="$MICROPI_HOME"
+elif [ -n "${PIG_HOME:-}" ]; then
+	CONFIG_ROOT="$PIG_HOME"
+elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+	CONFIG_ROOT="$XDG_CONFIG_HOME/micropi"
+else
+	CONFIG_ROOT="$HOME/.micropi"
+fi
+case "$CONFIG_ROOT" in
+"~") CONFIG_ROOT="$HOME" ;;
+"~/"*) CONFIG_ROOT="$HOME/${CONFIG_ROOT#~/}" ;;
+esac
+EXE_PATH="$(CDPATH= cd -- "$BIN_DIR" >/dev/null && pwd -P)/upi"
+INSTALLED_VERSION=$(printf '%s\n' "$VER_LINE" | awk 'NR==1 {print $2; exit}')
+if [ -z "$INSTALLED_VERSION" ]; then
+	INSTALLED_VERSION="${VERSION#upi-v}"
+fi
+UPDATE_SOURCE=""
+for cand in "${MICROPI_UPDATE_URL:-}" "${PIG_UPDATE_URL:-}"; do
+	trimmed=$(printf '%s' "$cand" | tr -d '\r' | awk '{$1=$1; print}')
+	if [ -n "$trimmed" ]; then
+		UPDATE_SOURCE="$trimmed"
+		break
+	fi
+done
+if [ -z "$UPDATE_SOURCE" ] && [ -r "$CONFIG_ROOT/update-url" ]; then
+	UPDATE_SOURCE=$(head -n 1 "$CONFIG_ROOT/update-url" | tr -d '\r' | awk '{$1=$1; print}')
+fi
+if [ -z "$UPDATE_SOURCE" ]; then
+	UPDATE_SOURCE="https://api.github.com/repos/Code000-211/microPi"
+fi
+if [ -n "$INSTALLED_VERSION" ] && [ "$INSTALLED_VERSION" != "latest" ]; then
+	(
+		umask 077
+		mkdir -p "$CONFIG_ROOT"
+		RECEIPT_TMP=$(mktemp "$CONFIG_ROOT/.install-receipt.XXXXXX")
+		trap 'rm -f "$RECEIPT_TMP"' EXIT INT TERM
+		{
+			printf 'kind=standalone\nexecutable=%s\npig-version=%s\nsha256=%s\nupdate-source=%s\n' \
+				"$EXE_PATH" "$INSTALLED_VERSION" "$got" "$UPDATE_SOURCE"
+			if [ -f "$CONFIG_ROOT/update-ca.pem" ]; then
+				CA_SHA=$(sha256 "$CONFIG_ROOT/update-ca.pem")
+				printf 'update-ca-sha256=%s\n' "$CA_SHA"
+			fi
+		} >"$RECEIPT_TMP"
+		chmod 600 "$RECEIPT_TMP"
+		mv -f "$RECEIPT_TMP" "$CONFIG_ROOT/install-receipt"
+	)
+fi
+
+printf 'Installed %s as %s\n' "$VER_LINE" "$BIN_DIR/upi"
 case ":$PATH:" in
 *":$BIN_DIR:"*) ;;
 *) printf '%s is not on your PATH: add it, for example with\n  export PATH="%s:$PATH"\n' "$BIN_DIR" "$BIN_DIR" ;;

@@ -37,11 +37,15 @@ func (t *BashTool) StartsEarly(args json.RawMessage) bool {
 	if err := json.Unmarshal(prepared, &p); err != nil {
 		return false
 	}
-	if p.Background != nil && *p.Background {
+	if (p.Background != nil && *p.Background) || (p.TTY != nil && *p.TTY) {
 		return false
 	}
-	// µPi: when shell state persists across calls, a leading `cd` mutates session cwd and cannot start early.
+	// µPi: when shell state persists across calls, a leading `cd` mutates session cwd and cannot start early,
+	// and captured shell functions/aliases could shadow read-only commands with side effects.
 	if t.ShellState != nil {
+		if t.ShellState.HasFunctionsOrAliases() {
+			return false
+		}
 		return IsReadOnlyCommandStateful(p.Command)
 	}
 	return IsReadOnlyCommand(p.Command)

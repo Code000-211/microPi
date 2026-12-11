@@ -129,8 +129,8 @@ func TestUpstreamSystemPrompt(t *testing.T) {
 	})
 	// Pi 705d047c packages/coding-agent/test/system-prompt.test.ts:51
 	t.Run("keeps the default and custom prompt prefixes exact", func(t *testing.T) {
-		// µPi: microPi's test/system-prompt.test.ts:55, with µPi's preamble.
-		if prompt := BuildDefaultPrompt(Options{Cwd: "/tmp", Tools: []string{}}); !strings.HasPrefix(prompt, "You are an expert coding assistant operating inside µPi, a build of pi (a coding agent harness) in Go.") {
+		// µPi: slimmed µPi preamble without pi/PiG identity confusion.
+		if prompt := BuildDefaultPrompt(Options{Cwd: "/tmp", Tools: []string{}}); !strings.HasPrefix(prompt, "You are an expert coding assistant operating inside µPi, a coding agent harness.") {
 			t.Fatal(prompt)
 		}
 		if prompt := BuildDefaultPrompt(Options{Cwd: "/tmp", Tools: []string{}, CustomPrompt: "You are Exact.", AppendMode: "replace"}); !strings.HasPrefix(prompt, "You are Exact.\n\n<cwd>") {

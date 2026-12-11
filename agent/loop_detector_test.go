@@ -630,3 +630,383 @@ func BenchmarkLoopDetectorRecord(b *testing.B) {
 		}
 	})
 }
+
+// µPi: guards Item 8a — StateObservingTools (wait, subagent_wait) reset repeat chains
+// on success (!IsError), failed calls still count, and BookkeepingTools (todo_write, plan)
+// are transparent (neither increment nor reset), with strict priority:
+// StateObservingTools (!IsError) -> BookkeepingTools -> normal tracking.
+func TestLoopDetector_StateObservingAndBookkeepingTools(t *testing.T) {
+	t.Run("10_turn_bash_wait_polling_zero_false_stops", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		bashMsg := makeAssistantToolTurn(makeToolCall("b", "bash", `{"command":"curl -s localhost:8080/health"}`))
+		bashRes := []ToolResultMessage{makeToolResult("b", "bash", "starting...", false)}
+		waitMsg := makeAssistantToolTurn(makeToolCall("w", "wait", `{"seconds":2}`))
+		waitRes := []ToolResultMessage{makeToolResult("w", "wait", "waited 2s", false)}
+
+		falseTriggers := 0
+		for turn := 1; turn <= 10; turn++ {
+			var dec loopDecision
+			if turn%2 == 1 {
+				dec = d.observe(bashMsg, bashRes)
+			} else {
+				dec = d.observe(waitMsg, waitRes)
+			}
+			if dec.action != loopActionNone {
+				falseTriggers++
+				t.Errorf("polling turn %d: unexpected loop action %v (%s: %s)", turn, dec.action, dec.rule, dec.message)
+			}
+		}
+		t.Logf("10-turn bash->wait polling replay: false triggers=%d/10 (0.0%%)", falseTriggers)
+	})
+
+	t.Run("subagent_wait_success_resets_chain", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		readMsg := makeAssistantToolTurn(makeToolCall("r", "read", `{"path":"a.go"}`))
+		readRes := []ToolResultMessage{makeToolResult("r", "read", "same", false)}
+		waitMsg := makeAssistantToolTurn(makeToolCall("sw", "subagent_wait", `{"id":"sub-1"}`))
+		waitRes := []ToolResultMessage{makeToolResult("sw", "subagent_wait", "done", false)}
+
+		for range 3 {
+			if dec := d.observe(readMsg, readRes); dec.action != loopActionNone {
+				t.Fatalf("unexpected action before subagent_wait: %v", dec)
+			}
+		}
+		if dec := d.observe(waitMsg, waitRes); dec.action != loopActionNone {
+			t.Fatalf("subagent_wait unexpected action: %v", dec)
+		}
+		// After reset, 3 more identical reads must still be below ReadOnlyNudgeAt=4.
+		for i := range 3 {
+			if dec := d.observe(readMsg, readRes); dec.action != loopActionNone {
+				t.Fatalf("post-reset read %d: unexpected action %v", i+1, dec)
+			}
+		}
+	})
+
+	t.Run("failed_wait_still_counts_as_action_error", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		waitMsg := makeAssistantToolTurn(makeToolCall("w", "wait", `{"id":"missing"}`))
+		waitErr := []ToolResultMessage{makeToolResult("w", "wait", "job not found", true)}
+
+		for turn := 1; turn <= 4; turn++ {
+			dec := d.observe(waitMsg, waitErr)
+			switch turn {
+			case 3:
+				if dec.action != loopActionNudge || dec.rule != "action-error" {
+					t.Fatalf("turn 3: got (%v, %q), want (nudge, action-error)", dec.action, dec.rule)
+				}
+			case 4:
+				if dec.action != loopActionStop || dec.rule != "action-error" {
+					t.Fatalf("turn 4: got (%v, %q), want (stop, action-error)", dec.action, dec.rule)
+				}
+			default:
+				if dec.action != loopActionNone {
+					t.Fatalf("turn %d: got %v, want none", turn, dec)
+				}
+			}
+		}
+	})
+
+	t.Run("bookkeeping_tools_transparent_real_loop_still_caught", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		readMsg := makeAssistantToolTurn(makeToolCall("r", "read", `{"path":"a.go"}`))
+		readRes := []ToolResultMessage{makeToolResult("r", "read", "same", false)}
+		todoMsg := makeAssistantToolTurn(makeToolCall("t", "todo_write", `{"items":["step 1"]}`))
+		todoRes := []ToolResultMessage{makeToolResult("t", "todo_write", "ok", false)}
+		planMsg := makeAssistantToolTurn(makeToolCall("p", "plan", `{"status":"in_progress"}`))
+		planRes := []ToolResultMessage{makeToolResult("p", "plan", "ok", false)}
+
+		// Interleave todo_write and plan between identical reads:
+		// reads 1..3 + bookkeeping -> none; read 4 -> identical-readonly nudge!
+		for i := range 3 {
+			if dec := d.observe(readMsg, readRes); dec.action != loopActionNone {
+				t.Fatalf("read %d: unexpected %v", i+1, dec)
+			}
+			if i%2 == 0 {
+				if dec := d.observe(todoMsg, todoRes); dec.action != loopActionNone {
+					t.Fatalf("todo_write %d: unexpected %v", i+1, dec)
+				}
+			} else {
+				if dec := d.observe(planMsg, planRes); dec.action != loopActionNone {
+					t.Fatalf("plan %d: unexpected %v", i+1, dec)
+				}
+			}
+		}
+		dec := d.observe(readMsg, readRes)
+		if dec.action != loopActionNudge || dec.rule != "identical-readonly" {
+			t.Fatalf("4th read after interleaved bookkeeping: got (%v, %q), want (nudge, identical-readonly)", dec.action, dec.rule)
+		}
+	})
+
+	t.Run("priority_state_observing_before_bookkeeping", func(t *testing.T) {
+		cfg := DefaultLoopDetectorConfig()
+		cfg.StateObservingTools = []string{"dual_tool"}
+		cfg.BookkeepingTools = []string{"dual_tool"}
+		d := newLoopDetector(cfg)
+
+		readMsg := makeAssistantToolTurn(makeToolCall("r", "read", `{"path":"a.go"}`))
+		readRes := []ToolResultMessage{makeToolResult("r", "read", "same", false)}
+		dualMsg := makeAssistantToolTurn(makeToolCall("d", "dual_tool", `{}`))
+
+		for range 3 {
+			_ = d.observe(readMsg, readRes)
+		}
+		// Successful dual_tool must take StateObservingTools priority and RESET the streak.
+		if dec := d.observe(dualMsg, []ToolResultMessage{makeToolResult("d", "dual_tool", "ok", false)}); dec.action != loopActionNone {
+			t.Fatalf("dual_tool success: unexpected %v", dec)
+		}
+		// 1 more read is now streak=1 (not 4), so no nudge.
+		if dec := d.observe(readMsg, readRes); dec.action != loopActionNone {
+			t.Fatalf("read after dual_tool reset: got %v, want none", dec)
+		}
+	})
+
+	t.Run("failed_bookkeeping_todo_write_triggers_action_error", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		todoMsg := makeAssistantToolTurn(makeToolCall("t", "todo_write", `{"items":"invalid"}`))
+		todoErr := []ToolResultMessage{makeToolResult("t", "todo_write", "invalid items schema", true)}
+
+		for turn := 1; turn <= 4; turn++ {
+			dec := d.observe(todoMsg, todoErr)
+			switch turn {
+			case 3:
+				if dec.action != loopActionNudge || dec.rule != "action-error" {
+					t.Fatalf("turn 3: got (%v, %q), want (nudge, action-error)", dec.action, dec.rule)
+				}
+			case 4:
+				if dec.action != loopActionStop || dec.rule != "action-error" {
+					t.Fatalf("turn 4: got (%v, %q), want (stop, action-error)", dec.action, dec.rule)
+				}
+			default:
+				if dec.action != loopActionNone {
+					t.Fatalf("turn %d: got %v, want none", turn, dec)
+				}
+			}
+		}
+	})
+
+	t.Run("failed_dual_tool_triggers_action_error", func(t *testing.T) {
+		cfg := DefaultLoopDetectorConfig()
+		cfg.StateObservingTools = []string{"dual_tool"}
+		cfg.BookkeepingTools = []string{"dual_tool"}
+		d := newLoopDetector(cfg)
+
+		dualMsg := makeAssistantToolTurn(makeToolCall("d", "dual_tool", `{"id":"bad"}`))
+		dualErr := []ToolResultMessage{makeToolResult("d", "dual_tool", "invalid id", true)}
+
+		for turn := 1; turn <= 4; turn++ {
+			dec := d.observe(dualMsg, dualErr)
+			switch turn {
+			case 3:
+				if dec.action != loopActionNudge || dec.rule != "action-error" {
+					t.Fatalf("turn 3: got (%v, %q), want (nudge, action-error)", dec.action, dec.rule)
+				}
+			case 4:
+				if dec.action != loopActionStop || dec.rule != "action-error" {
+					t.Fatalf("turn 4: got (%v, %q), want (stop, action-error)", dec.action, dec.rule)
+				}
+			default:
+				if dec.action != loopActionNone {
+					t.Fatalf("turn %d: got %v, want none", turn, dec)
+				}
+			}
+		}
+	})
+}
+
+// µPi: guards Item 8a — a RoleCustom steering message with customType=="background-job"
+// resets the loop detector in agent_loop.go so completed background jobs / subagents
+// break stale streaks.
+func TestAgentLoop_LoopDetectorBackgroundJobSteeringReset(t *testing.T) {
+	editTool := &scriptedTool{
+		name: "edit",
+		fn:   func(json.RawMessage) (string, bool) { return "oldText not found", true },
+	}
+
+	var a *Agent
+	var requestCount int
+	streamFn := func(_ context.Context, _ *ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
+		requestCount++
+		var evs []ai.AssistantMessageEvent
+		switch requestCount {
+		case 1, 2:
+			evs = toolCallSeqWithArgs(fmt.Sprintf("c%d", requestCount), "edit", `{"path":"a.go","oldText":"stale","newText":"new"}`)
+			if requestCount == 2 {
+				// Queue a background-job completion steering message before turn 2 ends.
+				a.Steer(AgentMessage{Custom: map[string]any{
+					"role":       RoleCustom,
+					"customType": "background-job",
+					"content":    "Background job j1 finished",
+					"display":    true,
+				}})
+			}
+		case 3, 4:
+			// Without background-job reset, turn 3 would be #3 (nudge) and turn 4 would be #4 (hard stop).
+			evs = toolCallSeqWithArgs(fmt.Sprintf("c%d", requestCount), "edit", `{"path":"a.go","oldText":"stale","newText":"new"}`)
+		default:
+			evs = textSeq("done after background job reset")
+		}
+		stream := ai.NewAssistantMessageEventStream()
+		go func() {
+			for _, ev := range evs {
+				_ = stream.Push(ev)
+			}
+			stream.End(nil)
+		}()
+		return stream, nil
+	}
+
+	a = mustNewAgent(AgentOptions{
+		Model:        &ai.Model{ID: "mock", ProviderMeta: ai.ProviderMetadata{ProviderID: "mock", API: "mock"}},
+		StreamFn:     streamFn,
+		Tools:        []AgentTool{editTool},
+		LoopDetector: DefaultLoopDetectorConfig(),
+	})
+
+	msgs, err := a.Send(context.Background(), "fix a.go")
+	if err != nil {
+		t.Fatalf("Send returned unexpected error: %v", err)
+	}
+	if requestCount != 5 {
+		t.Fatalf("requestCount = %d, want 5", requestCount)
+	}
+	for _, m := range msgs {
+		if m.Custom != nil && m.Custom["customType"] == LoopWarningMessageType {
+			t.Fatal("unexpected loop warning: background-job steering message should have reset loop detector")
+		}
+	}
+}
+
+// µPi: guards Item 8b hash support — normalizeTruncatedOutputPaths strips ephemeral temp
+// file paths inside "[Showing ... Full output: <path> (full sha256: <hex>)]" while preserving
+// the SHA-256 digest: identical frozen truncated outputs with different temp paths hash
+// identically (true loop caught), while outputs mutating past the truncation window with
+// different SHA-256 digests hash differently (0% false stops).
+func TestLoopDetector_TruncatedOutputPathNormalizationAndSHA256(t *testing.T) {
+	t.Run("mutating_output_past_window_different_sha256_zero_false_stops", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		bashMsg := makeAssistantToolTurn(makeToolCall("b", "bash", `{"command":"./run-build.sh"}`))
+		readMsg := makeAssistantToolTurn(makeToolCall("r", "read", `{"path":"status.txt"}`))
+		readRes := []ToolResultMessage{makeToolResult("r", "read", "running", false)}
+
+		falseTriggers := 0
+		for turn := 1; turn <= 10; turn++ {
+			var dec loopDecision
+			if turn%2 == 1 {
+				out := fmt.Sprintf("header...\n[... 4900 lines omitted ...]\ntail...\n\n[Showing lines 1-40 and 4960-5000 of 5000 (32KB limit). Full output: /tmp/pi-bash-%04d.log (full sha256: %016x)]",
+					turn, uint64(0x1000+turn))
+				dec = d.observe(bashMsg, []ToolResultMessage{makeToolResult("b", "bash", out, false)})
+			} else {
+				dec = d.observe(readMsg, readRes)
+			}
+			if dec.action != loopActionNone {
+				falseTriggers++
+				t.Errorf("mutating turn %d: unexpected action %v (%s)", turn, dec.action, dec.rule)
+			}
+		}
+		t.Logf("10-turn mutating truncated output (different sha256): false triggers=%d/10 (0.0%%)", falseTriggers)
+	})
+
+	t.Run("frozen_output_different_temp_paths_same_sha256_caught", func(t *testing.T) {
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		bashMsg := makeAssistantToolTurn(makeToolCall("b", "bash", `{"command":"./run-build.sh"}`))
+		readMsg := makeAssistantToolTurn(makeToolCall("r", "read", `{"path":"status.txt"}`))
+		readRes := []ToolResultMessage{makeToolResult("r", "read", "stuck", false)}
+
+		for turn := 1; turn <= 8; turn++ {
+			var dec loopDecision
+			if turn%2 == 1 {
+				out := fmt.Sprintf("header...\n[... 4900 lines omitted ...]\ntail...\n\n[Showing lines 1-40 and 4960-5000 of 5000 (32KB limit). Full output: /tmp/pi-bash-unique-%d.log (full sha256: deadbeef01234567)]",
+					turn)
+				dec = d.observe(bashMsg, []ToolResultMessage{makeToolResult("b", "bash", out, false)})
+			} else {
+				dec = d.observe(readMsg, readRes)
+			}
+			switch turn {
+			case 6:
+				if dec.action != loopActionNudge || dec.rule != "alternating" {
+					t.Fatalf("turn 6: got (%v, %q), want (nudge, alternating)", dec.action, dec.rule)
+				}
+			case 8:
+				if dec.action != loopActionStop || dec.rule != "alternating" {
+					t.Fatalf("turn 8: got (%v, %q), want (stop, alternating)", dec.action, dec.rule)
+				}
+			default:
+				if dec.action != loopActionNone {
+					t.Fatalf("turn %d: got %v, want none", turn, dec)
+				}
+			}
+		}
+	})
+
+	t.Run("legacy_notice_without_sha256_and_non_notice_text", func(t *testing.T) {
+		a := "body\n\n[Showing lines 1-40 and 4960-5000 of 5000. Full output: /tmp/pi-bash-aaa.log]"
+		b := "body\n\n[Showing lines 1-40 and 4960-5000 of 5000. Full output: /tmp/pi-bash-bbb.log]"
+		if normalizeTruncatedOutputPaths(a) != normalizeTruncatedOutputPaths(b) {
+			t.Fatalf("legacy notices did not normalize identically:\n  a=%q\n  b=%q",
+				normalizeTruncatedOutputPaths(a), normalizeTruncatedOutputPaths(b))
+		}
+		plain := "Regular log line: Full output: /var/log/app.log"
+		if got := normalizeTruncatedOutputPaths(plain); got != plain {
+			t.Fatalf("non-notice text was mutated: got %q, want %q", got, plain)
+		}
+	})
+
+	t.Run("earlier_closed_showing_bracket_does_not_corrupt_later_full_output", func(t *testing.T) {
+		sample := "[Showing lines 1-200 of 500. Use offset=201 to continue.]\nLog: Full output: /var/log/changing-1.log [status=ok]"
+		if got := normalizeTruncatedOutputPaths(sample); got != sample {
+			t.Fatalf("closed [Showing ...] corrupted later Full output:\n  got:  %q\n  want: %q", got, sample)
+		}
+
+		d := newLoopDetector(DefaultLoopDetectorConfig())
+		bashMsg := makeAssistantToolTurn(makeToolCall("b", "bash", `{"command":"tail -n 20 /var/log/app.log"}`))
+		readMsg := makeAssistantToolTurn(makeToolCall("r", "read", `{"path":"status.txt"}`))
+		readRes := []ToolResultMessage{makeToolResult("r", "read", "running", false)}
+
+		for turn := 1; turn <= 10; turn++ {
+			var dec loopDecision
+			if turn%2 == 1 {
+				out := fmt.Sprintf("[Showing lines 1-200 of 500. Use offset=201 to continue.]\nLog: Full output: /var/log/changing-%d.log [status=ok]", turn)
+				dec = d.observe(bashMsg, []ToolResultMessage{makeToolResult("b", "bash", out, false)})
+			} else {
+				dec = d.observe(readMsg, readRes)
+			}
+			if dec.action != loopActionNone {
+				t.Fatalf("turn %d: unexpected false loop (%v, %q, %q)", turn, dec.action, dec.rule, dec.message)
+			}
+		}
+	})
+
+	t.Run("unclosed_full_output_does_not_block_subsequent_genuine_notice", func(t *testing.T) {
+		in := "[Showing lines 1-10. Full output: /tmp/unclosed.log\n" +
+			"[Showing lines 1-40 and 4960-5000 of 5000 (32KB limit). Full output: /tmp/upi-bash-123.log (full sha256: abcdef0123456789)]"
+		want := "[Showing lines 1-10. Full output: /tmp/unclosed.log\n" +
+			"[Showing lines 1-40 and 4960-5000 of 5000 (32KB limit). Full output: <temp-path> (full sha256: abcdef0123456789)]"
+		if got := normalizeTruncatedOutputPaths(in); got != want {
+			t.Fatalf("unclosed Full output blocked later notice:\n  got:  %q\n  want: %q", got, want)
+		}
+	})
+}
+
+func BenchmarkLoopDetectorHashNormalized(b *testing.B) {
+	truncatedNotice := strings.Repeat("build log line\n", 100) +
+		"\n[Showing lines 1-40 and 4960-5000 of 5000 (32KB limit). Full output: /tmp/pi-bash-1234567890.log (full sha256: 0123456789abcdef)]"
+	plainOutput := strings.Repeat("build log line\n", 100)
+
+	b.Run("PlainNoNotice", func(b *testing.B) {
+		res := []ToolResultMessage{makeToolResult("c1", "bash", plainOutput, false)}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			_ = hashToolResults(res)
+		}
+	})
+
+	b.Run("TruncatedNoticeWithSHA256", func(b *testing.B) {
+		res := []ToolResultMessage{makeToolResult("c1", "bash", truncatedNotice, false)}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			_ = hashToolResults(res)
+		}
+	})
+}

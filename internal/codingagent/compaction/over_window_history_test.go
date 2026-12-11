@@ -107,6 +107,8 @@ func TestGenerateSummaryHalvesAChunkTheProviderRefusesAsTooLong(t *testing.T) {
 
 // One message longer than the whole window cannot be split: the provider's error stays the error.
 func TestGenerateSummaryOfOneMessageLongerThanTheWindowKeepsTheProvidersError(t *testing.T) {
+	// µPi: disable single-message overflow shrink to verify PiG's baseline error propagation.
+	t.Cleanup(SetOverflowRetry(false))
 	model := &ai.Model{Capabilities: ai.ModelCapabilities{ContextWindow: 6000}}
 	completer := &overWindowCompleter{limitTokens: 6000}
 	_, _, err := GenerateSummaryWithUsageUsing(t.Context(), overWindowMessages(1, 40000), model, 500, "key", nil, "", "", "", completer, nil, nil, nil, ai.RetryCallbacks{}, "")

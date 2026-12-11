@@ -11,8 +11,14 @@ import (
 // ArgumentSchema is the tool's parameters schema as the JSON text the argument validator reads (ai.ValidateToolArgumentsJSON), in the authored member order, which orders the validation errors
 // as Pi's validator lists them. Schema remains the declaration for provider requests. Each tool's parameters are source constants (the bash and PowerShell variants differ only in
 // guidelines), so the bytes are encoded once per tool.
-func (t *ReadTool) ArgumentSchema() json.RawMessage       { return readArgumentSchema() }
-func (t *BashTool) ArgumentSchema() json.RawMessage       { return bashArgumentSchema() }
+func (t *ReadTool) ArgumentSchema() json.RawMessage { return readArgumentSchema() }
+func (t *BashTool) ArgumentSchema() json.RawMessage {
+	// µPi: expose tty parameter in validator schema only when PTY is wired on this BashTool instance.
+	if t.PTY != nil {
+		return bashPTYArgumentSchema()
+	}
+	return bashArgumentSchema()
+}
 func (t *PowerShellTool) ArgumentSchema() json.RawMessage { return powerShellArgumentSchema() }
 func (t *EditTool) ArgumentSchema() json.RawMessage       { return editArgumentSchema() }
 func (t *WriteTool) ArgumentSchema() json.RawMessage      { return writeArgumentSchema() }
@@ -23,6 +29,7 @@ func (t *LsTool) ArgumentSchema() json.RawMessage         { return lsArgumentSch
 var (
 	readArgumentSchema       = argumentSchemaOnce(func() ai.ToolSchema { return (&ReadTool{}).Schema() })
 	bashArgumentSchema       = argumentSchemaOnce(func() ai.ToolSchema { return (&BashTool{}).Schema() })
+	bashPTYArgumentSchema    = argumentSchemaOnce(func() ai.ToolSchema { return (&BashTool{PTY: &PTYManager{}}).Schema() })
 	powerShellArgumentSchema = argumentSchemaOnce(func() ai.ToolSchema { return (&PowerShellTool{}).Schema() })
 	editArgumentSchema       = argumentSchemaOnce(func() ai.ToolSchema { return (&EditTool{}).Schema() })
 	writeArgumentSchema      = argumentSchemaOnce(func() ai.ToolSchema { return (&WriteTool{}).Schema() })

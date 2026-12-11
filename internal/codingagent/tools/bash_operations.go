@@ -14,6 +14,8 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -247,7 +249,7 @@ func (o *LocalShellOperations) Exec(ctx context.Context, command, cwd string, op
 		if opts.OnData != nil {
 			opts.OnData(chunk)
 		}
-	}, testStdioHooks())
+	}, stdioHooksForContext(ctx))
 
 	waitErr := cmd.Wait()
 	timeMu.Lock()
@@ -364,6 +366,51 @@ func testStdioHooks() *childwait.Hooks {
 		return nil
 	}
 	return &childwait.Hooks{BeforeRead: testHookBeforeStdioRead, GraceExpired: testHookStdioGraceExpired, GraceTimer: graceTimer}
+}
+
+// µPi: post-exit stdio grace cap (default 1s when background jobs are enabled and no explicit timeout is set;
+// MICROPI_POST_EXIT_GRACE_MS=0 disables). Prevents noisy background descendants from holding stdio open indefinitely.
+const defaultPostExitMaxGrace = 1 * time.Second
+
+type postExitGraceKey struct{}
+
+type postExitGraceState struct {
+	maxGrace time.Duration
+	capped   atomic.Bool
+}
+
+func postExitMaxGrace() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("MICROPI_POST_EXIT_GRACE_MS"))
+	if raw == "" {
+		return defaultPostExitMaxGrace
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func withPostExitGrace(ctx context.Context, maxGrace time.Duration) (context.Context, *postExitGraceState) {
+	if maxGrace <= 0 {
+		return ctx, nil
+	}
+	state := &postExitGraceState{maxGrace: maxGrace}
+	return context.WithValue(ctx, postExitGraceKey{}, state), state
+}
+
+func stdioHooksForContext(ctx context.Context) *childwait.Hooks {
+	hooks := testStdioHooks()
+	state, _ := ctx.Value(postExitGraceKey{}).(*postExitGraceState)
+	if state == nil || state.maxGrace <= 0 {
+		return hooks
+	}
+	if hooks == nil {
+		hooks = &childwait.Hooks{}
+	}
+	hooks.MaxGrace = state.maxGrace
+	hooks.MaxGraceExpired = func() { state.capped.Store(true) }
+	return hooks
 }
 
 // testHookTimeoutTimer replaces the wall-clock timer that arms a command's timeout, so a test can fire the timeout once the command has done

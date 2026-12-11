@@ -304,9 +304,13 @@ func (s *Session) handlePostAgentRun(ctx context.Context) (bool, error) {
 		s.finishCancelledRetry()
 		return false, nil
 	}
-	if message.StopReason == ai.StopReasonError {
+	if message.StopReason == ai.StopReasonError || s.isRetryableEmptyResponse(message) {
 		if attempt := s.retryAttempt.Swap(0); attempt > 0 {
-			s.emitEvent(agent.AutoRetryEndEvent{Success: false, Attempt: int(attempt), FinalError: message.ErrorMessage})
+			finalError := message.ErrorMessage
+			if finalError == "" && s.isRetryableEmptyResponse(message) {
+				finalError = emptyResponseRetryError
+			}
+			s.emitEvent(agent.AutoRetryEndEvent{Success: false, Attempt: int(attempt), FinalError: finalError})
 		}
 	}
 	compacted, err := s.checkCompaction(ctx, message, true)
@@ -354,7 +358,11 @@ func (s *Session) prepareRetry(ctx context.Context, message *agent.AssistantMess
 		}
 		errorMessage := message.ErrorMessage
 		if errorMessage == "" {
-			errorMessage = "Unknown error"
+			if s.isRetryableEmptyResponse(message) {
+				errorMessage = emptyResponseRetryError
+			} else {
+				errorMessage = "Unknown error"
+			}
 		}
 		retryCtx, cancel := context.WithCancel(ctx)
 		wait := &sessionRetryWait{session: s, ctx: retryCtx, cancel: cancel, schedule: schedule, done: make(chan retryWaitResult, 1)}
@@ -386,11 +394,41 @@ func (s *Session) prepareRetry(ctx context.Context, message *agent.AssistantMess
 	return retry, err
 }
 
+// µPi: error label used in AutoRetryStartEvent / AutoRetryEndEvent when retrying
+// a silent empty StopReasonStop assistant response.
+const emptyResponseRetryError = "Empty response from model"
+
 func (s *Session) isRetryableSessionError(message *agent.AssistantMessage) bool {
 	if icodingagent.DefaultRetryDecider() != nil {
 		return message != nil && message.StopReason == ai.StopReasonError && !icodingagent.IsContextOverflow(message, s.contextWindowFor(message))
 	}
-	return icodingagent.IsRetryableError(message, s.contextWindowFor(message))
+	if icodingagent.IsRetryableError(message, s.contextWindowFor(message)) {
+		return true
+	}
+	// µPi: retry silent empty StopReasonStop responses (no text, thinking, or tool calls).
+	return s.isRetryableEmptyResponse(message)
+}
+
+// µPi: isRetryableEmptyResponse reports whether message is a silent empty StopReasonStop
+// response eligible for automatic retry (disabled via MICROPI_RETRY_EMPTY_RESPONSE=0).
+func (s *Session) isRetryableEmptyResponse(message *agent.AssistantMessage) bool {
+	if !icodingagent.RetryEmptyResponseEnabled() || icodingagent.DefaultRetryDecider() != nil {
+		return false
+	}
+	return icodingagent.IsEmptyAssistantResponse(message) && !icodingagent.IsContextOverflow(message, s.contextWindowFor(message))
+}
+
+// µPi: willRetryEmptyResponse mirrors willRetryAfterAgentEnd for empty StopReasonStop retries.
+func (s *Session) willRetryEmptyResponse(message *agent.AssistantMessage) bool {
+	if s.services == nil || s.SettingsManager() == nil {
+		return false
+	}
+	retryCfg := s.SettingsManager().GetRetrySettings()
+	nextAttempt := int(s.retryAttempt.Load()) + 1
+	if !retryCfg.Enabled || nextAttempt > retryCfg.MaxRetries {
+		return false
+	}
+	return s.isRetryableEmptyResponse(message)
 }
 
 func (s *Session) takePendingRetryDecision(message *agent.AssistantMessage) (ai.RetryDecision, bool) {
@@ -425,11 +463,14 @@ type assistantEndNote struct {
 // on the agent goroutine when the message persists, before post-run handling
 // can commit another retry.
 func (s *Session) noteAssistantMessageEnd(message *agent.AssistantMessage) assistantEndNote {
-	note := assistantEndNote{willRetry: s.willRetryAfterAgentEnd(message)}
+	// µPi: include empty StopReasonStop retries in willRetry and guard retryAttempt so it
+	// is not reset to 0 while an empty-response retry sequence is active or exhausting.
+	retryEmpty := s.willRetryEmptyResponse(message)
+	note := assistantEndNote{willRetry: s.willRetryAfterAgentEnd(message) || retryEmpty}
 	if message.StopReason != ai.StopReasonError && message.StopReason != ai.StopReasonLength {
 		s.overflowRecoveryAttempted.Store(false)
 	}
-	if message.StopReason != ai.StopReasonError {
+	if message.StopReason != ai.StopReasonError && !s.isRetryableEmptyResponse(message) {
 		note.retryEnded = s.retryAttempt.Swap(0)
 	}
 	return note

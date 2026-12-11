@@ -28,6 +28,7 @@ func (c *Controller) startPlan(task string) {
 	if c.plan == nil {
 		c.plan = &coding.PlanSnapshot{}
 	}
+	c.syncPlanFromDiskLocked()
 	c.plan.Active = true
 	c.plan.Executing = false
 	c.plan.AwaitApprove = false
@@ -43,6 +44,7 @@ func (c *Controller) startPlan(task string) {
 func (c *Controller) exitPlan() {
 	c.mu.Lock()
 	if c.plan != nil {
+		c.syncPlanFromDiskLocked()
 		c.plan.Active = false
 		c.plan.Executing = false
 		c.plan.AwaitApprove = false
@@ -62,6 +64,7 @@ func (c *Controller) refinePlan(feedback string) {
 	if c.plan == nil {
 		c.plan = &coding.PlanSnapshot{}
 	}
+	c.syncPlanFromDiskLocked()
 	c.plan.Active = true
 	c.plan.Executing = false
 	c.plan.AwaitApprove = false
@@ -78,6 +81,7 @@ func (c *Controller) refinePlan(feedback string) {
 
 func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 	c.mu.Lock()
+	c.syncPlanFromDiskLocked()
 	if c.plan == nil || (len(c.plan.Steps) == 0 && strings.TrimSpace(c.plan.Markdown) == "") {
 		c.mu.Unlock()
 		return errors.New("no plan has been drafted yet; run /plan <task> first")
@@ -120,6 +124,20 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 			obj = "Execute approved plan (" + planPath + ")"
 		}
 		return c.startTeamwork(ctx, obj, steps)
+
+	case "swarm":
+		c.plan.Executing = false
+		c.persistPlanLocked()
+		c.mu.Unlock()
+		obj := planTitle
+		if obj == "" {
+			obj = "Execute approved plan (" + planPath + ")"
+		}
+		c.startSwarm(obj)
+		if c.pi != nil {
+			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan in parallel under /swarm mode using swarm_dispatch, then synthesize with swarm_collect. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), nil)
+		}
+		return nil
 
 	default: // "execute"
 		c.plan.Executing = true
@@ -184,7 +202,26 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 	case "edit", "write", "powershell":
 		return true, fmt.Sprintf("Tool %q is blocked while /plan read-only mode is active. Finalize your plan with plan_update and wait for user approval.", toolName)
 	case "define_subagent":
-		return true, "Defining new subagent roles is blocked while /plan read-only mode is active."
+		// µPi: allow defining strictly read-only ad-hoc subagent roles during /plan (and /plan + /deep);
+		// match keys case-insensitively to align with Go json.Unmarshal struct tag matching and block
+		// any role requesting write, nested-subagent, or MCP tool permissions.
+		for k, v := range input {
+			if v == nil {
+				continue
+			}
+			b, isBool := v.(bool)
+			if isBool && !b {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "enable_write_tools":
+				return true, "Defining write-capable subagent roles (enable_write_tools: true) is blocked while /plan read-only mode is active. Omit enable_write_tools (or set it to false) to define a read-only subagent."
+			case "enable_subagent_tools":
+				return true, "Defining subagent-spawning roles (enable_subagent_tools: true) is blocked while /plan read-only mode is active."
+			case "enable_mcp_tools":
+				return true, "Defining MCP-enabled subagent roles (enable_mcp_tools: true) is blocked while /plan read-only mode is active."
+			}
+		}
 	case "bash":
 		cmd, _ := input["command"].(string)
 		if !subagents.IsSafeReadOnlyBash(cmd) {
@@ -261,6 +298,7 @@ func (c *Controller) onPlanAgentSettled(ctx context.Context) {
 				{Label: "Execute now", Description: "Exit read-only mode and execute steps sequentially", Recommended: true},
 				{Label: "Run as /goal", Description: "Execute autonomously with verification loop and guardrails"},
 				{Label: "Run as /teamwork", Description: "Delegate to Sentinel -> Orchestrator -> parallel Workers"},
+				{Label: "Run as /swarm", Description: "Fan out independent parallel workers and synthesize results"},
 				{Label: "Stay in plan mode", Description: "Keep reviewing or editing the plan"},
 			},
 		}},
@@ -286,6 +324,8 @@ func (c *Controller) onPlanAgentSettled(ctx context.Context) {
 		_ = c.approvePlan(ctx, "goal")
 	case "Run as /teamwork":
 		_ = c.approvePlan(ctx, "teamwork")
+	case "Run as /swarm":
+		_ = c.approvePlan(ctx, "swarm")
 	default:
 		// Stay in plan mode with AwaitApprove=true so user can click Approve later or send follow-up feedback.
 	}

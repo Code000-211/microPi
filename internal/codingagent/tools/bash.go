@@ -64,6 +64,8 @@ type BashTool struct {
 	// ShellState persists bash cwd, filtered env, shopt, functions, and aliases across foreground calls via fd 3/4.
 	// Nil by default on bare BashTool / CreateBashTool(dir, nil) to preserve PiG parity tests (µPi: shell-state persistence).
 	ShellState *ShellState
+	// PTY enables interactive tty mode (bash tty: true) when non-nil. Nil by default to preserve PiG parity (µPi: interactive PTY).
+	PTY *PTYManager
 }
 
 func (t *BashTool) Name() string  { return "bash" }
@@ -84,7 +86,7 @@ func (t *BashTool) schema(borrow bool) ai.ToolSchema {
 		// µPi: microPi's bashToolSystemPromptContribution.guidelines.
 		guidelines = []string{sessionGuideline, bashBackgroundGuideline}
 	}
-	return shellToolSchema("bash", "bash", guidelines, t.autoBackgroundSeconds(), borrow)
+	return shellToolSchemaWithTTY("bash", "bash", guidelines, t.autoBackgroundSeconds(), t.PTY != nil, borrow)
 }
 
 // autoBackgroundSeconds is after how long a command goes on in the background: 0 without background jobs.
@@ -206,5 +208,7 @@ func (t *BashTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 		tracker:                  t.Tracker,
 		checks:                   t.Checks,
 		shellState:               t.ShellState,
+		pty:                      t.PTY,
+		resolveShell:             func() (ShellConfig, error) { return resolveShellConfig(t.Settings) },
 	}, rawParams, onUpdate)
 }

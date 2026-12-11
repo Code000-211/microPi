@@ -306,11 +306,28 @@ func (s *Session) exceedsCompactionThreshold(model *ai.Model, projection codinga
 	return compaction.ShouldCompact(s.nextRequestTokens(projection), model.Capabilities.ContextWindow, settings), nil
 }
 
+// effectiveToolResultPruningSettings resolves tool-result pruning settings scaled to 70% of the
+// session's active compaction threshold (respecting explicit triggerTokens/keepRecent overrides).
+func (s *Session) effectiveToolResultPruningSettings() compaction.ToolResultPruningSettings {
+	model := s.Model()
+	pruning, triggerExplicit, keepRecentExplicit := s.SettingsManager().GetToolResultPruningSettingsWithExplicit()
+	compCfg := compaction.DefaultCompactionSettings
+	if cfg, err := s.SettingsManager().GetCompactionSettings(model); err == nil {
+		compCfg.Enabled = cfg.Enabled
+		compCfg.ReserveTokens = cfg.ReserveTokens
+		compCfg.KeepRecentTokens = cfg.KeepRecentTokens
+	}
+	if maxCtx, err := s.SettingsManager().GetCompactionMaxContextTokens(model); err == nil {
+		compCfg.MaxContextTokens = maxCtx
+	}
+	return compaction.EffectiveToolResultPruningSettings(pruning, triggerExplicit, keepRecentExplicit, model, compCfg)
+}
+
 // nextRequestTokens is the size of what the next request sends for projection, the current session projection, which the compaction
 // threshold is checked against. µPi (8f722e90): after tool-result pruning (agent-session.ts _contextTokenEstimate nextRequestTokens).
 func (s *Session) nextRequestTokens(projection codingagent.SessionProjection) int {
 	estimate := compaction.EstimateProjectedContextTokens(projection, s.currentBranch())
-	return compaction.TokensAfterPruning(estimate.Tokens, projection.Messages, estimate.LastUsageIndex, s.SettingsManager().GetToolResultPruningSettings())
+	return compaction.TokensAfterPruning(estimate.Tokens, projection.Messages, estimate.LastUsageIndex, s.effectiveToolResultPruningSettings())
 }
 
 // prepareNextTurn compacts before the next assistant response of a run when

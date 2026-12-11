@@ -257,7 +257,7 @@ func (o *LocalShellOperations) execWithState(
 		if opts.OnData != nil {
 			opts.OnData(chunk)
 		}
-	}, testStdioHooks())
+	}, stdioHooksForContext(ctx))
 
 	waitErr := cmd.Wait()
 	timeMu.Lock()

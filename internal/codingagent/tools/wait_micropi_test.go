@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -966,5 +967,49 @@ func TestWaitToolNoGoroutineLeakAcrossStressRounds(t *testing.T) {
 	}
 	if after > before+2 {
 		t.Fatalf("goroutine leak detected: before=%d after=%d (delta=%d)", before, after, after-before)
+	}
+}
+
+// µPi: guards Item 12b WaitTool timeout reporting with live process-tree CPU/idle liveness annotations on Linux.
+func TestWaitToolTimeoutIncludesProcessTreeLiveness(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux /proc liveness probe only")
+	}
+	origLadder := WaitLadder
+	t.Cleanup(func() { WaitLadder = origLadder })
+	WaitLadder = [3]time.Duration{250 * time.Millisecond, 250 * time.Millisecond, 250 * time.Millisecond}
+
+	start := func(script string) *exec.Cmd {
+		cmd := exec.Command("/bin/sh", "-c", script)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		return cmd
+	}
+
+	cpuCmd := start(`i=0; while [ $i -lt 5000000 ]; do i=$((i+1)); done`)
+	idleCmd := start(`sleep 30`)
+	time.Sleep(50 * time.Millisecond)
+
+	mgr := jobs.NewManager()
+	mgr.Add(jobs.JobSpec{Command: "cpu-loop", PID: cpuCmd.Process.Pid}, time.Now())
+	mgr.Add(jobs.JobSpec{Command: "sleep-30", PID: idleCmd.Process.Pid}, time.Now())
+
+	wt := CreateWaitTool(&WaitToolOptions{BackgroundJobs: mgr})
+	res, err := wt.Execute(context.Background(), "w-live", json.RawMessage(`{}`), nil)
+	if err != nil {
+		t.Fatalf("WaitTool err: %v", err)
+	}
+	text := res.Text()
+	t.Logf("EMPIRICAL_WAIT_LIVENESS: %q", text)
+	if !strings.Contains(text, "active: CPU +") {
+		t.Fatalf("WaitTool timeout text missing active CPU liveness: %q", text)
+	}
+	if !strings.Contains(text, "idle: 0 CPU, 0 writes") {
+		t.Fatalf("WaitTool timeout text missing idle liveness: %q", text)
 	}
 }

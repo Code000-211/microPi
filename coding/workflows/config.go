@@ -17,6 +17,10 @@ const (
 	DefaultTeamworkStallSec = 300
 	// DefaultTeamworkMaxWorkers caps parallel worker subagents suggested to the orchestrator.
 	DefaultTeamworkMaxWorkers = 4
+	// DefaultSwarmMaxConcurrent caps simultaneously running worker units in /swarm.
+	DefaultSwarmMaxConcurrent = 6
+	// DefaultSwarmMaxRetries caps automatic retries for failed /swarm work units.
+	DefaultSwarmMaxRetries = 1
 )
 
 // GoalConfig configures /goal autonomous loop guardrails.
@@ -51,6 +55,24 @@ func (t TeamworkConfig) AutoMergeEnabled() bool {
 	return *t.AutoSquashMerge
 }
 
+// SwarmConfig configures /swarm flat fan-out/fan-in parallel worker pool limits.
+// µPi: clean-room /swarm workflow configuration.
+type SwarmConfig struct {
+	MaxConcurrent int  `json:"maxConcurrent,omitempty"`
+	MaxRetries    *int `json:"maxRetries,omitempty"`
+}
+
+// EffectiveMaxRetries returns the configured retry count (default DefaultSwarmMaxRetries; explicit 0 disables retries).
+func (s SwarmConfig) EffectiveMaxRetries() int {
+	if s.MaxRetries == nil {
+		return DefaultSwarmMaxRetries
+	}
+	if *s.MaxRetries < 0 {
+		return 0
+	}
+	return *s.MaxRetries
+}
+
 // DeepConfig configures /deep (Deep Reasoning) multi-pass options.
 type DeepConfig struct {
 	CriticPass *bool `json:"criticPass,omitempty"`
@@ -68,11 +90,13 @@ func (d DeepConfig) CriticEnabled() bool {
 type Config struct {
 	Goal     GoalConfig     `json:"goal,omitempty"`
 	Teamwork TeamworkConfig `json:"teamwork,omitempty"`
+	Swarm    SwarmConfig    `json:"swarm,omitempty"`
 	Deep     DeepConfig     `json:"deep,omitempty"`
 }
 
 // DefaultConfig returns the default workflow settings.
 func DefaultConfig() Config {
+	defaultRetries := DefaultSwarmMaxRetries
 	return Config{
 		Goal: GoalConfig{
 			MaxRounds: DefaultGoalMaxRounds,
@@ -81,6 +105,10 @@ func DefaultConfig() Config {
 			HeartbeatSec: DefaultTeamworkHeartbeatSec,
 			StallSec:     DefaultTeamworkStallSec,
 			MaxWorkers:   DefaultTeamworkMaxWorkers,
+		},
+		Swarm: SwarmConfig{
+			MaxConcurrent: DefaultSwarmMaxConcurrent,
+			MaxRetries:    &defaultRetries,
 		},
 	}
 }
@@ -127,6 +155,13 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	}
 	if parsed.Teamwork.AutoSquashMerge != nil {
 		cfg.Teamwork.AutoSquashMerge = parsed.Teamwork.AutoSquashMerge
+	}
+	if parsed.Swarm.MaxConcurrent > 0 {
+		cfg.Swarm.MaxConcurrent = parsed.Swarm.MaxConcurrent
+	}
+	if parsed.Swarm.MaxRetries != nil && *parsed.Swarm.MaxRetries >= 0 {
+		v := *parsed.Swarm.MaxRetries
+		cfg.Swarm.MaxRetries = &v
 	}
 	if parsed.Deep.CriticPass != nil {
 		cfg.Deep.CriticPass = parsed.Deep.CriticPass

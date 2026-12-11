@@ -516,9 +516,20 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, opPath, trackPath string
 	if err != nil {
 		var notFound *EditNotFoundError
 		if errors.As(err, &notFound) {
-			if closest := DescribeClosestText(normalized, p.Edits[notFound.EditIndex].OldText); closest != "" {
-				return editError(notFound.Error() + "\n\n" + closest)
+			errMsg := notFound.Error()
+			// µPi: when Tracker is wired (session mode) and a non-trivial replacement (>=20 non-whitespace chars) is
+			// already present in the file, report that the edit appears already applied while keeping
+			// Tracker==nil PiG parity untouched.
+			if t.Tracker != nil && notFound.EditIndex >= 0 && notFound.EditIndex < len(p.Edits) {
+				normalizedNew := normalizeToLF(p.Edits[notFound.EditIndex].NewText)
+				if len(strings.TrimSpace(normalizedNew)) >= 20 && strings.Contains(normalized, normalizedNew) {
+					errMsg += "\n\nNote: the replacement text is already present in the file; this edit appears to have already been applied."
+				}
 			}
+			if closest := DescribeClosestText(normalized, p.Edits[notFound.EditIndex].OldText); closest != "" {
+				errMsg += "\n\n" + closest
+			}
+			return editError(errMsg)
 		}
 		return editError(err.Error())
 	}
@@ -566,6 +577,11 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, opPath, trackPath string
 			FirstChangedLine:       editDiff.firstChangedLine,
 			IncludePostEditSnippet: !t.DisablePostEditSnippet,
 		})
+		// µPi: emit nested instruction reminders even when the file was previously read (e.g. if a nested
+		// AGENTS.md was created after the read or after ResetNestedInstructions on compaction).
+		if readHere == "" && !isRemote {
+			readHere = t.Tracker.DiscoverNestedInstructions(trackPath, cwd)
+		}
 	}
 	if t.Checks != nil && activeOps == nil {
 		t.Checks.OnEdited(trackPath)
@@ -577,6 +593,10 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, opPath, trackPath string
 	}
 	if changedOnDisk {
 		msg += " The file had changed on disk since it was last read; the edit was applied to its current content."
+	}
+	if t.Tracker != nil {
+		// µPi: concise post-edit freshness note discourages redundant read-back calls while preserving Tracker==nil PiG parity.
+		msg += " The file on disk matches this edit; no need to read it back."
 	}
 	msg += suffix + readHere
 

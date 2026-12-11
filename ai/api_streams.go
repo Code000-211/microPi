@@ -64,7 +64,7 @@ func apiStream(ctx context.Context, api API, model *Model, transcript Transcript
 // apiModuleOutputAPI is the api an API module writes into its output message: its own API for azure-openai-responses.ts:50, bedrock-converse-stream.ts:140, google-generative-ai.ts:71, google-vertex.ts:80 and openai-codex-responses.ts:249, and the model's for the others (outputAPI).
 func apiModuleOutputAPI(api API, model *Model) API {
 	switch api {
-	case APIAzureOpenAIResponses, APIBedrockConverseStream, APIGoogleGenerativeAI, APIGoogleVertex, APIOpenAICodexResponses:
+	case APIAzureOpenAIResponses, APIBedrockConverseStream, APIGoogleGenerativeAI, APIGoogleVertex, APIGoogleInteractions, APIOpenAICodexResponses:
 		return api
 	}
 	return outputAPI(model, api)
@@ -84,10 +84,10 @@ func apiStreamProvider(api API, model *Model, options StreamOptions) (Provider, 
 	}
 	key, err := directSimpleAPIKey(meta, options)
 	if err != nil {
-		if api != APIAnthropicMessages {
+		if api != APIAnthropicMessages && api != APIGoogleInteractions {
 			return nil, err
 		}
-		// upstream: anthropic-messages.ts:611-613 stream asserts the request auth inside its own try block, so a missing key ends the stream with the abort-aware stop reason, unlike streamSimple (:933-935), whose assertion is a setup failure.
+		// upstream: anthropic-messages.ts:611-613 and google-interactions.ts:446-449 check request auth inside stream().
 		key = ""
 	}
 	return directAPIProviderFor(api, model, key, options.Env)
@@ -107,6 +107,9 @@ func GoogleGenerativeAIAPI() *ProviderStreams { return apiStreams(APIGoogleGener
 
 // GoogleVertexAPI is the google-vertex API (googleVertexApi).
 func GoogleVertexAPI() *ProviderStreams { return apiStreams(APIGoogleVertex) }
+
+// GoogleInteractionsAPI is the google-interactions API (googleInteractionsApi).
+func GoogleInteractionsAPI() *ProviderStreams { return apiStreams(APIGoogleInteractions) }
 
 // MistralConversationsAPI is the mistral-conversations API (mistralConversationsApi).
 func MistralConversationsAPI() *ProviderStreams { return apiStreams(APIMistralConversations) }

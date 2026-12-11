@@ -66,6 +66,10 @@ func Factory() extension.ExtensionFactory {
 				if tm := ctrl.teamworkContextMessage(); tm != "" {
 					parts = append(parts, tm)
 				}
+			case "swarm":
+				if sm := ctrl.swarmContextMessage(); sm != "" {
+					parts = append(parts, sm)
+				}
 			}
 			if dm := ctrl.deepContextMessage(); dm != "" {
 				parts = append(parts, dm)
@@ -132,7 +136,7 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(planUpdateTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))
 		pi.RegisterTool(goalCompleteTool(pi))
-		// Also register team board tools on root so the Sentinel can inspect the board directly.
+		// Also register team board & victory audit tools on root so the Sentinel can inspect the board and audit completion.
 		pi.RegisterTool(extension.ToolDefinition{
 			Name:          "team_task_list",
 			Label:         "team_task_list",
@@ -149,6 +153,32 @@ func Factory() extension.ExtensionFactory {
 				return ctrl.makeTeamTaskListTool().Execute(ctx, id, args, upd)
 			},
 		})
+		pi.RegisterTool(extension.ToolDefinition{
+			Name:          "team_victory_audit",
+			Label:         "team_victory_audit",
+			Description:   "Run an independent Victory Auditor subagent against ORIGINAL_REQUEST.md, GATE_STATUS.md, git status/diff, and build/test checks before declaring /teamwork complete.",
+			PromptSnippet: "Run independent Victory Audit before completing /teamwork.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"summary": { "type": "string", "description": "Orchestrator completion summary and verification claims to audit." },
+					"verify_commands": { "type": "array", "items": { "type": "string" } }
+				},
+				"required": ["summary"]
+			}`),
+			ExecutionMode: "sequential",
+			DefaultActive: new(false),
+			Execute: func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+				ctrl, err := controllerFromCtx(ctx, pi)
+				if err != nil {
+					return extension.AgentToolResult{}, err
+				}
+				return ctrl.makeTeamVictoryAuditTool().Execute(ctx, id, args, upd)
+			},
+		})
+		pi.RegisterTool(swarmDispatchTool(pi))
+		pi.RegisterTool(swarmStatusTool(pi))
+		pi.RegisterTool(swarmCollectTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)
@@ -156,6 +186,7 @@ func Factory() extension.ExtensionFactory {
 		registerGoalCommand(pi)
 		registerDeepCommand(pi)
 		registerTeamworkCommand(pi)
+		registerSwarmCommand(pi)
 		return nil
 	}
 }

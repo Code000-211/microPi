@@ -132,6 +132,7 @@ var builtinAPIs = []struct {
 	{APIAzureOpenAIResponses, AzureOpenAIResponsesAPI},
 	{APIGoogleGenerativeAI, GoogleGenerativeAIAPI},
 	{APIGoogleVertex, GoogleVertexAPI},
+	{APIGoogleInteractions, GoogleInteractionsAPI},
 	{APIMistralConversations, MistralConversationsAPI},
 	{APIBedrockConverseStream, BedrockConverseStreamAPI},
 	{APIPiMessages, PiMessagesAPI},

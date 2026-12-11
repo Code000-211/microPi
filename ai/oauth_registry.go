@@ -13,13 +13,15 @@ import (
 var builtInOAuthProviders = map[string]OAuthProviderInterface{
 	"anthropic":      AnthropicOAuthProvider{},
 	"github-copilot": copilotOAuthRegistryProvider{},
-	"kimi-coding":    newKimiOAuthProvider(),
-	"meta":           newMetaOAuthProvider(),
-	"openai":         OpenAIChatGPTOAuthProvider{},
-	"openai-codex":   CodexOAuthProvider{},
-	"openrouter":     OpenRouterOAuthProvider{},
-	"xai":            newXaiOAuthProvider(),
-	"radius":         CreateRadiusOAuth(RadiusOAuthOptions{ID: "radius", Name: "Radius", Gateway: DefaultRadiusGateway}),
+	// µPi: the Google AI Ultra plan's sign-in, in the catalog like pi's oauth barrel.
+	"google-ai-ultra": GoogleAIUltraOAuthProvider{},
+	"kimi-coding":     newKimiOAuthProvider(),
+	"meta":            newMetaOAuthProvider(),
+	"openai":          OpenAIChatGPTOAuthProvider{},
+	"openai-codex":    CodexOAuthProvider{},
+	"openrouter":      OpenRouterOAuthProvider{},
+	"xai":             newXaiOAuthProvider(),
+	"radius":          CreateRadiusOAuth(RadiusOAuthOptions{ID: "radius", Name: "Radius", Gateway: DefaultRadiusGateway}),
 }
 
 // copilotOAuthRegistryProvider adapts the GitHub Copilot device-flow helper to

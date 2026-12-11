@@ -40,7 +40,9 @@ type Controller struct {
 	plan     *coding.PlanSnapshot
 	goal     *goalState
 	teamwork *teamworkState
+	swarm    *swarmState
 
+	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once
 	lastUI            extension.UIContext
 	lastStatus        string
@@ -57,6 +59,8 @@ type goalState struct {
 
 type teamworkState struct {
 	snap          coding.TeamworkSnapshot
+	gates         *TeamworkGateLedger
+	skipInterview bool
 	nextTaskNum   int
 	lastProgress  time.Time
 	watchdogStop  context.CancelFunc
@@ -170,13 +174,55 @@ func (c *Controller) loadArtifacts() {
 		var tw coding.TeamworkSnapshot
 		if json.Unmarshal(raw, &tw) == nil {
 			tw.ArtifactPath = filepath.Join(dir, "team-board.json")
+			gates := &TeamworkGateLedger{}
+			if gateRaw, gErr := os.ReadFile(filepath.Join(dir, "teamwork", "gates.json")); gErr == nil {
+				_ = json.Unmarshal(gateRaw, gates)
+			}
 			c.teamwork = &teamworkState{
 				snap:         tw,
+				gates:        gates,
 				nextTaskNum:  maxTaskNum(tw.Tasks),
 				lastProgress: time.Now(),
 			}
 			// Do not auto-restart orphaned watchdog loops on cold reload without user prompt.
 			c.teamwork.snap.Active = false
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "swarm", "board.json")); err == nil {
+		var sb SwarmBoard
+		if json.Unmarshal(raw, &sb) == nil {
+			sb.ArtifactPath = filepath.Join(dir, "swarm", "SWARM_BOARD.md")
+			// Do not auto-restart orphaned swarm schedulers on cold reload; keep board readable for /swarm status.
+			sb.Active = false
+			synthMD := ""
+			if sb.SynthesisPath != "" {
+				if data, readErr := os.ReadFile(sb.SynthesisPath); readErr == nil {
+					synthMD = strings.TrimSpace(string(data))
+				}
+			}
+			c.swarm = &swarmState{
+				board:             sb,
+				synthesisMarkdown: synthMD,
+				nextRetryAt:       make(map[string]time.Time),
+			}
+		}
+	}
+}
+
+// µPi: sync external edits made to plan.md on disk (e.g. during /grill-me) before persisting
+// so re-entering, refining, exiting, or approving /plan never rolls back plan.md to a stale in-memory snapshot.
+func (c *Controller) syncPlanFromDiskLocked() {
+	if c.plan == nil {
+		return
+	}
+	mdPath := c.artifactPath("plan.md")
+	if mdPath == "" {
+		return
+	}
+	if raw, err := os.ReadFile(mdPath); err == nil {
+		diskMD := strings.TrimSpace(string(raw))
+		if diskMD != "" && diskMD != strings.TrimSpace(c.plan.Markdown) {
+			c.plan.Markdown = string(raw)
 		}
 	}
 }
@@ -300,10 +346,12 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 		c.stopGoal("")
 	case "teamwork":
 		c.stopTeamwork("")
+	case "swarm":
+		c.stopSwarm("")
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -323,6 +371,11 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["goal_complete"] = true
 	case "teamwork":
 		want["team_task_list"] = true
+		want["team_victory_audit"] = true
+	case "swarm":
+		want["swarm_dispatch"] = true
+		want["swarm_status"] = true
+		want["swarm_collect"] = true
 	}
 
 	current := c.pi.GetActiveTools()
@@ -393,6 +446,45 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 			ct.LastHeartbeat = &ts
 		}
 		snap.Teamwork = &ct
+	}
+	if c.swarm != nil {
+		b := c.swarm.board
+		units := make([]coding.SwarmUnitSnapshot, len(b.Units))
+		for i, u := range b.Units {
+			su := coding.SwarmUnitSnapshot{
+				ID:             u.ID,
+				Title:          u.Title,
+				TypeName:       u.TypeName,
+				Workspace:      u.Workspace,
+				Model:          u.Model,
+				Status:         u.Status,
+				WorkerID:       u.WorkerID,
+				WorktreeBranch: u.WorktreeBranch,
+				ResultPath:     u.ResultPath,
+				Summary:        u.Summary,
+				Error:          u.Error,
+				Retries:        u.Retries,
+			}
+			if u.StartedAt != nil {
+				ts := *u.StartedAt
+				su.StartedAt = &ts
+			}
+			if u.CompletedAt != nil {
+				ts := *u.CompletedAt
+				su.CompletedAt = &ts
+			}
+			units[i] = su
+		}
+		snap.Swarm = &coding.SwarmSnapshot{
+			Active:            b.Active,
+			Objective:         b.Objective,
+			MaxConcurrent:     b.MaxConcurrent,
+			MaxRetries:        b.MaxRetries,
+			ArtifactPath:      b.ArtifactPath,
+			SynthesisPath:     b.SynthesisPath,
+			SynthesisMarkdown: c.swarm.synthesisMarkdown,
+			Units:             units,
+		}
 	}
 	return snap
 }
@@ -483,6 +575,18 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 		} else {
 			parts = append(parts, "teamwork")
 		}
+	case "swarm":
+		if s.Swarm != nil && len(s.Swarm.Units) > 0 {
+			done := 0
+			for _, u := range s.Swarm.Units {
+				if u.Status == "done" {
+					done++
+				}
+			}
+			parts = append(parts, fmt.Sprintf("swarm %d/%d", done, len(s.Swarm.Units)))
+		} else {
+			parts = append(parts, "swarm")
+		}
 	}
 	if s.DeepReasoning {
 		if s.DeepPhase != "" {
@@ -517,6 +621,10 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		if err := c.approvePlan(ctx, "teamwork"); err != nil {
 			return c.Snapshot(), err
 		}
+	case "plan_execute_swarm":
+		if err := c.approvePlan(ctx, "swarm"); err != nil {
+			return c.Snapshot(), err
+		}
 	case "plan_refine":
 		feedback := ""
 		if payload != nil {
@@ -531,6 +639,30 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		c.stopGoal("Stopped by user")
 	case "teamwork_stop":
 		c.stopTeamwork("Stopped by user")
+	case "swarm_start":
+		objective := ""
+		if payload != nil {
+			if s, ok := payload["objective"].(string); ok {
+				objective = strings.TrimSpace(s)
+			}
+		}
+		if objective == "" {
+			return c.Snapshot(), errors.New("swarm objective must not be empty")
+		}
+		c.startSwarm(objective)
+		if c.pi != nil {
+			c.pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", objective), nil)
+		}
+	case "swarm_retry_failed":
+		unitID := ""
+		if payload != nil {
+			if s, ok := payload["unitId"].(string); ok {
+				unitID = strings.TrimSpace(s)
+			}
+		}
+		c.retrySwarmUnits(unitID)
+	case "swarm_stop":
+		c.stopSwarm("Stopped by user")
 	case "grill_stop":
 		c.stopGrill()
 	default:
@@ -539,7 +671,7 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 	return c.Snapshot(), nil
 }
 
-// Dispose stops background goroutines (e.g. teamwork watchdog) on session shutdown.
+// Dispose stops background goroutines (e.g. teamwork watchdog, swarm scheduler) on session shutdown.
 func (c *Controller) Dispose() {
 	c.mu.Lock()
 	if c.disposed {
@@ -547,21 +679,31 @@ func (c *Controller) Dispose() {
 		return
 	}
 	c.disposed = true
-	var stop context.CancelFunc
-	var done chan struct{}
+	var stop, swarmStop context.CancelFunc
+	var done, swarmDone chan struct{}
 	if c.teamwork != nil {
 		stop = c.teamwork.watchdogStop
 		done = c.teamwork.watchdogDone
 		c.teamwork.watchdogStop = nil
 	}
+	if c.swarm != nil {
+		swarmStop = c.swarm.schedStop
+		swarmDone = c.swarm.schedDone
+		c.swarm.schedStop = nil
+	}
 	c.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
+	if swarmStop != nil {
+		swarmStop()
+	}
+	for _, ch := range []chan struct{}{done, swarmDone} {
+		if ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(2 * time.Second):
+			}
 		}
 	}
 }

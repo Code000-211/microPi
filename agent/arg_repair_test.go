@@ -696,3 +696,193 @@ func BenchmarkArgRepairMalformed(b *testing.B) {
 		})
 	}
 }
+
+// µPi: guards Item 4 (truncated write guard) across a 20-case adversarial empirical corpus:
+// 100% of truncated write payloads (unclosed object/brackets, unterminated strings, truncated
+// after comma, truncated inside markdown fence, truncated with XML tool name) are refused
+// (0% silent partial-file overwrites), while 100% of benign write repairs (markdown fences,
+// trailing commas, single quotes, XML wrappers, raw newlines) and truncated non-destructive
+// tools (read, grep, tagger) continue to succeed, and MICROPI_GUARD_TRUNCATED_WRITE=0 disables
+// the guard cleanly.
+func TestArgRepair_TruncatedWriteGuardCorpus(t *testing.T) {
+	tools := makeRepairTestTools()
+
+	type guardCase struct {
+		desc       string
+		tool       string
+		rawArgs    string
+		wantAccept bool
+		category   string // "truncated_write", "benign_write", "truncated_non_write"
+	}
+
+	corpus := []guardCase{
+		// 8 truncated write cases — ALL must be refused (0% silent partial overwrite).
+		{"write_unclosed_root_brace", "write", `{"path":"a.go","content":"package main"`, false, "truncated_write"},
+		{"write_unclosed_brace_trailing_comma", "write", `{"path":"a.go","content":"partial",`, false, "truncated_write"},
+		{"write_unclosed_markdown_fence", "write", "```json\n{\"path\":\"a.go\",\"content\":\"partial\"", false, "truncated_write"},
+		{"write_unclosed_xml_tool_name", "write</tool_call>", `{"path":"a.go","content":"partial"`, false, "truncated_write"},
+		{"write_unclosed_chunked_array", "write", `{"path":"a.go","content":["line1\n","line2"`, false, "truncated_write"},
+		{"write_unterminated_string", "write", `{"path":"a.go","content":"unterminated`, false, "truncated_write"},
+		{"write_unterminated_key", "write", `{"path":"a.go","cont`, false, "truncated_write"},
+		{"write_missing_value", "write", `{"path":"a.go","content":`, false, "truncated_write"},
+
+		// 7 benign write repair cases — ALL must pass through cleanly.
+		{"write_benign_markdown_fence", "write", "```json\n{\"path\":\"a.go\",\"content\":\"complete\"}\n```", true, "benign_write"},
+		{"write_benign_trailing_comma", "write", `{"path":"a.go","content":"complete",}`, true, "benign_write"},
+		{"write_benign_single_quotes", "write", `{'path':'a.go','content':'complete'}`, true, "benign_write"},
+		{"write_benign_xml_wrapper", "write", `<arguments>{"path":"a.go","content":"complete"}</arguments>`, true, "benign_write"},
+		{"write_benign_trailing_xml_tag", "write", `{"path":"a.go","content":"complete"}</tool_call>`, true, "benign_write"},
+		{"write_benign_raw_newline_and_backslash", "write", "{\"path\":\"a.go\",\"content\":\"line1\nline2\\q\"}", true, "benign_write"},
+		{"write_benign_apostrophe_and_comma", "write", `{"path":"a.go","content":"don't stop",}`, true, "benign_write"},
+
+		// 5 truncated non-destructive / non-write tools — ALL must remain repairable.
+		{"read_unclosed_brace", "read", `{"path":"a.go"`, true, "truncated_non_write"},
+		{"read_unclosed_brace_with_offset", "read", `{"path":"a.go","offset":10`, true, "truncated_non_write"},
+		{"grep_unclosed_brace", "grep", `{"pattern":"TODO","path":"src"`, true, "truncated_non_write"},
+		{"tagger_unclosed_array_and_brace", "tagger", `{"tags":["a","b"`, true, "truncated_non_write"},
+		{"bash_unclosed_brace", "bash", `{"command":"echo hi"`, true, "truncated_non_write"},
+	}
+
+	if len(corpus) != 20 {
+		t.Fatalf("expected 20 corpus cases, got %d", len(corpus))
+	}
+
+	var truncWriteBlocked, truncWriteTotal int
+	var benignWritePassed, benignWriteTotal int
+	var truncNonWritePassed, truncNonWriteTotal int
+
+	for _, tc := range corpus {
+		t.Run(tc.desc, func(t *testing.T) {
+			out := runPrepare(tools, ToolCallHooks{}, tc.tool, tc.rawArgs, true)
+			accepted := out.prepared != nil
+			switch tc.category {
+			case "truncated_write":
+				truncWriteTotal++
+				if !accepted {
+					truncWriteBlocked++
+				}
+			case "benign_write":
+				benignWriteTotal++
+				if accepted {
+					benignWritePassed++
+				}
+			case "truncated_non_write":
+				truncNonWriteTotal++
+				if accepted {
+					truncNonWritePassed++
+				}
+			}
+			if accepted != tc.wantAccept {
+				detail := ""
+				if out.finalized != nil {
+					detail = out.finalized.result.Text()
+				}
+				t.Fatalf("accepted=%v, want %v (detail=%q)", accepted, tc.wantAccept, detail)
+			}
+		})
+	}
+
+	// Verify kill-switch MICROPI_GUARD_TRUNCATED_WRITE=0 allows structurally repaired truncated write.
+	t.Run("kill_switch_disables_guard", func(t *testing.T) {
+		t.Setenv("MICROPI_GUARD_TRUNCATED_WRITE", "0")
+		out := runPrepare(tools, ToolCallHooks{}, "write", `{"path":"a.go","content":"partial"`, true)
+		if out.prepared == nil {
+			t.Fatalf("expected truncated write to succeed when MICROPI_GUARD_TRUNCATED_WRITE=0, got error: %s", out.finalized.result.Text())
+		}
+	})
+
+	t.Logf("Truncated-Write Guard Corpus (%d cases): truncated_write blocked=%d/%d (%.1f%%, 0%% silent overwrites), benign_write passed=%d/%d (%.1f%%), truncated_non_write passed=%d/%d (%.1f%%)",
+		len(corpus),
+		truncWriteBlocked, truncWriteTotal, float64(truncWriteBlocked)*100/float64(truncWriteTotal),
+		benignWritePassed, benignWriteTotal, float64(benignWritePassed)*100/float64(benignWriteTotal),
+		truncNonWritePassed, truncNonWriteTotal, float64(truncNonWritePassed)*100/float64(truncNonWriteTotal))
+}
+
+// µPi: guards end-to-end truncated write refusal through ai.ToolCall.SetFinalArguments ->
+// Agent.Send (where newPendingToolCallWithOptions pre-repairs ArgumentsError).
+func TestArgRepair_TruncatedWriteGuardEndToEndAgentSend(t *testing.T) {
+	cases := []struct {
+		name      string
+		rawArgs   string
+		wantRan   bool
+		wantError bool
+	}{
+		{"truncated_unclosed_write_refused", `{"path":"a.go","content":"half-file"`, false, true},
+		{"benign_trailing_comma_write_executes", `{"path":"a.go","content":"full-file",}`, true, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var ran bool
+			writeTool := makeRepairTestTool("write", ToolModeParallel,
+				`{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}`,
+				nil).(*scriptTool)
+			orig := writeTool.execute
+			writeTool.execute = func(ctx context.Context, id string, args json.RawMessage, onUpdate ToolUpdateCallback) (AgentToolResult, error) {
+				ran = true
+				return orig(ctx, id, args, onUpdate)
+			}
+
+			call := ai.ToolCall{ID: "tc-write-e2e", Name: "write"}
+			call.SetFinalArguments(tc.rawArgs)
+			if call.ArgumentsError == "" {
+				t.Fatalf("test setup: expected SetFinalArguments(%q) to set ArgumentsError", tc.rawArgs)
+			}
+
+			var turn int
+			a := mustNewAgent(AgentOptions{
+				Model:           &ai.Model{ID: "mock", ProviderMeta: ai.ProviderMetadata{ProviderID: "mock", API: "mock"}},
+				Tools:           []AgentTool{writeTool},
+				LenientToolArgs: true,
+				StreamFn: func(_ context.Context, _ *ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
+					turn++
+					stream := ai.NewAssistantMessageEventStream()
+					if turn == 1 {
+						msg := &ai.AssistantMessage{
+							StopReason: ai.StopReasonToolUse,
+							Content:    []ai.AssistantContentBlock{call},
+						}
+						go func() {
+							_ = stream.Push(ai.StartEvent{Partial: msg})
+							_ = stream.Push(ai.ToolCallEndEvent{ContentIndex: 0, ToolCall: call, Partial: msg})
+							_ = stream.Push(ai.DoneEvent{Reason: ai.StopReasonToolUse, Message: msg})
+							stream.End(msg)
+						}()
+						return stream, nil
+					}
+					doneMsg := &ai.AssistantMessage{
+						StopReason: ai.StopReasonStop,
+						Content:    []ai.AssistantContentBlock{ai.TextContent{Text: "done"}},
+					}
+					go func() {
+						_ = stream.Push(ai.StartEvent{Partial: doneMsg})
+						_ = stream.Push(ai.DoneEvent{Reason: ai.StopReasonStop, Message: doneMsg})
+						stream.End(doneMsg)
+					}()
+					return stream, nil
+				},
+			})
+
+			msgs, err := a.Send(context.Background(), "write file")
+			if err != nil {
+				t.Fatalf("Send failed: %v", err)
+			}
+			var tr *ToolResultMessage
+			for i := range msgs {
+				if msgs[i].ToolResult != nil {
+					tr = msgs[i].ToolResult
+					break
+				}
+			}
+			if tr == nil {
+				t.Fatal("expected tool result message")
+			}
+			if ran != tc.wantRan || tr.IsError != tc.wantError {
+				t.Fatalf("ran=%v (want %v), isError=%v (want %v), text=%q", ran, tc.wantRan, tr.IsError, tc.wantError, tr.Text())
+			}
+			if tc.wantError && !strings.Contains(tr.Text(), "truncated") {
+				t.Fatalf("expected truncated-write guidance in error text, got %q", tr.Text())
+			}
+		})
+	}
+}

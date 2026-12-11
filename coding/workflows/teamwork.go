@@ -14,13 +14,13 @@ import (
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
 )
 
-const sentinelPrompt = `[WORKFLOW: /teamwork SENTINEL MODE — 3-TIER TOPOLOGY]
-You are the lightweight Sentinel (User-Liaison) in a 3-tier /teamwork topology:
-- Tier 1 (You / Sentinel): Communicate with the user, report milestones concisely, clarify requirements via ask_question, and relay instructions to the Orchestrator via send_message. You NEVER edit project files or run mutating bash directly (blocked).
-- Tier 2 (Orchestrator subagent): Owns the shared task board (team_task_create / team_task_update / team_task_list), decomposes work, spawns parallel workers, and integrates verified worktrees via team_merge_worktree.
-- Tier 3 (Workers): research, architect, implementer (isolated git worktrees), challenger, verifier.
+const sentinelPrompt = `[WORKFLOW: /teamwork SENTINEL MODE — 4-PHASE GATED TOPOLOGY]
+You are the lightweight Sentinel (User-Liaison) in a 4-phase gated /teamwork topology:
+- Tier 1 (You / Sentinel): Record ORIGINAL_REQUEST.md, clarify ambiguous requirements via ask_question (unless [skip-interview]), report concise milestone updates to the user, relay instructions to the Orchestrator via send_message, and run an independent team_victory_audit BEFORE reporting completion. You NEVER edit project files or run mutating bash directly (blocked).
+- Tier 2 (Orchestrator subagent): Runs Phase 0 Survey (parallel read-only research explorers -> PROJECT.md with exclusive file ownership per wave), Phase 1 implementation waves, Phase 2 adversarial verification gates (reviewer + challenger + auditor recorded via team_gate_record; unanimous PASS required before team_merge_worktree), and Phase 3 handoff to Sentinel.
+- Tier 3 (Workers): research, architect, implementer (isolated git worktrees), challenger, verifier, auditor.
 
-Do NOT poll the Orchestrator in a loop — progress and completion reports arrive automatically over the Hub mailbox, and the Sentinel Watchdog monitors liveness.`
+CRITICAL: Do NOT declare completion to the user until you have run team_victory_audit and received VERDICT: VICTORY CONFIRMED. Do NOT poll the Orchestrator in a loop — reports arrive automatically over the Hub mailbox.`
 
 const maxTeamworkRestarts = 3
 
@@ -47,12 +47,14 @@ func (c *Controller) ensureTeamworkChildToolsRegistered() {
 					c.makeTeamTaskCreateTool(),
 					c.makeTeamTaskUpdateTool(agentID),
 					c.makeTeamTaskListTool(),
+					c.makeTeamGateRecordTool(agentID),
 					c.makeTeamMergeWorktreeTool(),
 				}
 			default:
 				return []extension.ToolDefinition{
 					c.makeTeamTaskListTool(),
 					c.makeTeamTaskUpdateTool(agentID),
+					c.makeTeamGateRecordTool(agentID),
 				}
 			}
 		})
@@ -70,9 +72,12 @@ func (c *Controller) checkTeamworkSentinelToolCall(toolName string, input map[st
 		return false, ""
 	}
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "edit", "write", "powershell":
+	case "edit", "write", "powershell", "write_stdin":
 		return true, fmt.Sprintf("Sentinel does not write code directly (%q blocked in /teamwork). Delegate implementation to the Orchestrator via send_message.", toolName)
 	case "bash":
+		if tty, _ := input["tty"].(bool); tty {
+			return true, "Sentinel cannot start interactive PTY sessions (bash tty:true blocked in /teamwork). Delegate execution to the Orchestrator."
+		}
 		cmd, _ := input["command"].(string)
 		if !subagents.IsSafeReadOnlyBash(cmd) {
 			return true, fmt.Sprintf("Sentinel cannot run mutating bash (%q blocked in /teamwork). Delegate execution to the Orchestrator.", cmd)
@@ -88,8 +93,12 @@ func (c *Controller) teamworkContextMessage() string {
 		return ""
 	}
 	tw := c.teamwork.snap
-	return fmt.Sprintf("%s\n\nObjective: %s\nOrchestrator ID: %s\nTask Board Artifact: %s\nTasks (%d):\n%s",
-		sentinelPrompt, tw.Objective, tw.OrchestratorID, tw.ArtifactPath, len(tw.Tasks), formatTeamTasks(tw.Tasks))
+	skipLine := ""
+	if c.teamwork.skipInterview {
+		skipLine = "\nInterview mode: [skip-interview] is active — do NOT call ask_question; proceed directly."
+	}
+	return fmt.Sprintf("%s\n\nObjective: %s%s\nOrchestrator ID: %s\nTask Board Artifact: %s\nRun Dir: %s\nTasks (%d):\n%s",
+		sentinelPrompt, tw.Objective, skipLine, tw.OrchestratorID, tw.ArtifactPath, c.teamworkRunDir(), len(tw.Tasks), formatTeamTasks(tw.Tasks))
 }
 
 func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSteps []coding.PlanStepSnapshot) error {
@@ -130,15 +139,19 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 			StallSec:     cfg.StallSec,
 			Tasks:        tasks,
 		},
+		gates:        &TeamworkGateLedger{},
 		nextTaskNum:  maxTaskNum(tasks),
 		lastProgress: time.Now(),
 	}
+	c.writeOriginalRequestLocked(objective)
 	c.persistTeamworkLocked()
+	c.persistTeamworkGatesLocked()
 	boardPath := c.teamwork.snap.ArtifactPath
+	runDir := c.teamworkRunDir()
 	c.mu.Unlock()
 	c.syncActiveWorkflowTools()
 
-	orchPrompt := buildOrchestratorPrompt(objective, boardPath, tasks, cfg, false)
+	orchPrompt := buildOrchestratorPrompt(objective, boardPath, runDir, tasks, cfg, false)
 	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 		TypeName: "orchestrator",
 		Role:     "Team Orchestrator",
@@ -164,27 +177,27 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 	return nil
 }
 
-func buildOrchestratorPrompt(objective, boardPath string, tasks []coding.TeamTaskSnapshot, cfg TeamworkConfig, restarted bool) string {
+func buildOrchestratorPrompt(objective, boardPath, runDir string, tasks []coding.TeamTaskSnapshot, cfg TeamworkConfig, restarted bool) string {
 	var b strings.Builder
 	if restarted {
 		b.WriteString("You are a restarted Team Orchestrator taking over an in-progress /teamwork session.\n")
 	} else {
-		b.WriteString("You are the Team Orchestrator in a 3-tier /teamwork session.\n")
+		b.WriteString("You are the Team Orchestrator in a 4-phase gated /teamwork session.\n")
 	}
 	fmt.Fprintf(&b, "Objective: %s\n", objective)
 	fmt.Fprintf(&b, "Shared Task Board Artifact: %s\n", boardPath)
+	if runDir != "" {
+		fmt.Fprintf(&b, "Run Directory (ORIGINAL_REQUEST.md, PROJECT.md, GATE_STATUS.md): %s\n", runDir)
+	}
 	fmt.Fprintf(&b, "Max parallel workers guideline: %d\n", cfg.MaxWorkers)
 	if len(tasks) > 0 {
 		b.WriteString("Existing tasks on board:\n" + formatTeamTasks(tasks) + "\n")
 	}
-	b.WriteString(`Instructions:
-1. Decompose the objective into concrete tasks with dependencies using team_task_create / team_task_update / team_task_list.
-2. Spawn specialized parallel workers via invoke_subagent:
-   - research / architect (read-only, workspace: "inherit")
-   - implementer (write-enabled, workspace: "worktree" so parallel edits stay isolated)
-   - challenger / verifier (independent adversarial review & verification)
-3. After each implementer finishes, verify their worktree and integrate it cleanly with team_merge_worktree (auto squash-merge + cleanup; conflicts escalate to the user automatically).
-4. Report concise milestone updates and the final verified summary back to the Sentinel using send_message(recipient: "root", ...).`)
+	b.WriteString(`4-Phase Protocol:
+- Phase 0 (Survey & Plan): Spawn parallel read-only research explorers to inspect the codebase, then decompose work into milestones with exclusive file ownership per wave using team_task_create.
+- Phase 1 (Implementation Waves): Spawn parallel implementer workers (workspace: "worktree" for isolated edits; use a fresh worker on retry iterations).
+- Phase 2 (Adversarial Verification Gate): For each milestone, run independent verifier (role="reviewer"), challenger (role="challenger"), and auditor (role="auditor") subagents and record every verdict via team_gate_record. Only integrate via team_merge_worktree after unanimous 3-role gate PASS.
+- Phase 3 (Handoff to Sentinel): Report concise milestone updates and the final verified completion claim back to the Sentinel via send_message(recipient: "root", ...) so the Sentinel can run the independent Victory Audit.`)
 	return b.String()
 }
 
@@ -340,7 +353,7 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 		TypeName: "orchestrator",
 		Role:     "Team Orchestrator (restarted)",
-		Prompt:   buildOrchestratorPrompt(objective, boardPath, tasks, cfg, true),
+		Prompt:   buildOrchestratorPrompt(objective, boardPath, c.teamworkRunDir(), tasks, cfg, true),
 	})
 	if err != nil {
 		return false
@@ -753,6 +766,11 @@ func registerTeamworkCommand(pi extension.API) {
 			}
 			ui := ctrl.uiContext(ctx)
 			trimmed := strings.TrimSpace(args)
+			skipInterview := false
+			if len(trimmed) >= len("[skip-interview]") && strings.EqualFold(trimmed[:len("[skip-interview]")], "[skip-interview]") {
+				skipInterview = true
+				trimmed = strings.TrimSpace(trimmed[len("[skip-interview]"):])
+			}
 			switch strings.ToLower(trimmed) {
 			case "stop", "off", "exit", "cancel":
 				ctrl.stopTeamwork("Stopped by user")
@@ -777,6 +795,13 @@ func registerTeamworkCommand(pi extension.API) {
 				}
 				return nil
 			}
+			if skipInterview {
+				ctrl.mu.Lock()
+				if ctrl.teamwork != nil {
+					ctrl.teamwork.skipInterview = true
+				}
+				ctrl.mu.Unlock()
+			}
 			snap := ctrl.Snapshot()
 			orchID := ""
 			if snap.Teamwork != nil {
@@ -785,7 +810,11 @@ func registerTeamworkCommand(pi extension.API) {
 			if ui != nil {
 				ui.Notify(fmt.Sprintf("Started /teamwork (Sentinel -> Orchestrator %s).", orchID), "info")
 			}
-			pi.SendUserMessage(fmt.Sprintf("Teamwork started for objective: %s\nOrchestrator %s has been launched on the Hub with the shared task board. Acknowledge to the user concisely and await Orchestrator reports over the Hub.", trimmed, orchID), nil)
+			skipNote := ""
+			if skipInterview {
+				skipNote = " ([skip-interview] active: do not ask clarifying questions)"
+			}
+			pi.SendUserMessage(fmt.Sprintf("Teamwork started for objective: %s%s\nOrchestrator %s has been launched on the Hub with the shared task board. Acknowledge to the user concisely and await Orchestrator reports over the Hub.", trimmed, skipNote, orchID), nil)
 			return nil
 		},
 	})

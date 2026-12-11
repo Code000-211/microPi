@@ -10,6 +10,8 @@ import (
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
+	"github.com/MichaelKinsy/PiG/coding/memoryext"
+	"github.com/MichaelKinsy/PiG/coding/radianceext"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 	"github.com/MichaelKinsy/PiG/coding/workflows"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
@@ -20,6 +22,8 @@ import (
 var BuiltInNames = []string{
 	subagents.ExtensionName,
 	workflows.ExtensionName,
+	memoryext.ExtensionName,
+	radianceext.ExtensionName,
 }
 
 // BuiltInExtensions returns microPi's native built-in extension factories for cli.MainOptions
@@ -28,6 +32,8 @@ func BuiltInExtensions() []extension.InlineExtension {
 	return []extension.InlineExtension{
 		subagents.InlineExtension(),
 		workflows.InlineExtension(),
+		memoryext.InlineExtension(),
+		radianceext.InlineExtension(),
 	}
 }
 

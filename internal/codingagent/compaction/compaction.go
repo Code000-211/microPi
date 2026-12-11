@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
@@ -1022,19 +1023,133 @@ func generateSummaryAdaptive(
 	sessionID string,
 ) (string, *ai.Usage, error) {
 	summary, usage, err := generateSummaryChunk(ctx, messages, model, reserveTokens, apiKey, headers, customInstructions, previousSummary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
-	if err == nil || len(messages) < 2 || !ai.IsContextOverflow(ai.AssistantMessage{StopReason: ai.StopReasonError, ErrorMessage: err.Error()}, 0) {
+	if err == nil || !isContextOverflow(err) {
 		return summary, usage, err
 	}
-	middle := len(messages) / 2
-	summary, firstUsage, err := generateSummaryAdaptive(ctx, messages[:middle], model, reserveTokens, apiKey, headers, customInstructions, previousSummary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
-	if err != nil {
-		return "", nil, err
+	if len(messages) >= 2 {
+		middle := len(messages) / 2
+		summary, firstUsage, err := generateSummaryAdaptive(ctx, messages[:middle], model, reserveTokens, apiKey, headers, customInstructions, previousSummary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
+		if err != nil {
+			return "", nil, err
+		}
+		summary, secondUsage, err := generateSummaryAdaptive(ctx, messages[middle:], model, reserveTokens, apiKey, headers, customInstructions, summary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
+		if err != nil {
+			return "", nil, err
+		}
+		return summary, combineUsage(firstUsage, secondUsage), nil
 	}
-	summary, secondUsage, err := generateSummaryAdaptive(ctx, messages[middle:], model, reserveTokens, apiKey, headers, customInstructions, summary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
-	if err != nil {
-		return "", nil, err
+	if !OverflowRetryEnabled() {
+		return summary, usage, err
 	}
-	return summary, combineUsage(firstUsage, secondUsage), nil
+	// µPi: Item 6b — when a single message (or previousSummary + single message) still overflows the
+	// summarizer window, progressively shrink the serialized text (50% -> 25% -> 10% -> 5% head+tail,
+	// UTF-8 safe) and shrink/drop previousSummary so compaction succeeds instead of failing permanently.
+	return generateSummarySingleOverflowFallback(ctx, messages, model, reserveTokens, apiKey, headers, customInstructions, previousSummary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID, err)
+}
+
+// µPi: generateSummarySingleOverflowFallback progressively shrinks serialized conversation text and/or
+// previousSummary after a single-message summarization request returned IsContextOverflow.
+func generateSummarySingleOverflowFallback(
+	ctx context.Context,
+	messages []agent.AgentMessage,
+	model *ai.Model,
+	reserveTokens int,
+	apiKey string,
+	headers map[string]string,
+	customInstructions string,
+	previousSummary string,
+	thinkingLevel ai.ModelThinkingLevel,
+	completer SimpleCompleter,
+	streamFn StreamFn,
+	env map[string]string,
+	retry *ai.RetryPolicy,
+	callbacks ai.RetryCallbacks,
+	sessionID string,
+	lastErr error,
+) (string, *ai.Usage, error) {
+	convText := SerializeConversation(convertToLlm(messages))
+	type shrinkStep struct {
+		convPct int
+		prevPct int // 0 drops previousSummary
+	}
+	var steps []shrinkStep
+	if previousSummary != "" && len(previousSummary) >= len(convText) {
+		steps = []shrinkStep{
+			{100, 50},
+			{50, 25},
+			{25, 0},
+			{10, 0},
+			{5, 0},
+		}
+	} else {
+		steps = []shrinkStep{
+			{50, 100},
+			{25, 100},
+			{10, 100},
+			{10, 50},
+			{10, 0},
+			{5, 0},
+		}
+	}
+
+	prevPayloadLen := len(convText) + len(previousSummary)
+	for _, step := range steps {
+		shrunkConv := convText
+		if step.convPct < 100 && len(convText) > 0 {
+			target := max(256, (len(convText)*step.convPct)/100)
+			shrunkConv = shrinkTextHeadTailUTF8(convText, target)
+		}
+		shrunkPrev := previousSummary
+		if previousSummary != "" {
+			if step.prevPct == 0 {
+				shrunkPrev = ""
+			} else if step.prevPct < 100 {
+				target := max(256, (len(previousSummary)*step.prevPct)/100)
+				shrunkPrev = shrinkTextHeadTailUTF8(previousSummary, target)
+			}
+		}
+		curPayloadLen := len(shrunkConv) + len(shrunkPrev)
+		if curPayloadLen >= prevPayloadLen {
+			continue
+		}
+		prevPayloadLen = curPayloadLen
+
+		summary, usage, err := generateSummaryFromText(ctx, shrunkConv, model, reserveTokens, apiKey, headers, customInstructions, shrunkPrev, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
+		if err == nil || !isContextOverflow(err) {
+			return summary, usage, err
+		}
+		lastErr = err
+	}
+	return "", nil, lastErr
+}
+
+// µPi: shrinkTextHeadTailUTF8 shrinks text to at most maxBytes preserving head (40%) and tail (60%)
+// on valid UTF-8 rune boundaries.
+func shrinkTextHeadTailUTF8(text string, maxBytes int) string {
+	if maxBytes <= 0 || len(text) <= maxBytes {
+		return text
+	}
+	const marker = "\n[... middle truncated for compaction overflow recovery ...]\n"
+	if maxBytes <= len(marker)+16 {
+		end := maxBytes
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		return text[:end]
+	}
+	avail := maxBytes - len(marker)
+	headBytes := (avail * 40) / 100
+	tailBytes := avail - headBytes
+
+	headEnd := min(headBytes, len(text))
+	for headEnd > 0 && !utf8.RuneStart(text[headEnd]) {
+		headEnd--
+	}
+	tailStart := max(len(text)-tailBytes, headEnd)
+	for tailStart < len(text) && !utf8.RuneStart(text[tailStart]) {
+		tailStart++
+	}
+	return text[:headEnd] + marker + text[tailStart:]
 }
 
 // The size of a summary request is estimated, as everywhere in compaction, at four characters per token, and then scaled by the ratio of the
@@ -1191,6 +1306,27 @@ func generateSummaryChunk(
 	callbacks ai.RetryCallbacks,
 	sessionID string,
 ) (string, *ai.Usage, error) {
+	convText := SerializeConversation(convertToLlm(messages))
+	return generateSummaryFromText(ctx, convText, model, reserveTokens, apiKey, headers, customInstructions, previousSummary, thinkingLevel, completer, streamFn, env, retry, callbacks, sessionID)
+}
+
+func generateSummaryFromText(
+	ctx context.Context,
+	convText string,
+	model *ai.Model,
+	reserveTokens int,
+	apiKey string,
+	headers map[string]string,
+	customInstructions string,
+	previousSummary string,
+	thinkingLevel ai.ModelThinkingLevel,
+	completer SimpleCompleter,
+	streamFn StreamFn,
+	env map[string]string,
+	retry *ai.RetryPolicy,
+	callbacks ai.RetryCallbacks,
+	sessionID string,
+) (string, *ai.Usage, error) {
 	basePrompt := SUMMARIZATION_PROMPT
 	if previousSummary != "" {
 		basePrompt = UPDATE_SUMMARIZATION_PROMPT
@@ -1198,8 +1334,6 @@ func generateSummaryChunk(
 	if customInstructions != "" {
 		basePrompt += "\n\nAdditional focus: " + customInstructions
 	}
-
-	convText := SerializeConversation(convertToLlm(messages))
 
 	var sb strings.Builder
 	sb.WriteString("<conversation>\n")
@@ -1236,6 +1370,8 @@ func generateSummaryChunk(
 
 // generateTurnPrefixSummary summarizes the prefix of a split turn.
 // Mirrors upstream generateTurnPrefixSummary (compaction.ts:804).
+// µPi: Item 6b — if the provider returns IsContextOverflow, progressively drops oldest prefix
+// messages (codex pattern) and shrinks the remaining single message if needed.
 func generateTurnPrefixSummary(
 	ctx context.Context,
 	messages []agent.AgentMessage,
@@ -1252,29 +1388,66 @@ func generateTurnPrefixSummary(
 	sessionID string,
 	customInstructions string,
 ) (string, *ai.Usage, error) {
-	convText := SerializeConversation(convertToLlm(messages))
-	promptText := "# Conversation\n" + convText + "\n\n# Instructions\n" + turnPrefixSummarizationPrompt
-	if customInstructions != "" {
-		promptText += "\n\nAdditional focus: " + customInstructions
-	}
-	ts := time.Now().UnixMilli()
-	req := []agent.AgentMessage{
-		{
-			User: &agent.UserMessage{
-				Role: "user",
-				Content: ai.UserContentBlocks{
-					ai.TextContent{Text: promptText},
+	callOnce := func(convText string) (string, *ai.Usage, error) {
+		promptText := "# Conversation\n" + convText + "\n\n# Instructions\n" + turnPrefixSummarizationPrompt
+		if customInstructions != "" {
+			promptText += "\n\nAdditional focus: " + customInstructions
+		}
+		ts := time.Now().UnixMilli()
+		req := []agent.AgentMessage{
+			{
+				User: &agent.UserMessage{
+					Role: "user",
+					Content: ai.UserContentBlocks{
+						ai.TextContent{Text: promptText},
+					},
+					Timestamp: ts,
 				},
-				Timestamp: ts,
 			},
-		},
+		}
+		options := createSummarizationOptions(model, maxTokens, apiKey, headers, env, thinkingLevel, sessionID)
+		result, usage, err := completeSummarization(ctx, model, completer, streamFn, retry, callbacks, SummarizationSystemPrompt, req, options)
+		if err != nil {
+			return "", nil, summarizationFailure("Turn prefix summarization", err)
+		}
+		return result, usage, nil
 	}
-	options := createSummarizationOptions(model, maxTokens, apiKey, headers, env, thinkingLevel, sessionID)
-	result, usage, err := completeSummarization(ctx, model, completer, streamFn, retry, callbacks, SummarizationSystemPrompt, req, options)
-	if err != nil {
-		return "", nil, summarizationFailure("Turn prefix summarization", err)
+
+	remaining := messages
+	convText := SerializeConversation(convertToLlm(remaining))
+	result, usage, err := callOnce(convText)
+	if err == nil || !isContextOverflow(err) || !OverflowRetryEnabled() {
+		return result, usage, err
 	}
-	return result, usage, nil
+
+	// µPi: progressively drop oldest prefix messages while more than 1 message remains.
+	for len(remaining) > 1 {
+		remaining = remaining[1:]
+		convText = SerializeConversation(convertToLlm(remaining))
+		result, usage, err = callOnce(convText)
+		if err == nil || !isContextOverflow(err) {
+			return result, usage, err
+		}
+	}
+
+	// µPi: single remaining prefix message still overflows — progressively shrink UTF-8 safely.
+	prevLen := len(convText)
+	for _, pct := range []int{50, 25, 10, 5} {
+		if prevLen <= 256 {
+			break
+		}
+		target := max(256, (len(convText)*pct)/100)
+		shrunk := shrinkTextHeadTailUTF8(convText, target)
+		if len(shrunk) >= prevLen {
+			continue
+		}
+		prevLen = len(shrunk)
+		result, usage, err = callOnce(shrunk)
+		if err == nil || !isContextOverflow(err) {
+			return result, usage, err
+		}
+	}
+	return "", nil, err
 }
 
 // ErrSummaryTokenCap is the failure of a summary cut off at its output cap: its partial text must not become a session checkpoint

@@ -66,20 +66,34 @@ type LoopDetectorConfig struct {
 	// ReadOnlyTools names tools classified into the tighter read-only tier.
 	// When nil, defaults to read, grep, find, ls, project_search.
 	ReadOnlyTools map[string]bool
+
+	// µPi: StateObservingTools names tools whose successful (!IsError) calls observe
+	// external state and reset active loop streaks (e.g. wait, subagent_wait).
+	// Failed calls still count toward loop detection. When nil, defaults to
+	// wait, subagent_wait.
+	StateObservingTools []string
+
+	// µPi: BookkeepingTools names tools that are transparent to loop detection
+	// on success (!IsError) (neither increment nor reset active streaks, e.g.
+	// todo_write, plan). Failed calls still count toward loop detection.
+	// When nil, defaults to todo_write, plan.
+	BookkeepingTools []string
 }
 
 // DefaultLoopDetectorConfig returns µPi's default loop detector thresholds.
 func DefaultLoopDetectorConfig() *LoopDetectorConfig {
 	return &LoopDetectorConfig{
-		ActionErrorNudgeAt: defaultActionErrorNudgeAt,
-		ActionErrorStopAt:  defaultActionErrorStopAt,
-		ReadOnlyNudgeAt:    defaultReadOnlyNudgeAt,
-		ReadOnlyStopAt:     defaultReadOnlyStopAt,
-		GeneralNudgeAt:     defaultGeneralNudgeAt,
-		GeneralStopAt:      defaultGeneralStopAt,
-		AlternatingNudgeAt: defaultAlternatingNudgeAt,
-		AlternatingStopAt:  defaultAlternatingStopAt,
-		ReadOnlyTools:      defaultReadOnlyTools(),
+		ActionErrorNudgeAt:  defaultActionErrorNudgeAt,
+		ActionErrorStopAt:   defaultActionErrorStopAt,
+		ReadOnlyNudgeAt:     defaultReadOnlyNudgeAt,
+		ReadOnlyStopAt:      defaultReadOnlyStopAt,
+		GeneralNudgeAt:      defaultGeneralNudgeAt,
+		GeneralStopAt:       defaultGeneralStopAt,
+		AlternatingNudgeAt:  defaultAlternatingNudgeAt,
+		AlternatingStopAt:   defaultAlternatingStopAt,
+		ReadOnlyTools:       defaultReadOnlyTools(),
+		StateObservingTools: defaultStateObservingToolNames(),
+		BookkeepingTools:    defaultBookkeepingToolNames(),
 	}
 }
 
@@ -91,6 +105,22 @@ func defaultReadOnlyTools() map[string]bool {
 		"ls":             true,
 		"project_search": true,
 	}
+}
+
+func defaultStateObservingToolNames() []string {
+	return []string{"wait", "subagent_wait"}
+}
+
+func defaultBookkeepingToolNames() []string {
+	return []string{"todo_write", "plan"}
+}
+
+func toolNameSet(names []string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
 }
 
 func resolveThreshold(configured, fallback int) int {
@@ -121,16 +151,18 @@ type turnFingerprint struct {
 }
 
 type loopDetector struct {
-	actionErrorNudgeAt int
-	actionErrorStopAt  int
-	readOnlyNudgeAt    int
-	readOnlyStopAt     int
-	generalNudgeAt     int
-	generalStopAt      int
-	alternatingNudgeAt int
-	alternatingStopAt  int
-	readOnlyTools      map[string]bool
-	historyCap         int
+	actionErrorNudgeAt  int
+	actionErrorStopAt   int
+	readOnlyNudgeAt     int
+	readOnlyStopAt      int
+	generalNudgeAt      int
+	generalStopAt       int
+	alternatingNudgeAt  int
+	alternatingStopAt   int
+	readOnlyTools       map[string]bool
+	stateObservingTools map[string]bool
+	bookkeepingTools    map[string]bool
+	historyCap          int
 
 	// Rule 1: repeating action-error streak.
 	lastErrorSig string
@@ -156,20 +188,30 @@ func newLoopDetector(cfg *LoopDetectorConfig) *loopDetector {
 	if cfg.ReadOnlyTools != nil {
 		roTools = maps.Clone(cfg.ReadOnlyTools)
 	}
+	stateTools := toolNameSet(defaultStateObservingToolNames())
+	if cfg.StateObservingTools != nil {
+		stateTools = toolNameSet(cfg.StateObservingTools)
+	}
+	bookTools := toolNameSet(defaultBookkeepingToolNames())
+	if cfg.BookkeepingTools != nil {
+		bookTools = toolNameSet(cfg.BookkeepingTools)
+	}
 	altNudge := resolveThreshold(cfg.AlternatingNudgeAt, defaultAlternatingNudgeAt)
 	altStop := resolveThreshold(cfg.AlternatingStopAt, defaultAlternatingStopAt)
 	historyCap := max(altStop, altNudge, defaultAlternatingStopAt)
 	return &loopDetector{
-		actionErrorNudgeAt: resolveThreshold(cfg.ActionErrorNudgeAt, defaultActionErrorNudgeAt),
-		actionErrorStopAt:  resolveThreshold(cfg.ActionErrorStopAt, defaultActionErrorStopAt),
-		readOnlyNudgeAt:    resolveThreshold(cfg.ReadOnlyNudgeAt, defaultReadOnlyNudgeAt),
-		readOnlyStopAt:     resolveThreshold(cfg.ReadOnlyStopAt, defaultReadOnlyStopAt),
-		generalNudgeAt:     resolveThreshold(cfg.GeneralNudgeAt, defaultGeneralNudgeAt),
-		generalStopAt:      resolveThreshold(cfg.GeneralStopAt, defaultGeneralStopAt),
-		alternatingNudgeAt: altNudge,
-		alternatingStopAt:  altStop,
-		readOnlyTools:      roTools,
-		historyCap:         historyCap,
+		actionErrorNudgeAt:  resolveThreshold(cfg.ActionErrorNudgeAt, defaultActionErrorNudgeAt),
+		actionErrorStopAt:   resolveThreshold(cfg.ActionErrorStopAt, defaultActionErrorStopAt),
+		readOnlyNudgeAt:     resolveThreshold(cfg.ReadOnlyNudgeAt, defaultReadOnlyNudgeAt),
+		readOnlyStopAt:      resolveThreshold(cfg.ReadOnlyStopAt, defaultReadOnlyStopAt),
+		generalNudgeAt:      resolveThreshold(cfg.GeneralNudgeAt, defaultGeneralNudgeAt),
+		generalStopAt:       resolveThreshold(cfg.GeneralStopAt, defaultGeneralStopAt),
+		alternatingNudgeAt:  altNudge,
+		alternatingStopAt:   altStop,
+		readOnlyTools:       roTools,
+		stateObservingTools: stateTools,
+		bookkeepingTools:    bookTools,
+		historyCap:          historyCap,
 	}
 }
 
@@ -196,13 +238,27 @@ func (d *loopDetector) observe(assistant *AssistantMessage, toolResults []ToolRe
 		return loopDecision{}
 	}
 
-	stepSig, primaryTool, allReadOnly, toolCount := buildStepSignature(assistant.Content, d.readOnlyTools)
+	stepSig, primaryTool, allReadOnly, hasStateObserving, allBookkeeping, toolCount := buildStepSignature(
+		assistant.Content, d.readOnlyTools, d.stateObservingTools, d.bookkeepingTools,
+	)
 	if toolCount == 0 {
 		d.reset()
 		return loopDecision{}
 	}
 
 	hasError, errorTool, errorSnippet := summarizeToolErrors(toolResults)
+	// µPi: strict priority inspired by deepseek-harness repeat-tool-reminder:
+	// 1. Successful state-observing calls (e.g. wait, subagent_wait) reset repeat chains.
+	// 2. Successful bookkeeping-only turns (e.g. todo_write, plan) are transparent (neither increment nor reset).
+	// 3. Normal tracking (including failed state-observing and failed bookkeeping calls).
+	if !hasError && hasStateObserving {
+		d.reset()
+		return loopDecision{}
+	}
+	if !hasError && allBookkeeping {
+		return loopDecision{}
+	}
+
 	resultHash := hashToolResults(toolResults)
 
 	// Update Rule 1: repeating action-error streak.
@@ -357,8 +413,9 @@ func (d *loopDetector) alternatingRun() (length int, pairSig, toolA, toolB strin
 	return count, pairSig, toolA, toolB
 }
 
-func buildStepSignature(blocks []ai.AssistantContentBlock, readOnlyTools map[string]bool) (sig, primaryTool string, allReadOnly bool, count int) {
+func buildStepSignature(blocks []ai.AssistantContentBlock, readOnlyTools, stateObservingTools, bookkeepingTools map[string]bool) (sig, primaryTool string, allReadOnly, hasStateObserving, allBookkeeping bool, count int) {
 	allReadOnly = true
+	allBookkeeping = true
 	var single string
 	var multi []string
 
@@ -372,6 +429,12 @@ func buildStepSignature(blocks []ai.AssistantContentBlock, readOnlyTools map[str
 		}
 		if !readOnlyTools[tc.Name] {
 			allReadOnly = false
+		}
+		if stateObservingTools[tc.Name] {
+			hasStateObserving = true
+		}
+		if !bookkeepingTools[tc.Name] {
+			allBookkeeping = false
 		}
 		raw, _ := tc.ArgumentsJSON()
 		part := tc.Name + "\x1f" + canonicalToolCallArgs(raw)
@@ -388,13 +451,13 @@ func buildStepSignature(blocks []ai.AssistantContentBlock, readOnlyTools map[str
 	}
 
 	if count == 0 {
-		return "", "", false, 0
+		return "", "", false, false, false, 0
 	}
 	if count == 1 {
-		return single, primaryTool, allReadOnly, 1
+		return single, primaryTool, allReadOnly, hasStateObserving, allBookkeeping, 1
 	}
 	slices.Sort(multi)
-	return strings.Join(multi, "\x1e"), primaryTool, allReadOnly, count
+	return strings.Join(multi, "\x1e"), primaryTool, allReadOnly, hasStateObserving, allBookkeeping, count
 }
 
 func canonicalToolCallArgs(raw []byte) string {
@@ -429,12 +492,55 @@ func hashToolResults(results []ToolResultMessage) uint64 {
 		}
 		for _, block := range results[i].Content {
 			if text, ok := block.(ai.TextContent); ok {
-				_, _ = h.Write([]byte(text.Text))
+				_, _ = h.Write([]byte(normalizeTruncatedOutputPaths(text.Text)))
 			}
 		}
 		_, _ = h.Write([]byte{0x1e})
 	}
 	return h.Sum64()
+}
+
+// µPi: normalizeTruncatedOutputPaths strips ephemeral temp file paths inside
+// "[Showing ... Full output: <path> (full sha256: <hex>)]" notices before hashing
+// tool results, while preserving any "(full sha256: <hex>)" digest. Identical
+// truncated outputs with different temp paths hash identically (true loops caught),
+// while outputs mutating past the truncation window produce different digests.
+func normalizeTruncatedOutputPaths(s string) string {
+	const marker = "Full output: "
+	if !strings.Contains(s, marker) {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	rest := s
+	for {
+		idx := strings.Index(rest, marker)
+		if idx < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:idx+len(marker)])
+		after := rest[idx+len(marker):]
+		bracketStart := strings.LastIndexByte(rest[:idx], '[')
+		if bracketStart < 0 || !strings.HasPrefix(rest[bracketStart:], "[Showing ") ||
+			strings.IndexByte(rest[bracketStart:idx], ']') >= 0 ||
+			strings.IndexByte(rest[bracketStart:idx], '\n') >= 0 {
+			rest = after
+			continue
+		}
+		closeIdx := strings.IndexByte(after, ']')
+		if closeIdx < 0 || strings.IndexByte(after[:closeIdx], '\n') >= 0 {
+			rest = after
+			continue
+		}
+		pathEnd := closeIdx
+		if shaIdx := strings.Index(after[:closeIdx], " (full sha256:"); shaIdx >= 0 {
+			pathEnd = shaIdx
+		}
+		out.WriteString("<temp-path>")
+		rest = after[pathEnd:]
+	}
+	return out.String()
 }
 
 func truncateSnippet(s string, maxRunes int) string {
@@ -481,6 +587,17 @@ func newLoopWarningMessage(content string) AgentMessage {
 func hasUserMessage(msgs []AgentMessage) bool {
 	for i := range msgs {
 		if msgs[i].User != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// µPi: background job and subagent completion notifications arrive as RoleCustom
+// steering messages with customType == "background-job"; reset loop streaks on arrival.
+func hasBackgroundJobMessage(msgs []AgentMessage) bool {
+	for i := range msgs {
+		if msgs[i].Custom != nil && msgs[i].Custom["role"] == RoleCustom && msgs[i].Custom["customType"] == "background-job" {
 			return true
 		}
 	}

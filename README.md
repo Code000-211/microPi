@@ -461,6 +461,15 @@ run's time was the model's. So:
 </details>
 
 <details>
+<summary><b>Persistent Memory (opt-in)</b>: human-curated project and system-wide facts</summary>
+
+### Persistent Memory (opt-in)
+
+Off by default (0 token overhead until enabled via `upi memory enable`, `/memory enable`, `MICROPI_MEMORY=on`, or `microPi-Desktop`). Stores strictly persistent `fact`, `decision`, `lesson`, and `dead_end` entries separated into `project` and `system` scopes in a local SQLite + FTS5 store (`~/.micropi/state/memory/memory.db`). The model can only recall verified entries, propose candidates non-blockingly (`memory_propose`), or flag stale entries (`memory_flag_stale`); approval, rejection (with tombstones), periodic re-review, and deletion remain human-only via `upi memory`, `/memory`, or the Desktop Memory tab. See the full [Persistent Memory Guide](docs/memory.md).
+
+</details>
+
+<details>
 <summary><b>Melious provider</b>: built-in provider with live prices</summary>
 
 ### Melious provider
@@ -472,14 +481,31 @@ Melious lists that are not built in are added. Without a connection, the built-i
 </details>
 
 <details>
+<summary><b>Google AI Ultra plan</b>: sign in with an AI Ultra subscription</summary>
+
+### Google AI Ultra plan
+
+Provider `google-ai-ultra` is part of the bundled catalog, with the plan's four models (`gemini-4-hydrogen` as
+default, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) and an OAuth subscription sign-in, so
+`upi login google-ai-ultra`, `/login` and `upi --list-models` see it like any other provider. Calls go through the
+`google-interactions` API. µPi ships the same Google "Desktop app" OAuth client as pi, so the sign-in needs no setup:
+an installed app's client secret cannot be kept secret (RFC 8252 sec. 8.5) and Google treats it as
+non-confidential, while the loopback redirect, PKCE and DPoP protect the sign-in. A Google Cloud Desktop app client
+of your own overrides it with `MICROPI_GOOGLE_AI_ULTRA_CLIENT_ID` and `MICROPI_GOOGLE_AI_ULTRA_CLIENT_SECRET` (or
+`GOOGLE_AI_ULTRA_CLIENT_ID` and `GOOGLE_AI_ULTRA_CLIENT_SECRET`).
+
+</details>
+
+<details>
 <summary><b>Switches</b>: every setting and variable</summary>
 
 ### Switches
 
-Everything above is on by default.
+Everything above is on by default (except persistent memory, which is opt-in).
 
 | Setting or variable | Effect |
 |---|---|
+| `MICROPI_MEMORY=on\|off` | Override opt-in persistent memory (`~/.micropi/agent/memory.json`; see [docs/memory.md](docs/memory.md)) |
 | `compaction.maxContextTokens` | Cap for the compaction threshold (default 128000; configurable live in `/settings` -> `Compaction limit`) |
 | `checks.enabled` | Toggle post-edit background compiler/linter checks live (configurable in `/settings` -> `Background checks`) |
 | `toolResultPruning` | Shortening old tool results: `enabled`, `triggerTokens` (40000), `keepRecent` (8), `minChars` (2000) |

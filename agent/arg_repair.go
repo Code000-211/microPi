@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,17 @@ import (
 // µPi: Fault-tolerant tool-argument parsing and JSON auto-repair.
 // Opt-in via AgentOptions.LenientToolArgs / AgentLoopConfig.LenientToolArgs (default false
 // in agent/ to preserve PiG oracle parity; enabled by default in coding.Session).
+
+// µPi: error returned when a write call's outer JSON was auto-repaired from truncated input.
+const truncatedWriteErrorMessage = `Tool call "write" was not executed: its JSON arguments appeared truncated (unclosed braces/brackets were auto-repaired), which could silently overwrite the file with partial content. Re-issue the write call with complete, properly closed JSON arguments.`
+
+// µPi: guardTruncatedWriteEnabled reports whether auto-repaired truncated write calls
+// should be refused instead of silently overwriting a file with partial content.
+// Enabled by default when LenientToolArgs is active; disable via MICROPI_GUARD_TRUNCATED_WRITE=0
+// or PI_GUARD_TRUNCATED_WRITE=0.
+func guardTruncatedWriteEnabled() bool {
+	return os.Getenv("MICROPI_GUARD_TRUNCATED_WRITE") != "0" && os.Getenv("PI_GUARD_TRUNCATED_WRITE") != "0"
+}
 
 // findToolLenient strips trailing XML/tag/whitespace artifacts from a malformed tool name
 // (e.g. "read</tool_call>", "bash </parameter", "<tool_call>grep</tool_call>") and returns
@@ -150,23 +162,26 @@ func hasQuotedBracket(raw []byte) bool {
 
 // repairToolArguments runs the full slow-path repair pipeline (outer JSON repair,
 // ArgumentPreparer re-run, schema-guided coercion, and strict validation).
-// It returns (validatedArgs, true) only when the repaired arguments pass strict validation.
-func repairToolArguments(toolName string, schemaRaw, rawArgs, preparedArgs json.RawMessage, preparer ArgumentPreparer) (json.RawMessage, bool) {
+// It returns (validatedArgs, true, truncated) only when the repaired arguments pass strict validation.
+// truncated is true when outer JSON repair closed unclosed structural delimiters.
+func repairToolArguments(toolName string, schemaRaw, rawArgs, preparedArgs json.RawMessage, preparer ArgumentPreparer) (json.RawMessage, bool, bool) {
 	candidate := preparedArgs
 	if len(candidate) == 0 {
 		candidate = rawArgs
 	}
 	outerChanged := false
+	outerTruncated := false
 	if !orderedjson.IsObject(candidate) {
-		repaired, ok := repairOuterJSON(rawArgs)
+		repaired, ok, trunc := repairOuterJSONWithMeta(rawArgs)
 		if !ok && !bytes.Equal(candidate, rawArgs) {
-			repaired, ok = repairOuterJSON(candidate)
+			repaired, ok, trunc = repairOuterJSONWithMeta(candidate)
 		}
 		if !ok {
-			return nil, false
+			return nil, false, false
 		}
 		candidate = repaired
 		outerChanged = true
+		outerTruncated = trunc
 		if preparer != nil {
 			if p, err := preparer.PrepareArguments(candidate); err == nil && len(p) > 0 {
 				candidate = p
@@ -178,13 +193,13 @@ func repairToolArguments(toolName string, schemaRaw, rawArgs, preparedArgs json.
 		candidate = repaired
 	}
 	if !outerChanged && !schemaChanged {
-		return nil, false
+		return nil, false, false
 	}
 	validated, err := ai.ValidateToolArgumentsJSON(toolName, schemaRaw, candidate)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	return validated, true
+	return validated, true, outerTruncated
 }
 
 // repairOuterJSON attempts safe, deterministic repairs on malformed outer JSON object text:
@@ -192,20 +207,27 @@ func repairToolArguments(toolName string, schemaRaw, rawArgs, preparedArgs json.
 // keys/values, trailing commas, trailing garbage after the root '}', and unclosed structural
 // braces/brackets. Valid JSON objects are returned unchanged with ok=false.
 func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	repaired, ok, _ := repairOuterJSONWithMeta(raw)
+	return repaired, ok
+}
+
+// µPi: repairOuterJSONWithMeta performs outer JSON repair and additionally reports
+// truncated=true when structural truncation closure (closeUnclosedStructural) fired.
+func repairOuterJSONWithMeta(raw json.RawMessage) (json.RawMessage, bool, bool) {
 	if orderedjson.IsObject(raw) {
-		return raw, false
+		return raw, false, false
 	}
 	s := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return nil, false
+		return nil, false, false
 	}
 
 	// 1. Strip markdown code fences (```json ... ``` or ``` ... ```).
 	if stripped, ok := stripMarkdownFence(s); ok {
 		s = stripped
 		if b := []byte(s); orderedjson.IsObject(b) {
-			return b, true
+			return b, true, false
 		}
 	}
 
@@ -216,7 +238,7 @@ func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
 			if strings.HasPrefix(after, "{") {
 				s = after
 				if b := []byte(s); orderedjson.IsObject(b) {
-					return b, true
+					return b, true, false
 				}
 			}
 		}
@@ -226,7 +248,7 @@ func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
 	if escaped := escapeJSONStrings(s); escaped != s {
 		s = escaped
 		if b := []byte(s); orderedjson.IsObject(b) {
-			return b, true
+			return b, true, false
 		}
 	}
 
@@ -235,7 +257,7 @@ func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
 		if converted := convertSingleQuotesToDouble(s); converted != s {
 			s = converted
 			if b := []byte(s); orderedjson.IsObject(b) {
-				return b, true
+				return b, true, false
 			}
 		}
 	}
@@ -244,7 +266,7 @@ func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
 	if stripped := stripTrailingCommas(s); stripped != s {
 		s = stripped
 		if b := []byte(s); orderedjson.IsObject(b) {
-			return b, true
+			return b, true, false
 		}
 	}
 
@@ -253,7 +275,7 @@ func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
 		// Re-run trailing-comma cleanup in case both were present.
 		truncated = stripTrailingCommas(truncated)
 		if b := []byte(truncated); orderedjson.IsObject(b) {
-			return b, true
+			return b, true, false
 		}
 	}
 
@@ -261,11 +283,11 @@ func repairOuterJSON(raw json.RawMessage) (json.RawMessage, bool) {
 	if closed, ok := closeUnclosedStructural(s); ok {
 		closed = stripTrailingCommas(closed)
 		if b := []byte(closed); orderedjson.IsObject(b) {
-			return b, true
+			return b, true, true
 		}
 	}
 
-	return nil, false
+	return nil, false, false
 }
 
 // stripMarkdownFence unwraps a ```[lang]\n...\n``` fence if s starts with ```.

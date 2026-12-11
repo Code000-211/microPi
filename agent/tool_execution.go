@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -62,6 +63,10 @@ func (r *loopRun) executeToolCalls(assistant *AssistantMessage, calls []pendingT
 }
 
 func (r *loopRun) executeToolCallsWithEarly(assistant *AssistantMessage, calls []pendingToolCall, early *earlyToolExecutor) executedToolCallBatch {
+	// µPi: if SetFinalArguments recorded malformed truncated JSON in ArgumentsError and
+	// newPendingToolCallWithOptions pre-repaired it, restore the raw truncated bytes for
+	// write calls so prepareToolCallWithOptions enforces the truncated-write guard.
+	calls = r.h.restoreTruncatedWriteArgs(assistant, calls)
 	if r.h.cfg.ToolExecution == ToolModeSequential || r.hasSequentialToolCall(calls) {
 		defer early.cancelAll()
 		// The hooks of these calls run one at a time, so they receive the run's own messages, as Pi's hooks do (hookView).
@@ -69,6 +74,40 @@ func (r *loopRun) executeToolCallsWithEarly(assistant *AssistantMessage, calls [
 		return r.executeToolCallsSequential(ctx, calls, early)
 	}
 	return r.executeToolCallsParallel(r.toolCtx(), assistant, calls, early)
+}
+
+func (h *loopHost) restoreTruncatedWriteArgs(assistant *AssistantMessage, calls []pendingToolCall) []pendingToolCall {
+	if !h.cfg.LenientToolArgs || assistant == nil || len(calls) == 0 || !guardTruncatedWriteEnabled() {
+		return calls
+	}
+	var cloned []pendingToolCall
+	for i := range calls {
+		tool := h.findTool(calls[i].name)
+		if tool == nil || tool.Name() != "write" {
+			continue
+		}
+		for _, block := range assistant.Content {
+			tc, ok := block.(ai.ToolCall)
+			if !ok || tc.ID != calls[i].id || tc.ArgumentsError == "" {
+				continue
+			}
+			raw, ok := rawArgumentsFromError(tc.ArgumentsError)
+			if !ok {
+				break
+			}
+			if _, repairedOK, trunc := repairOuterJSONWithMeta([]byte(raw)); repairedOK && trunc {
+				if cloned == nil {
+					cloned = slices.Clone(calls)
+				}
+				cloned[i].args = []byte(raw)
+			}
+			break
+		}
+	}
+	if cloned != nil {
+		return cloned
+	}
+	return calls
 }
 
 func (r *loopRun) hasSequentialToolCall(calls []pendingToolCall) bool {
@@ -489,15 +528,20 @@ func prepareToolCallWithOptions(ctx context.Context, tools []AgentTool, hooks To
 	rawArgs := json.RawMessage(call.args)
 	args := rawArgs
 	var preparer ArgumentPreparer
+	outerTruncated := false
 	if p, ok := tool.(ArgumentPreparer); ok {
 		preparer = p
 		prepared, err := preparer.PrepareArguments(args)
 		if err != nil && lenient {
 			// µPi: retry PrepareArguments after outer JSON repair if the preparer rejected malformed JSON.
-			if repairedOuter, ok := repairOuterJSON(args); ok {
+			if repairedOuter, ok, trunc := repairOuterJSONWithMeta(args); ok {
+				if trunc && call.name == "write" && guardTruncatedWriteEnabled() {
+					return immediateOutcome(call, errorToolResult(truncatedWriteErrorMessage))
+				}
 				prepared, err = preparer.PrepareArguments(repairedOuter)
 				if err == nil {
 					args = repairedOuter
+					outerTruncated = trunc
 				}
 			}
 		}
@@ -532,7 +576,12 @@ func prepareToolCallWithOptions(ctx context.Context, tools []AgentTool, hooks To
 	validated, validationErr := ai.ValidateToolArgumentsJSON(call.name, parameters, args)
 	if validationErr != nil && lenient {
 		// µPi: slow repair path — only runs when strict validation fails.
-		if repairedArgs, ok := repairToolArguments(call.name, parameters, rawArgs, args, preparer); ok {
+		if repairedArgs, ok, trunc := repairToolArguments(call.name, parameters, rawArgs, args, preparer); ok {
+			// µPi: refuse to execute write when outer JSON was repaired from truncated input
+			// (unclosed braces/brackets) to prevent silent partial-file overwrites.
+			if (trunc || outerTruncated) && call.name == "write" && guardTruncatedWriteEnabled() {
+				return immediateOutcome(call, errorToolResult(truncatedWriteErrorMessage))
+			}
 			validated, validationErr = repairedArgs, nil
 		}
 	}

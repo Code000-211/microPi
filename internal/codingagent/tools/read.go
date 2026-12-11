@@ -391,6 +391,50 @@ func (t *ReadTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 		}
 		opPath, trackPath = resolved, resolved
 	}
+	// µPi: inode/mtime/size/range-aware read deduplication for unchanged local files resident in active history.
+	if t.Tracker != nil && !isRemote && activeOps == nil && readDedupEnabled() {
+		if isFullReq, reqOffset, reqLimit, rangeOK := readDedupRange(p); rangeOK {
+			if info, statErr := os.Stat(trackPath); statErr == nil && info.Mode().IsRegular() {
+				if dev, ino, idOK := filetracking.FileIdentity(info); idOK {
+					mtimeMs := float64(info.ModTime().UnixNano()) / 1e6
+					if hit, matched := t.Tracker.CheckReadDedup(trackPath, dev, ino, mtimeMs, info.Size(), isFullReq, reqOffset, reqLimit); matched {
+						stub := fmt.Sprintf("File %s is unchanged since it was last read in this conversation (lines %d-%d, %d bytes). Refer to the earlier read result.", p.Path, hit.StartLine, hit.EndLine, hit.SizeBytes)
+						result := agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: stub}}}
+						applyDedupCommit := func(res *agent.AgentToolResult, rebuildStructured bool) {
+							if reminder := t.Tracker.DiscoverNestedInstructions(trackPath, cwd); reminder != "" {
+								if len(res.Content) > 0 {
+									if tc, ok := res.Content[0].(ai.TextContent); ok {
+										tc.Text += reminder
+										if rebuildStructured {
+											content := slices.Clone(res.Content)
+											content[0] = tc
+											res.Content = content
+											res.StructuredContent = readStructuredContent(res.Content)
+										} else {
+											res.Content[0] = tc
+										}
+									}
+								}
+							}
+						}
+						if agent.StartedEarly(ctx) {
+							result.StructuredContent = readStructuredContent(result.Content)
+							agent.DeferEarlyCommit(ctx, func(res *agent.AgentToolResult) {
+								if res == nil || res.IsError {
+									return
+								}
+								applyDedupCommit(res, true)
+							})
+							return result, nil
+						}
+						applyDedupCommit(&result, false)
+						result.StructuredContent = readStructuredContent(result.Content)
+						return result, nil
+					}
+				}
+			}
+		}
+	}
 	var src readSource
 	var failure string
 	if activeOps != nil {
@@ -439,12 +483,34 @@ func (t *ReadTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 		contentComplete bool
 		readContent     string
 		trackCWD        string
+		dedupMeta       *filetracking.ReadDedupMeta
 	)
 	if hasTracker {
 		mtimeMs = float64(time.Now().UnixMilli())
 		if activeOps == nil {
-			if m, ok := statMtimeMs(trackPath); ok {
-				mtimeMs = m
+			if info, statErr := os.Stat(trackPath); statErr == nil {
+				mtimeMs = float64(info.ModTime().UnixNano()) / 1e6
+				// µPi: capture inode/dev/size/range metadata for read deduplication on local regular files.
+				if !isRemote && info.Mode().IsRegular() {
+					if dev, ino, idOK := filetracking.FileIdentity(info); idOK {
+						if isFullReq, reqOffset, reqLimit, rangeOK := readDedupRange(p); rangeOK {
+							startLine, endLine, wasTruncated, skipDedup := readResultLineRange(p, result)
+							if !skipDedup {
+								dedupMeta = &filetracking.ReadDedupMeta{
+									Dev:       dev,
+									Ino:       ino,
+									MtimeMs:   mtimeMs,
+									SizeBytes: info.Size(),
+									WasFull:   isFullReq && !wasTruncated,
+									Offset:    reqOffset,
+									Limit:     reqLimit,
+									StartLine: startLine,
+									EndLine:   endLine,
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 		rawData = data
@@ -480,6 +546,9 @@ func (t *ReadTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 					}
 				}
 			}
+			if dedupMeta != nil {
+				t.Tracker.RecordReadDedup(trackPath, *dedupMeta)
+			}
 		}
 		if commitChecks {
 			t.Checks.OnRead(trackPath)
@@ -502,6 +571,62 @@ func (t *ReadTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 	}
 	result.StructuredContent = readStructuredContent(result.Content)
 	return result, nil
+}
+
+// readDedupEnabled reports whether µPi read deduplication is active (default true; disabled by MICROPI_READ_DEDUP=0 or PI_READ_DEDUP=0).
+//
+// µPi: env kill-switch for file_unchanged read deduplication.
+func readDedupEnabled() bool {
+	return strings.TrimSpace(os.Getenv("MICROPI_READ_DEDUP")) != "0" &&
+		strings.TrimSpace(os.Getenv("PI_READ_DEDUP")) != "0"
+}
+
+// readDedupRange extracts integer range parameters for read deduplication, returning ok=false for fractional, negative, or non-positive limit ranges.
+//
+// µPi: ensures fractional/negative/zero-limit ranges bypass dedup so limit=0 never aliases limit=nil (read to EOF).
+func readDedupRange(p readParams) (isFull bool, offset, limit int, ok bool) {
+	if !isStreamableRange(p) {
+		return false, 0, 0, false
+	}
+	if (p.Offset != nil && *p.Offset < 0) || (p.Limit != nil && *p.Limit <= 0) {
+		return false, 0, 0, false
+	}
+	if p.Offset == nil && p.Limit == nil {
+		return true, 0, 0, true
+	}
+	if p.Offset != nil {
+		offset = int(*p.Offset)
+	}
+	if p.Limit != nil {
+		limit = int(*p.Limit)
+	}
+	return false, offset, limit, true
+}
+
+// readResultLineRange determines the 1-indexed line span emitted in result for read-dedup stubs.
+//
+// µPi: computes (startLine, endLine) without altering readTextResult or read_stream.go.
+func readResultLineRange(p readParams, result agent.AgentToolResult) (startLine, endLine int, wasTruncated, skipDedup bool) {
+	startLine = 1
+	if p.Offset != nil && *p.Offset > 1 {
+		startLine = int(*p.Offset)
+	}
+	if rd, ok := result.Details.(*ReadDetails); ok && rd != nil && rd.Truncation != nil {
+		if rd.Truncation.FirstLineExceedsLimit {
+			return 0, 0, true, true
+		}
+		if rd.Truncation.Truncated {
+			return startLine, startLine + rd.Truncation.OutputLines - 1, true, false
+		}
+	}
+	body := result.Text()
+	if p.Limit != nil && strings.HasSuffix(body, " to continue.]") {
+		if idx := strings.LastIndex(body, "\n\n["); idx >= 0 {
+			body = body[:idx]
+		}
+	}
+	endLine = startLine + strings.Count(body, "\n")
+	return startLine, endLine, false, false
 }
 
 // readSource is the file a read selected lines from: its bytes, or, when the range can be streamed, the stream that yields them.

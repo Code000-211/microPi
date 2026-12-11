@@ -7,6 +7,9 @@ package codingagent
 // (ai/overflow.go, ai/assistant_retry.go), as upstream agent-session.ts does.
 
 import (
+	"os"
+	"strings"
+
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
 )
@@ -36,4 +39,36 @@ func IsRetryableError(msg *agent.AssistantMessage, contextWindow int) bool {
 	}
 	message := msg.LLMMessage()
 	return !ai.IsContextOverflow(message, contextWindow) && ai.IsRetryableAssistantError(message)
+}
+
+// µPi: RetryEmptyResponseEnabled reports whether silent empty non-error assistant
+// responses (StopReasonStop with no text, thinking, or tool calls) should be retried.
+// Disable via MICROPI_RETRY_EMPTY_RESPONSE=0 or PI_RETRY_EMPTY_RESPONSE=0.
+func RetryEmptyResponseEnabled() bool {
+	return os.Getenv("MICROPI_RETRY_EMPTY_RESPONSE") != "0" && os.Getenv("PI_RETRY_EMPTY_RESPONSE") != "0"
+}
+
+// µPi: IsEmptyAssistantResponse reports whether msg is a non-error StopReasonStop
+// assistant turn that produced no visible text, no thinking, and no tool calls.
+// Inspired by deepseek-harness EMPTY_RESPONSE retry handling.
+func IsEmptyAssistantResponse(msg *agent.AssistantMessage) bool {
+	if msg == nil || msg.StopReason != ai.StopReasonStop || msg.ErrorMessage != "" {
+		return false
+	}
+	for _, block := range msg.Content {
+		switch b := block.(type) {
+		case ai.TextContent:
+			if strings.TrimSpace(b.Text) != "" {
+				return false
+			}
+		case ai.ThinkingContent:
+			if strings.TrimSpace(b.Thinking) != "" {
+				return false
+			}
+		default:
+			// Tool calls, images, or any other non-text block count as non-empty.
+			return false
+		}
+	}
+	return true
 }

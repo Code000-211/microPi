@@ -43,6 +43,11 @@ type Hooks struct {
 	// Released runs in Wait once the grace released the pipes and Wait closed
 	// them, before it waits for the readers to stop.
 	Released func()
+	// µPi: MaxGrace, when positive, caps total post-exit wait time so continuously-writing
+	// descendants cannot re-arm the 100ms idle grace timer indefinitely. Zero preserves PiG parity.
+	MaxGrace time.Duration
+	// µPi: MaxGraceExpired runs when MaxGrace releases a pipe still held by background writers.
+	MaxGraceExpired func()
 }
 
 // IdleTimer is the clock of the grace that Wait measures. Every field is
@@ -350,6 +355,12 @@ func waitIdle(done, activity <-chan struct{}, verdict func() graceVerdict, hooks
 		expired = wall.C
 		defer wall.Stop()
 	}
+	var maxExpired <-chan time.Time
+	if hooks != nil && hooks.MaxGrace > 0 {
+		maxWall := time.NewTimer(hooks.MaxGrace)
+		maxExpired = maxWall.C
+		defer maxWall.Stop()
+	}
 	rearm := func() {
 		if wall != nil {
 			wall.Reset(Grace)
@@ -363,6 +374,15 @@ func waitIdle(done, activity <-chan struct{}, verdict func() graceVerdict, hooks
 			return true
 		case <-activity:
 			rearm()
+		case <-maxExpired:
+			if verdict() == pipesEnded {
+				<-done
+				return true
+			}
+			if hooks != nil && hooks.MaxGraceExpired != nil {
+				hooks.MaxGraceExpired()
+			}
+			return false
 		case <-expired:
 			if hooks != nil && hooks.GraceExpired != nil {
 				hooks.GraceExpired()

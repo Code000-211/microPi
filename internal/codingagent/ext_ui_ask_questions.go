@@ -25,6 +25,14 @@ const (
 	askQuestionsCaret         = "█"
 )
 
+// AskQuestionsComponentOptions supplies the app actions the dialog runs while
+// it owns terminal input. They stay local to AskQuestions so other dialogs keep
+// their own key handling.
+type AskQuestionsComponentOptions struct {
+	OnToggleToolsExpanded func()
+	OnToggleThinking      func()
+}
+
 // AskQuestionsComponent renders one or more structured questions in the TUI editor slot,
 // supporting single-select, multi-select, recommended badges, inline write-in ("Other"), and Skip.
 type AskQuestionsComponent struct {
@@ -46,10 +54,14 @@ type AskQuestionsComponent struct {
 	done          bool
 	cancelled     bool
 	focused       bool
+
+	onToggleToolsExpanded func()
+	onToggleThinking      func()
 }
 
 // NewAskQuestionsComponent creates a new structured-question dialog for req.
-func NewAskQuestionsComponent(req extension.AskQuestionsRequest) *AskQuestionsComponent {
+// Options are variadic so callers that do not install app actions stay unchanged.
+func NewAskQuestionsComponent(req extension.AskQuestionsRequest, opts ...AskQuestionsComponentOptions) *AskQuestionsComponent {
 	n := len(req.Questions)
 	sel := make([]map[int]bool, n)
 	for i := range sel {
@@ -62,6 +74,10 @@ func NewAskQuestionsComponent(req extension.AskQuestionsRequest) *AskQuestionsCo
 		writeInCursors:    make([]int, n),
 		writeInScrollTops: make([]int, n),
 		skipped:           make([]bool, n),
+	}
+	if len(opts) > 0 {
+		c.onToggleToolsExpanded = opts[0].OnToggleToolsExpanded
+		c.onToggleThinking = opts[0].OnToggleThinking
 	}
 	if n == 0 {
 		c.done = true
@@ -501,6 +517,21 @@ func (c *AskQuestionsComponent) appendWriteInLines(dst []string, rows []string, 
 	return append(dst, visible...)
 }
 
+// askQuestionsMatchesNonPrintableBinding reports whether data is bound to
+// action by a key that cannot be typed as text. Write-in mode keeps printable
+// bindings as answer text, but control and named keys still run app actions.
+func askQuestionsMatchesNonPrintableBinding(kb *tui.TUIKeybindingsManager, data, action string) bool {
+	for _, key := range kb.GetKeys(action) {
+		if isGenericPrintableKeyID(key) {
+			continue
+		}
+		if tui.MatchesKeyID(data, key) {
+			return true
+		}
+	}
+	return false
+}
+
 // HandleInput processes terminal key input using TUI keybindings.
 func (c *AskQuestionsComponent) HandleInput(data string) {
 	if c.done {
@@ -513,6 +544,39 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 	}
 	kb := tui.GetTUIKeybindings()
 	writeInIdx, skipIdx, confirmIdx, total := c.rowIndices(q)
+
+	// µPi: the dialog owns input while open, so app actions are matched here
+	// rather than in the global router. In write-in mode only non-printable
+	// bindings toggle: the sanitizer turns bare control bytes into spaces, and
+	// printable remaps belong to the answer. Outside write-in, app actions are
+	// consumed before selection and digit handling, as selectors do.
+	if c.editingWrite {
+		switch {
+		case askQuestionsMatchesNonPrintableBinding(kb, data, "app.tools.expand"):
+			if c.onToggleToolsExpanded != nil {
+				c.onToggleToolsExpanded()
+			}
+			return
+		case askQuestionsMatchesNonPrintableBinding(kb, data, "app.thinking.toggle"):
+			if c.onToggleThinking != nil {
+				c.onToggleThinking()
+			}
+			return
+		}
+	} else {
+		switch {
+		case kb.Matches(data, "app.tools.expand"):
+			if c.onToggleToolsExpanded != nil {
+				c.onToggleToolsExpanded()
+			}
+			return
+		case kb.Matches(data, "app.thinking.toggle"):
+			if c.onToggleThinking != nil {
+				c.onToggleThinking()
+			}
+			return
+		}
+	}
 
 	if c.editingWrite {
 		switch {
@@ -776,7 +840,10 @@ func (u *ExtUIContext) AskQuestions(ctx context.Context, req extension.AskQuesti
 	if len(req.Questions) == 0 {
 		return extension.AskQuestionsResponse{}, nil
 	}
-	comp := NewAskQuestionsComponent(req)
+	comp := NewAskQuestionsComponent(req, AskQuestionsComponentOptions{
+		OnToggleToolsExpanded: u.m.toggleAllTools,
+		OnToggleThinking:      u.m.toggleThinkingVisibility,
+	})
 	opts := extension.ExtensionUIDialogOptions{Timeout: req.TimeoutMs}
 	title := req.Title
 	if title == "" {

@@ -319,6 +319,7 @@ func goalUpdateTool(pi extension.API) extension.ToolDefinition {
 				}
 				ctrl.goal.snap.VerifyCommands = cmds
 			}
+			ctrl.syncPlanProgressFromGoalLocked()
 			ctrl.persistGoalLocked()
 			snap := ctrl.goal.snap
 			ctrl.mu.Unlock()
@@ -328,6 +329,40 @@ func goalUpdateTool(pi extension.API) extension.ToolDefinition {
 			ctrl.notify()
 			return textResult("Updated goal state:\n"+marshalJSON(snap), snap), nil
 		},
+	}
+}
+
+// syncPlanProgressFromGoalLocked mirrors goal criteria completion onto matching plan steps so
+// transitioning from /plan directly into /goal keeps the Plan checklist in sync without needing plan_update.
+func (c *Controller) syncPlanProgressFromGoalLocked() {
+	if c.plan == nil || c.goal == nil || len(c.plan.Steps) == 0 || len(c.goal.snap.Criteria) == 0 {
+		return
+	}
+	byText := make(map[string]bool, len(c.goal.snap.Criteria))
+	for _, cr := range c.goal.snap.Criteria {
+		key := strings.TrimSpace(cr.Text)
+		if key != "" {
+			byText[key] = cr.Done
+		}
+	}
+	sameLen := len(c.plan.Steps) == len(c.goal.snap.Criteria)
+	changed := false
+	for i := range c.plan.Steps {
+		if done, ok := byText[strings.TrimSpace(c.plan.Steps[i].Text)]; ok {
+			if c.plan.Steps[i].Completed != done {
+				c.plan.Steps[i].Completed = done
+				changed = true
+			}
+		} else if sameLen {
+			done := c.goal.snap.Criteria[i].Done
+			if c.plan.Steps[i].Completed != done {
+				c.plan.Steps[i].Completed = done
+				changed = true
+			}
+		}
+	}
+	if changed {
+		c.persistPlanLocked()
 	}
 }
 
@@ -353,7 +388,12 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 		}`),
 		ExecutionMode: "sequential",
 		DefaultActive: new(false),
-		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, onUpdate extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			emitUpdate := func(msg string) {
+				if onUpdate != nil {
+					onUpdate(textResult(msg, nil))
+				}
+			}
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
 				return extension.AgentToolResult{}, err
@@ -378,6 +418,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			ctrl.persistGoalLocked()
 			ctrl.mu.Unlock()
 			ctrl.notify()
+			emitUpdate("Running /goal verification gate...")
 
 			cwd := ""
 			if ctrl.sess != nil {
@@ -386,7 +427,16 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 
 			// Step 1: Execute configured verification commands.
 			var cmdOutputs []string
-			for _, cmdStr := range verifyCmds {
+			for i, cmdStr := range verifyCmds {
+				status := fmt.Sprintf("Running verification command (%d/%d): %s", i+1, len(verifyCmds), cmdStr)
+				emitUpdate(status)
+				ctrl.mu.Lock()
+				if ctrl.goal != nil {
+					ctrl.goal.snap.VerifierSummary = truncateText(status, 240)
+				}
+				ctrl.mu.Unlock()
+				ctrl.notify()
+
 				runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 				cmd := verifyShellCommand(runCtx, cmdStr)
 				if cwd != "" {
@@ -418,6 +468,15 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			verifierNote := "Verifier commands passed."
 			if cfg.VerifierEnabled() && ctrl.sess != nil {
 				if mgr := subagents.ForSession(ctrl.sess); mgr != nil {
+					const verifierMsg = "Running independent verifier subagent..."
+					emitUpdate(verifierMsg)
+					ctrl.mu.Lock()
+					if ctrl.goal != nil {
+						ctrl.goal.snap.VerifierSummary = verifierMsg
+					}
+					ctrl.mu.Unlock()
+					ctrl.notify()
+
 					var vp strings.Builder
 					fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete.\nObjective: %s\nClaimed summary: %s\n", objective, input.Summary)
 					if len(criteria) > 0 {
@@ -474,6 +533,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				for i := range ctrl.goal.snap.Criteria {
 					ctrl.goal.snap.Criteria[i].Done = true
 				}
+				ctrl.syncPlanProgressFromGoalLocked()
 				ctrl.persistGoalLocked()
 			}
 			if ctrl.activeMode == "goal" {

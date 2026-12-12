@@ -12,6 +12,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	icodingagent "github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/remote"
 )
 
 // CreateAgentSessionFromServicesOptions mirrors agent-session-services.ts CreateAgentSessionFromServicesOptions: the services plus the session inputs
@@ -39,6 +40,9 @@ type CreateAgentSessionFromServicesOptions struct {
 	// µPi: BackgroundJobs and SharedBackgroundJobs allow child subagent sessions to share the root session's hub.
 	BackgroundJobs       *jobs.Manager
 	SharedBackgroundJobs bool
+	// µPi: Remote and SharedRemote allow child subagent sessions to share the root session's SSH remote connection.
+	Remote       *remote.Manager
+	SharedRemote bool
 	// µPi: SkipDocsearchWarm disables eager background docsearch indexing at session start
 	// (e.g. for ephemeral child subagent git worktrees).
 	SkipDocsearchWarm bool
@@ -143,6 +147,8 @@ func createAgentSessionOver(options CreateAgentSessionFromServicesOptions, resou
 		ResourceLoader:         resourceLoader,
 		BackgroundJobs:         options.BackgroundJobs,
 		SharedBackgroundJobs:   options.SharedBackgroundJobs,
+		Remote:                 options.Remote,
+		SharedRemote:           options.SharedRemote,
 		SkipDocsearchWarm:      options.SkipDocsearchWarm,
 	})
 	if err != nil {

@@ -490,7 +490,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.id = handle.Job.ID
 	inst.handle = handle
 
-	if strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
+	remoteMgr := m.rootSess.Remote()
+	remoteTarget, remoteActive := remoteMgr.Target()
+	if !remoteActive && strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
 		wtBase := ""
 		if agentDir := rootSvcs.AgentDir(); agentDir != "" {
 			sessKey := sanitizeBranchSegment(m.rootSess.ID())
@@ -691,6 +693,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		if wtBranch != "" {
 			fmt.Fprintf(&sysPrompt, "- Isolated git worktree branch: %s (path: %s)\n", wtBranch, wtPath)
 		}
+		if remoteActive {
+			fmt.Fprintf(&sysPrompt, "- Remote SSH target: %s:%s (file and shell tools execute on the remote host)\n", remoteTarget.Host, remoteTarget.Dir)
+		}
 		sysPrompt.WriteString("- Use send_message to communicate asynchronously with your parent or peers. Your final reply automatically reports back to your parent.\n")
 		resLoaderOpts = &coding.DefaultResourceLoaderOptions{
 			NoExtensions:             true,
@@ -739,7 +744,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		CustomTools:          customTools,
 		BackgroundJobs:       m.hub,
 		SharedBackgroundJobs: true,
-		SkipDocsearchWarm:    workspaceMode == "worktree",
+		Remote:               remoteMgr,
+		SharedRemote:         remoteMgr != nil,
+		SkipDocsearchWarm:    workspaceMode == "worktree" || remoteActive,
 	}
 	if spec.Fork {
 		// µPi: preserve parent's exact tool declarations and SystemPrompt when forking; restricted

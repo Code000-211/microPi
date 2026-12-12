@@ -163,8 +163,9 @@ type Session struct {
 	// µPi: M3↔M4 fileTracker reference for compaction/pruning residency invalidation and nested instruction reset.
 	fileTracker *filetracking.Tracker
 	// µPi: M2↔M4 interactive PTY session manager closed on Session.Close.
-	ptyManager *tools.PTYManager
-	remoteMgr  *remote.Manager
+	ptyManager   *tools.PTYManager
+	remoteMgr    *remote.Manager
+	sharedRemote bool // µPi: true for child subagent sessions sharing the root session's SSH manager
 	// µPi: remote state synchronization for dynamic /remote connect and disconnect.
 	// remoteToolsActive and remoteSavedLocalTools are guarded by loadout.applyMu -> toolRegistryMu.
 	// remotePromptActive and remoteSavedProjectSection are guarded by toolRegistryMu.
@@ -374,6 +375,7 @@ type SessionOptions struct {
 	SkipDocsearchWarm bool
 	BackgroundChecks  *checks.BackgroundChecks
 	Remote            *remote.Manager
+	SharedRemote      bool
 	RemoteTarget      string
 
 	// Services is the dependency container (settings, resources, model runtime, working directory) NewAgentSession builds the Session against;
@@ -559,7 +561,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	if opts.Remote == nil {
 		opts.Remote = remote.NewManager(svcs.CWD())
 	}
-	initialRemote := opts.Remote.Active() || opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != ""
+	initialRemote := opts.Remote.Active() || (!opts.SharedRemote && (opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != ""))
 	var initialRemoteChecksPaused bool
 	var initialRemoteChecksDesiredSet bool
 	var initialRemoteChecksDesiredEnabled bool
@@ -968,17 +970,20 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		fileTracker:                opts.fileTracker,
 		ptyManager:                 registry.ptyManager,
 		remoteMgr:                  opts.Remote,
+		sharedRemote:               opts.SharedRemote,
 		remoteChecksPaused:         initialRemoteChecksPaused,
 		remoteChecksDesiredSet:     initialRemoteChecksDesiredSet,
 		remoteChecksDesiredEnabled: initialRemoteChecksDesiredEnabled,
 	}
-	remoteTarget := opts.RemoteTarget
-	if remoteTarget == "" {
-		remoteTarget = os.Getenv("PI_REMOTE")
-	}
-	if remoteTarget != "" {
-		if _, err := sess.remoteMgr.Connect(remoteTarget); err != nil {
-			return nil, err
+	if !opts.SharedRemote {
+		remoteTarget := opts.RemoteTarget
+		if remoteTarget == "" {
+			remoteTarget = os.Getenv("PI_REMOTE")
+		}
+		if remoteTarget != "" {
+			if _, err := sess.remoteMgr.Connect(remoteTarget); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if ownedBackgroundChecks == nil && sess.backgroundChecks != nil {
@@ -2330,7 +2335,7 @@ func (s *Session) Close() error {
 		if s.backgroundChecks != nil {
 			s.backgroundChecks.Dispose()
 		}
-		if s.remoteMgr != nil {
+		if s.remoteMgr != nil && !s.sharedRemote {
 			s.remoteMgr.Disconnect()
 		}
 	})

@@ -158,6 +158,7 @@ type Session struct {
 	backgroundJobs       *jobs.Manager
 	sharedBackgroundJobs bool
 	jobReporter          *jobs.JobReporter
+	jobReporterCancel    context.CancelFunc // µPi: cancels in-flight job report turns on Dispose/Close
 	backgroundChecks     *checks.BackgroundChecks
 	// µPi: M3↔M4 fileTracker reference for compaction/pruning residency invalidation and nested instruction reset.
 	fileTracker *filetracking.Tracker
@@ -997,12 +998,17 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	// new turn when the agent is idle), with the ended jobs' ids as its details.
 	// Child subagent sessions sharing the root hub skip registering a duplicate reporter.
 	if !opts.SharedBackgroundJobs {
+		jrCtx, jrCancel := context.WithCancel(context.Background())
+		sess.jobReporterCancel = jrCancel
 		sess.jobReporter = jobs.NewJobReporter(sess.backgroundJobs, func(ended []jobs.Job) {
+			if jrCtx.Err() != nil {
+				return
+			}
 			ids := make([]string, len(ended))
 			for i, job := range ended {
 				ids[i] = job.ID
 			}
-			_ = sess.SendCustomMessage(context.Background(), extension.CustomMessageRef{
+			_ = sess.SendCustomMessage(jrCtx, extension.CustomMessageRef{
 				CustomType: jobs.BackgroundJobMessageType,
 				Content:    jobs.FormatJobReport(ended),
 				Display:    true,
@@ -1881,6 +1887,9 @@ func (s *Session) Dispose() {
 	s.compactionAhead.Close()
 	s.AbortBranchSummary()
 	s.AbortBash()
+	if s.jobReporterCancel != nil {
+		s.jobReporterCancel()
+	}
 	s.RequestAbort()
 	s.closeCacheWarming()
 	_ = ai.CleanupSessionResources(s.ID())
@@ -2293,13 +2302,23 @@ func (s *Session) disposeWorkflowController() {
 	}
 }
 
+// compactionAheadCloseTimeout bounds how long Session.Close waits for a cancelled compaction-ahead
+// request so a stalled provider cannot hang /new or session close.
+var compactionAheadCloseTimeout = 5 * time.Second
+
 // Close invalidates the extension runner this Session owns and releases the Session's resources without deleting its persisted JSONL. A runner borrowed from its Runtime or Clone source stays active; Runtime.Close invalidates the Runtime runner. Further Send calls fail; repeated Close calls are safe.
 func (s *Session) Close() error {
 	// µPi: dispose workflow controller (e.g. /teamwork watchdog) before killing background jobs
 	// so a watchdog tick cannot observe a killed orchestrator and spawn a replacement.
 	s.disposeWorkflowController()
 	s.closeResourcesOnce.Do(func() {
+		// µPi: cancel in-flight job report turns before waiting on jobReporter.Dispose so Close cannot
+		// block on a SendCustomMessage(TriggerTurn: true) call.
+		if s.jobReporterCancel != nil {
+			s.jobReporterCancel()
+		}
 		if s.jobReporter != nil {
+			s.RequestAbort()
 			s.jobReporter.Dispose()
 		}
 		if s.backgroundJobs != nil && !s.sharedBackgroundJobs {
@@ -2320,7 +2339,10 @@ func (s *Session) Close() error {
 	s.AbortCompaction()
 	// The summary made ahead is work the Session owns: it is cancelled and drained, and a run still in flight starts no other (Close).
 	s.compactionAhead.Close()
-	s.compactionAhead.Wait(context.Background())
+	// µPi: bound teardown wait so a stalled compaction provider cannot hang /new or session close.
+	compactionWaitCtx, compactionWaitCancel := context.WithTimeout(context.Background(), compactionAheadCloseTimeout)
+	s.compactionAhead.Wait(compactionWaitCtx)
+	compactionWaitCancel()
 	s.AbortBranchSummary()
 	s.closeCacheWarming()
 	s.closeOnce.Do(func() {

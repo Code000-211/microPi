@@ -823,8 +823,11 @@ func (c *Connection) Close() {
 	}
 	// A refresh the server already answered may have rotated the refresh token; exiting before the
 	// new tokens are saved would lose the grant.
+	// µPi: bound settle wait so a stalled token refresh cannot hang /new or session shutdown.
 	if c.settled != nil {
-		c.settled(context.Background())
+		settleCtx, cancel := context.WithTimeout(context.Background(), mcpShutdownDuration())
+		c.settled(settleCtx)
+		cancel()
 	}
 	c.background.Wait()
 }

@@ -188,7 +188,7 @@ type Session struct {
 	workflowCtrl        WorkflowController
 	workflowDisposeDone chan struct{} // guarded by workflowCtrlMu; closed when in-flight Dispose completes
 	closeResourcesOnce  sync.Once
-	// cutOffResponses answers responses cut off at the output limit with nothing done (session_cut_off.go).
+	// cutOffResponses answers responses that did nothing: cut off at the output limit, or stopped with thinking only (session_cut_off.go).
 	cutOffResponses cutOffResponses
 	// extensionsBound is set by BindExtensions, with any bindings: a reload restarts the extensions only for a host that bound them (agent-session.ts _extensionsBound).
 	extensionsBound           atomic.Bool

@@ -103,8 +103,8 @@ func formatGoalPrompt(g coding.GoalSnapshot) string {
 	b.WriteString(`Rules:
 1. Keep working autonomously until EVERY acceptance criterion is satisfied and verified.
 2. Use goal_update to refine criteria, mark progress, or register verification commands (tests, linters, builds).
-3. Do NOT stop early with partial work. Only call goal_complete once everything passes cleanly; goal_complete runs verification commands and an independent verifier subagent.
-4. If you hit a genuine external blocker that requires human credentials/decision, explain it clearly and include [GOAL_BLOCKED] in your reply or call ask_question.`)
+3. Do NOT stop early with partial work. Before calling goal_complete, ensure concrete acceptance criteria (and verify_commands where applicable) are registered and EVERY criterion is marked done: true via goal_update; goal_complete rejects incomplete criteria and runs verification commands plus an independent verifier subagent.
+4. If you hit a genuine external blocker that requires human credentials/decision, explain it clearly and put [GOAL_BLOCKED] on its own line in your reply or call ask_question.`)
 	return b.String()
 }
 
@@ -129,14 +129,14 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
 
-	// Check if assistant explicitly flagged a blocker.
+	// Check if assistant explicitly flagged a blocker on its own line (not incidental prose mentioning the token).
 	lastText := ""
 	if c.sess != nil {
 		if ptr := c.sess.LastAssistantText(); ptr != nil {
 			lastText = *ptr
 		}
 	}
-	if strings.Contains(lastText, "[GOAL_BLOCKED]") {
+	if isGoalBlockedReply(lastText) {
 		c.goal.snap.Active = false
 		c.goal.snap.VerifierSummary = "Paused on blocker"
 		c.activeMode = ""
@@ -214,7 +214,7 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 	var msg strings.Builder
 	fmt.Fprintf(&msg, "[/goal continuation — Round %d/%d]\nThe goal is NOT complete yet because goal_complete has not passed verification.\n\n", snapCopy.Round, snapCopy.MaxRounds)
 	msg.WriteString(formatGoalPrompt(snapCopy))
-	msg.WriteString("\n\nContinue working toward the goal. Update progress with goal_update, verify all requirements, and call goal_complete once finished (or output [GOAL_BLOCKED] if genuinely blocked on user input).")
+	msg.WriteString("\n\nContinue working toward the goal. Update progress with goal_update, verify all requirements, mark every criterion done: true, and call goal_complete once finished (or put [GOAL_BLOCKED] on its own line if genuinely blocked on user input).")
 
 	cont := true
 	drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
@@ -413,6 +413,44 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			objective := ctrl.goal.snap.Objective
 			criteria := append([]coding.GoalCriterionSnapshot(nil), ctrl.goal.snap.Criteria...)
 			verifyCmds := append([]string(nil), ctrl.goal.snap.VerifyCommands...)
+			planArtifactPath := ""
+			if ctrl.plan != nil && strings.TrimSpace(ctrl.plan.ArtifactPath) != "" {
+				planArtifactPath = ctrl.plan.ArtifactPath
+			}
+
+			// µPi: reject premature goal_complete when no criteria exist or any criterion is still incomplete.
+			if len(criteria) == 0 {
+				const reason = "No acceptance criteria registered"
+				ctrl.goal.snap.VerifierStatus = "failed"
+				ctrl.goal.snap.VerifierSummary = reason
+				ctrl.persistGoalLocked()
+				ctrl.mu.Unlock()
+				ctrl.notify()
+				return textResult("goal_complete REJECTED: no acceptance criteria are registered yet.\nCall goal_update to define concrete acceptance criteria (and verify_commands where applicable), complete and verify every criterion, mark them done: true, and retry goal_complete.", map[string]any{"passed": false, "reason": "no_criteria"}), nil
+			}
+			var incomplete []coding.GoalCriterionSnapshot
+			var incompleteIDs []string
+			for _, cr := range criteria {
+				if !cr.Done {
+					incomplete = append(incomplete, cr)
+					incompleteIDs = append(incompleteIDs, cr.ID)
+				}
+			}
+			if len(incomplete) > 0 {
+				var fb strings.Builder
+				fmt.Fprintf(&fb, "goal_complete REJECTED: %d acceptance criteria are still incomplete:\n", len(incomplete))
+				for _, cr := range incomplete {
+					fmt.Fprintf(&fb, "- [ ] (%s) %s\n", cr.ID, cr.Text)
+				}
+				fb.WriteString("Complete and verify every criterion above, mark them done: true via goal_update, and retry goal_complete.")
+				ctrl.goal.snap.VerifierStatus = "failed"
+				ctrl.goal.snap.VerifierSummary = fmt.Sprintf("%d acceptance criteria still incomplete", len(incomplete))
+				ctrl.persistGoalLocked()
+				ctrl.mu.Unlock()
+				ctrl.notify()
+				return textResult(fb.String(), map[string]any{"passed": false, "reason": "incomplete_criteria", "incompleteCriteria": incompleteIDs}), nil
+			}
+
 			ctrl.goal.snap.VerifierStatus = "running"
 			ctrl.goal.snap.VerifierSummary = "Running verification gate..."
 			ctrl.persistGoalLocked()
@@ -463,64 +501,80 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				cmdOutputs = append(cmdOutputs, fmt.Sprintf("PASS: %s", cmdStr))
 			}
 
-			// Step 2: Run independent read-only verifier subagent when enabled (fail closed on error).
+			// Step 2: Run independent read-only verifier subagent when enabled (fail closed when unavailable or on error).
 			cfg := ctrl.config().Goal
 			verifierNote := "Verifier commands passed."
-			if cfg.VerifierEnabled() && ctrl.sess != nil {
-				if mgr := subagents.ForSession(ctrl.sess); mgr != nil {
-					const verifierMsg = "Running independent verifier subagent..."
-					emitUpdate(verifierMsg)
+			if cfg.VerifierEnabled() {
+				mgr := subagents.ForSession(ctrl.sess)
+				if mgr == nil {
+					const errMsg = "Independent verifier subagent is enabled but subagents manager is unavailable"
 					ctrl.mu.Lock()
 					if ctrl.goal != nil {
-						ctrl.goal.snap.VerifierSummary = verifierMsg
+						ctrl.goal.snap.VerifierStatus = "failed"
+						ctrl.goal.snap.VerifierSummary = errMsg
+						ctrl.persistGoalLocked()
 					}
 					ctrl.mu.Unlock()
 					ctrl.notify()
+					return textResult("goal_complete REJECTED: "+errMsg+"\nEnsure subagents are available or disable workflows.goal.runVerifierAgent.", map[string]any{"passed": false, "verifierError": errMsg}), nil
+				}
+				const verifierMsg = "Running independent verifier subagent..."
+				emitUpdate(verifierMsg)
+				ctrl.mu.Lock()
+				if ctrl.goal != nil {
+					ctrl.goal.snap.VerifierSummary = verifierMsg
+				}
+				ctrl.mu.Unlock()
+				ctrl.notify()
 
-					var vp strings.Builder
-					fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete.\nObjective: %s\nClaimed summary: %s\n", objective, input.Summary)
-					if len(criteria) > 0 {
-						vp.WriteString("Acceptance criteria:\n")
-						for _, cr := range criteria {
-							fmt.Fprintf(&vp, "- (%s) %s [marked done=%v]\n", cr.ID, cr.Text, cr.Done)
-						}
+				var vp strings.Builder
+				fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete. Do NOT trust the claimed summary alone.\nObjective: %s\nClaimed summary: %s\n", objective, input.Summary)
+				if planArtifactPath != "" {
+					fmt.Fprintf(&vp, "Plan artifact (read if present): %s\n", planArtifactPath)
+				}
+				if len(criteria) > 0 {
+					vp.WriteString("Acceptance criteria:\n")
+					for _, cr := range criteria {
+						fmt.Fprintf(&vp, "- (%s) %s [marked done=%v]\n", cr.ID, cr.Text, cr.Done)
 					}
-					if len(cmdOutputs) > 0 {
-						vp.WriteString("Verification command results:\n" + strings.Join(cmdOutputs, "\n") + "\n")
-					}
-					vp.WriteString("Inspect relevant files/tests read-only and conclude with either `VERDICT: PASS` or `VERDICT: FAIL` plus concrete reasons.")
+				}
+				if len(cmdOutputs) > 0 {
+					vp.WriteString("Verification command results:\n" + strings.Join(cmdOutputs, "\n") + "\n")
+				} else {
+					vp.WriteString("Verification commands: NONE registered — you MUST independently run relevant build/test/lint checks and inspect git status/diff and modified files to verify every criterion.\n")
+				}
+				vp.WriteString("Inspect git status, git diff, and relevant source/test files directly without editing source files. Verify every acceptance criterion against real files and real command output. If ANY criterion is unimplemented, partial, untested, or contradicted by the workspace, fail. Conclude with a standalone line `VERDICT: PASS` or `VERDICT: FAIL` plus concrete evidence per criterion.")
 
-					res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-						TypeName:     "verifier",
-						Role:         "Goal Verifier",
-						Prompt:       vp.String(),
-						SilentParent: true,
-						OneShot:      true,
-					})
-					if vErr != nil {
-						errMsg := fmt.Sprintf("Independent verifier failed to run: %v", vErr)
-						ctrl.mu.Lock()
-						if ctrl.goal != nil {
-							ctrl.goal.snap.VerifierStatus = "failed"
-							ctrl.goal.snap.VerifierSummary = truncateText(errMsg, 240)
-							ctrl.persistGoalLocked()
-						}
-						ctrl.mu.Unlock()
-						ctrl.notify()
-						return textResult("goal_complete REJECTED: "+errMsg+"\nRetry goal_complete once the verifier can execute.", map[string]any{"passed": false, "verifierError": vErr.Error()}), nil
+				res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
+					TypeName:     "verifier",
+					Role:         "Goal Verifier",
+					Prompt:       vp.String(),
+					SilentParent: true,
+					OneShot:      true,
+				})
+				if vErr != nil {
+					errMsg := fmt.Sprintf("Independent verifier failed to run: %v", vErr)
+					ctrl.mu.Lock()
+					if ctrl.goal != nil {
+						ctrl.goal.snap.VerifierStatus = "failed"
+						ctrl.goal.snap.VerifierSummary = truncateText(errMsg, 240)
+						ctrl.persistGoalLocked()
 					}
-					verifierNote = strings.TrimSpace(res.Output)
-					if !verdictPassed(verifierNote) {
-						ctrl.mu.Lock()
-						if ctrl.goal != nil {
-							ctrl.goal.snap.VerifierStatus = "failed"
-							ctrl.goal.snap.VerifierSummary = truncateText(verifierNote, 240)
-							ctrl.persistGoalLocked()
-						}
-						ctrl.mu.Unlock()
-						ctrl.notify()
-						return textResult("goal_complete REJECTED by independent verifier:\n"+verifierNote+"\nAddress every finding above and retry goal_complete.", map[string]any{"passed": false, "verifierOutput": verifierNote}), nil
+					ctrl.mu.Unlock()
+					ctrl.notify()
+					return textResult("goal_complete REJECTED: "+errMsg+"\nRetry goal_complete once the verifier can execute.", map[string]any{"passed": false, "verifierError": vErr.Error()}), nil
+				}
+				verifierNote = strings.TrimSpace(res.Output)
+				if !verdictPassed(verifierNote) {
+					ctrl.mu.Lock()
+					if ctrl.goal != nil {
+						ctrl.goal.snap.VerifierStatus = "failed"
+						ctrl.goal.snap.VerifierSummary = truncateText(verifierNote, 240)
+						ctrl.persistGoalLocked()
 					}
+					ctrl.mu.Unlock()
+					ctrl.notify()
+					return textResult("goal_complete REJECTED by independent verifier:\n"+verifierNote+"\nAddress every finding above and retry goal_complete.", map[string]any{"passed": false, "verifierOutput": verifierNote}), nil
 				}
 			}
 
@@ -530,9 +584,6 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				ctrl.goal.snap.Active = false
 				ctrl.goal.snap.VerifierStatus = "passed"
 				ctrl.goal.snap.VerifierSummary = truncateText(verifierNote, 240)
-				for i := range ctrl.goal.snap.Criteria {
-					ctrl.goal.snap.Criteria[i].Done = true
-				}
 				ctrl.syncPlanProgressFromGoalLocked()
 				ctrl.persistGoalLocked()
 			}
@@ -550,6 +601,22 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			return textResult("goal_complete ACCEPTED. Goal is verified and finished.\n"+verifierNote, snap), nil
 		},
 	}
+}
+
+// µPi: isGoalBlockedReply reports whether an assistant reply explicitly placed [GOAL_BLOCKED]
+// at the start of a line, avoiding false positives when the model merely quotes the marker in prose.
+func isGoalBlockedReply(text string) bool {
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "[GOAL_BLOCKED]") {
+			continue
+		}
+		rest := line[len("[GOAL_BLOCKED]"):]
+		if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == ':' || rest[0] == '-' {
+			return true
+		}
+	}
+	return false
 }
 
 func verdictPassed(out string) bool {

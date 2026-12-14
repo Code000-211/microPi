@@ -378,18 +378,29 @@ func TestPlanReadOnlyGuardAndArtifactPersistence(t *testing.T) {
 	}
 }
 
-// µPi: guards /goal autonomous continuation loop, verification gate (command + verifier subagent), and completion.
+// µPi: guards /goal autonomous continuation loop, strict criteria gate, verification gate (command + verifier subagent), and completion.
 func TestGoalContinuationAndVerificationGate(t *testing.T) {
 	var rootCalls int
+	var verifierCalls int
 	sess, _ := newWorkflowTestSession(t, func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		// Detect independent verifier subagent calls by system prompt/content.
 		if promptContains(req, "Independently verify that this /goal is genuinely complete") {
+			verifierCalls++
 			return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: PASS\nAll checks verified."}}
 		}
 		rootCalls++
 		switch rootCalls {
 		case 1:
-			// First turn registers verify command and returns without calling goal_complete -> OnAgentBeforeSettle must continue!
+			// Premature goal_complete with no criteria must be rejected before running verifier.
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:        "tc-gc-empty",
+					Name:      "goal_complete",
+					Arguments: map[string]any{"summary": "Already done"},
+				},
+			}
+		case 2:
+			// Register verify command and an incomplete criterion -> OnAgentBeforeSettle must continue!
 			return []ai.AssistantContentBlock{
 				ai.ToolCall{
 					ID:   "tc-gu",
@@ -400,11 +411,31 @@ func TestGoalContinuationAndVerificationGate(t *testing.T) {
 					},
 				},
 			}
-		case 2:
-			// Still doesn't call goal_complete -> triggers continuation round 2.
-			return []ai.AssistantContentBlock{ai.TextContent{Text: "Working on c1..."}}
 		case 3:
-			// Round 2 calls goal_complete -> runs verify cmd `true` + verifier subagent -> passes!
+			// Mentioning [GOAL_BLOCKED] in prose must NOT stop the goal loop; triggers continuation round 2.
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "Working on c1; I am not [GOAL_BLOCKED]."}}
+		case 4:
+			// Premature goal_complete while c1 is still done=false must be rejected before running verifier.
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:        "tc-gc-incomplete",
+					Name:      "goal_complete",
+					Arguments: map[string]any{"summary": "Almost done"},
+				},
+			}
+		case 5:
+			// Mark c1 done=true via goal_update.
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:   "tc-gu-done",
+					Name: "goal_update",
+					Arguments: map[string]any{
+						"criteria": []any{map[string]any{"id": "c1", "text": "echo works", "done": true}},
+					},
+				},
+			}
+		case 6:
+			// Now goal_complete runs verify cmd `true` + verifier subagent -> passes!
 			return []ai.AssistantContentBlock{
 				ai.ToolCall{
 					ID:        "tc-gc",
@@ -431,6 +462,105 @@ func TestGoalContinuationAndVerificationGate(t *testing.T) {
 	}
 	if snap.Goal.Round < 2 {
 		t.Fatalf("round = %d, want >= 2 (continuation loop fired)", snap.Goal.Round)
+	}
+	if verifierCalls != 1 {
+		t.Fatalf("verifierCalls = %d, want 1 (premature goal_complete calls rejected before invoking verifier)", verifierCalls)
+	}
+}
+
+// µPi: guards line-anchored [GOAL_BLOCKED] detection so quoting the marker in prose does not stop /goal early.
+func TestIsGoalBlockedReply(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"standalone line", "[GOAL_BLOCKED]", true},
+		{"with reason after colon", "Missing credentials.\n[GOAL_BLOCKED]: Need API token", true},
+		{"with reason after space", "  [GOAL_BLOCKED] Waiting on user decision", true},
+		{"with dash", "[GOAL_BLOCKED]- need approval", true},
+		{"prose mention", "I am not [GOAL_BLOCKED], continuing work.", false},
+		{"quoted in sentence", "Only output `[GOAL_BLOCKED]` when truly blocked.", false},
+		{"empty", "", false},
+	}
+	for _, tc := range cases {
+		if got := isGoalBlockedReply(tc.text); got != tc.want {
+			t.Errorf("%s: isGoalBlockedReply(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// µPi: guards that verifier VERDICT: FAIL keeps /goal active so the agent continues, and that empty verify_commands warns the verifier to check independently.
+func TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially(t *testing.T) {
+	var rootCalls int
+	var verifierCalls int
+	var sawNoVerifyCmdWarning bool
+	var sawAdversarialPrompt bool
+	sess, _ := newWorkflowTestSession(t, func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		if promptContains(req, "Independently verify that this /goal is genuinely complete") {
+			verifierCalls++
+			if promptContains(req, "Do NOT trust the claimed summary alone") {
+				sawAdversarialPrompt = true
+			}
+			if promptContains(req, "Verification commands: NONE registered") {
+				sawNoVerifyCmdWarning = true
+			}
+			if verifierCalls == 1 {
+				return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: FAIL\nMissing edge-case test."}}
+			}
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: PASS\nEdge-case test verified."}}
+		}
+		rootCalls++
+		switch rootCalls {
+		case 1:
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:   "tc-gu",
+					Name: "goal_update",
+					Arguments: map[string]any{
+						"criteria": []any{map[string]any{"id": "c1", "text": "edge case handled", "done": true}},
+					},
+				},
+			}
+		case 2:
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:        "tc-gc-1",
+					Name:      "goal_complete",
+					Arguments: map[string]any{"summary": "Claimed done"},
+				},
+			}
+		case 3:
+			// After verifier rejection, goal must still be active; retry goal_complete.
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:        "tc-gc-2",
+					Name:      "goal_complete",
+					Arguments: map[string]any{"summary": "Added edge-case test"},
+				},
+			}
+		default:
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "Finished after addressing verifier feedback."}}
+		}
+	}, extension.NoopUIContext, map[string]any{
+		"workflows": map[string]any{
+			"goal": map[string]any{"maxRounds": 5},
+		},
+	})
+
+	promptAndWaitSettled(t, sess, "/goal handle edge case")
+	if verifierCalls != 2 {
+		t.Fatalf("verifierCalls = %d, want 2 (first FAIL, second PASS)", verifierCalls)
+	}
+	if !sawAdversarialPrompt {
+		t.Fatal("expected adversarial instruction in verifier prompt")
+	}
+	if !sawNoVerifyCmdWarning {
+		t.Fatal("expected missing verify_commands warning in verifier prompt")
+	}
+	snap := sess.WorkflowSnapshot()
+	if snap.Goal == nil || snap.Goal.Active || snap.Goal.VerifierStatus != "passed" {
+		t.Fatalf("expected completed goal with VerifierStatus=passed, got %+v", snap.Goal)
 	}
 }
 

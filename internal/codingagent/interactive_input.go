@@ -808,6 +808,11 @@ func (m *InteractiveMode) dispatchInputChunk(ctx context.Context, data string, t
 		if !tui.ShouldDeliverKey(dialog.component, data) {
 			return nil
 		}
+		// µPi: allow scrolling the capped transcript above an open extension
+		// dialog (e.g. ask_question) using the configurable viewport scroll keys.
+		if m.handleExtensionDialogChatScroll(data) {
+			return nil
+		}
 		dialog.handle(data)
 		return nil
 	}

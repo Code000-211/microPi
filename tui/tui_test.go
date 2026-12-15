@@ -234,3 +234,46 @@ func TestContainer_SetMaxLines_RendersOnlyTail(t *testing.T) {
 		}
 	}
 }
+
+// TestContainer_SetScrollOffset guards µPi's upward scrolling of a capped
+// Container (used to read the full response above an open extension dialog).
+func TestContainer_SetScrollOffset(t *testing.T) {
+	c := NewContainer()
+	for i := range 10 {
+		c.Add(NewText(fmt.Sprintf("line-%d", i)))
+	}
+	c.SetMaxLines(3)
+
+	// Default offset 0 returns the last 3 lines.
+	got := c.Render(80)
+	if len(got) != 3 || strings.TrimSpace(got[0]) != "line-7" || strings.TrimSpace(got[2]) != "line-9" {
+		t.Fatalf("offset=0: want [line-7..line-9], got %v", got)
+	}
+
+	// Scroll up by 3 lines -> lines 4..6.
+	c.SetScrollOffset(3)
+	got = c.Render(80)
+	if len(got) != 3 || strings.TrimSpace(got[0]) != "line-4" || strings.TrimSpace(got[2]) != "line-6" {
+		t.Fatalf("offset=3: want [line-4..line-6], got %v", got)
+	}
+
+	// Scroll past the top -> clamps to top (lines 0..2) and updates ScrollOffset().
+	c.SetScrollOffset(50)
+	got = c.Render(80)
+	if len(got) != 3 || strings.TrimSpace(got[0]) != "line-0" || strings.TrimSpace(got[2]) != "line-2" {
+		t.Fatalf("offset=50 clamped: want [line-0..line-2], got %v", got)
+	}
+	if off := c.ScrollOffset(); off != 7 {
+		t.Fatalf("clamped ScrollOffset() = %d, want 7", off)
+	}
+
+	// Negative offset clamps to 0 (bottom).
+	c.SetScrollOffset(-5)
+	if off := c.ScrollOffset(); off != 0 {
+		t.Fatalf("negative ScrollOffset() = %d, want 0", off)
+	}
+	got = c.Render(80)
+	if len(got) != 3 || strings.TrimSpace(got[0]) != "line-7" || strings.TrimSpace(got[2]) != "line-9" {
+		t.Fatalf("offset=0 restored: want [line-7..line-9], got %v", got)
+	}
+}

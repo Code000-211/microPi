@@ -378,6 +378,7 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		}
 		parts = append(parts,
 			tui.KeyHint(tui.ActionKeyText(tui.KBSelectConfirm), "select"),
+			tui.KeyHint(tui.ActionKeyText(tui.KBAltScreenPageUp)+"/"+tui.ActionKeyText(tui.KBAltScreenPageDown), "scroll"),
 			tui.KeyHint(tui.ActionKeyText(tui.KBSelectCancel), "cancel"),
 		)
 		hint = strings.Join(parts, t.Fg("muted", " · "))

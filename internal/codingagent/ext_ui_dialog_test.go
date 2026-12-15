@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -445,5 +446,58 @@ func TestCancelledDialogRestoresTheTranscript(t *testing.T) {
 
 	if restored := len(m.chatContainer.Render(100)); restored != 60 {
 		t.Fatalf("cancelled dialog left the transcript capped at %d lines; want all 60", restored)
+	}
+}
+
+// TestExtensionDialog_PageUpScrollsCappedChat guards µPi's transcript scroll
+// while an extension dialog (such as ask_question) is open: PgUp/PgDn scroll
+// the capped chatContainer so the user can read the full response above the
+// prompt, and closing the dialog resets the scroll offset to 0.
+func TestExtensionDialog_PageUpScrollsCappedChat(t *testing.T) {
+	m, _ := newExtensionDialogProbeSized(t, 100, 20)
+	for i := range 50 {
+		m.chatContainer.Add(tui.NewText(fmt.Sprintf("resp-line-%02d", i)))
+	}
+	var forwarded []string
+	dialog := &extensionDialog{
+		component: tui.NewText("question"),
+		handle:    func(s string) { forwarded = append(forwarded, s) },
+	}
+	m.extensionDialogs = []*extensionDialog{dialog}
+	m.setExtensionDialogViewMode(true, 6)
+
+	before := m.chatContainer.Render(100)
+	if len(before) == 0 || strings.TrimSpace(before[len(before)-1]) != "resp-line-49" {
+		t.Fatalf("expected tail line resp-line-49 before scroll, got %v", before)
+	}
+
+	// PgUp (\x1b[5~) scrolls up without forwarding to the dialog.
+	if err := m.dispatchInputChunk(t.Context(), "\x1b[5~", nil); err != nil {
+		t.Fatalf("dispatch PgUp: %v", err)
+	}
+	if len(forwarded) != 0 {
+		t.Fatalf("PgUp should not be forwarded to dialog, got %v", forwarded)
+	}
+	afterUp := m.chatContainer.Render(100)
+	if m.chatContainer.ScrollOffset() <= 0 || strings.TrimSpace(afterUp[len(afterUp)-1]) == "resp-line-49" {
+		t.Fatalf("expected PgUp to scroll up from tail, offset=%d lines=%v", m.chatContainer.ScrollOffset(), afterUp)
+	}
+
+	// PgDn (\x1b[6~) returns to the bottom.
+	if err := m.dispatchInputChunk(t.Context(), "\x1b[6~", nil); err != nil {
+		t.Fatalf("dispatch PgDn: %v", err)
+	}
+	if m.chatContainer.ScrollOffset() != 0 {
+		t.Fatalf("expected PgDn to return to offset 0, got %d", m.chatContainer.ScrollOffset())
+	}
+
+	// Scroll up again and verify closing dialog resets scrollOffset.
+	_ = m.dispatchInputChunk(t.Context(), "\x1b[5~", nil)
+	if m.chatContainer.ScrollOffset() == 0 {
+		t.Fatal("expected non-zero scrollOffset before closing dialog")
+	}
+	m.setExtensionDialogViewMode(false, 0)
+	if m.chatContainer.ScrollOffset() != 0 {
+		t.Fatalf("closing dialog left scrollOffset = %d, want 0", m.chatContainer.ScrollOffset())
 	}
 }

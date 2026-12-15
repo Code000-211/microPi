@@ -112,9 +112,10 @@ type BaseComponent struct{ invalidatable }
 // Container stacks child components vertically.
 type Container struct {
 	invalidatable
-	children []Component
-	mu       sync.RWMutex
-	maxLines atomic.Int64 // 0 = unlimited; set via SetMaxLines
+	children     []Component
+	mu           sync.RWMutex
+	maxLines     atomic.Int64 // 0 = unlimited; set via SetMaxLines
+	scrollOffset atomic.Int64 // µPi: lines scrolled up from bottom when maxLines > 0
 
 	// childCache memoizes each child's rendered lines keyed by component
 	// identity. renderedLines is the immutable concatenation consumed by the
@@ -453,6 +454,31 @@ func (c *Container) SetMaxLines(n int) {
 	c.mu.Unlock()
 }
 
+// MaxLines returns the current line cap set via SetMaxLines (0 = unlimited).
+// µPi: exposed so extension dialog scroll handlers know the visible window height.
+func (c *Container) MaxLines() int {
+	return int(c.maxLines.Load())
+}
+
+// SetScrollOffset sets how many lines above the bottom of the container are
+// skipped when maxLines > 0. Values <= 0 pin the viewport to the bottom.
+// µPi: enables scrolling the capped transcript above an open extension dialog.
+func (c *Container) SetScrollOffset(lines int) {
+	if lines < 0 {
+		lines = 0
+	}
+	c.scrollOffset.Store(int64(lines))
+	c.mu.Lock()
+	c.invalidateStructureLocked()
+	c.mu.Unlock()
+}
+
+// ScrollOffset returns the current upward scroll offset in lines.
+// µPi: paired with SetScrollOffset.
+func (c *Container) ScrollOffset() int {
+	return int(c.scrollOffset.Load())
+}
+
 // Render returns the container's lines. As Pi's Container.render (b7bb7ca905b8, renderChildLines), it returns the SAME slice again, with the same
 // length, while the children and their lines are unchanged: it is replaced when a child was added, removed or replaced, when a child's lines
 // changed or the width changed. The slice is borrowed (Pi's `readonly string[]`): do not write into it; copy it first (slices.Clone), also in a type that
@@ -577,6 +603,8 @@ func (c *Container) renderBorrowedLocked(width int, recycle bool) []string {
 	// lines is O(total entries) per frame, which froze the UI on long
 	// sessions and made /tree feel hung when keys were held down.
 	if ml > 0 {
+		off := max(c.scrollOffset.Load(), 0)
+		need := ml + off
 		var lines []string
 		for _, v := range slices.Backward(c.children) {
 			child, _ := c.renderChildLocked(v, width)
@@ -585,12 +613,24 @@ func (c *Container) renderBorrowedLocked(width int, recycle bool) []string {
 			merged := make([]string, 0, capHint(len(child), len(lines)))
 			merged = append(merged, child...)
 			lines = append(merged, lines...)
-			if int64(len(lines)) >= ml {
+			if int64(len(lines)) >= need {
 				break
 			}
 		}
-		if int64(len(lines)) > ml {
-			lines = lines[int64(len(lines))-ml:]
+		total := int64(len(lines))
+		if total <= ml {
+			// µPi: clamp scrollOffset when the transcript fits within maxLines.
+			if off > 0 {
+				c.scrollOffset.Store(0)
+			}
+		} else {
+			maxOff := total - ml
+			if off > maxOff {
+				off = maxOff
+				c.scrollOffset.Store(off)
+			}
+			end := total - off
+			lines = lines[end-ml : end]
 		}
 		c.dropWindowLocked()
 		c.layoutValid = false

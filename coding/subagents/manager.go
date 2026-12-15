@@ -20,6 +20,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/remote"
 )
 
 const defaultIdleActorTTL = 10 * time.Minute
@@ -35,6 +36,8 @@ type InvokeSpec struct {
 	Model         string `json:"model,omitempty"`
 	ThinkingLevel string `json:"thinking_level,omitempty"`
 	Workspace     string `json:"workspace,omitempty"` // "inherit" (default) | "worktree"
+	// µPi: optional execution host ("inherit", "local", "auto", configured host name, or SSH target user@host[:/dir]).
+	Host string `json:"host,omitempty"`
 	// µPi: Item 10 — fork mode seeds the child with the parent's completed-turn prefix for KV-cache reuse.
 	Fork         bool   `json:"fork,omitempty"`
 	ParentID     string `json:"-"`
@@ -52,6 +55,7 @@ type InvokeResult struct {
 	TypeName       string `json:"typeName"`
 	Model          string `json:"model,omitempty"`
 	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	Host           string `json:"host,omitempty"`
 	Workspace      string `json:"workspace"`
 	WorktreePath   string `json:"worktreePath,omitempty"`
 	WorktreeBranch string `json:"worktreeBranch,omitempty"`
@@ -72,6 +76,7 @@ type SubagentInfo struct {
 	Type           string `json:"type"`
 	Model          string `json:"model,omitempty"`
 	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	Host           string `json:"host,omitempty"`
 	State          string `json:"state"`
 	StateDetail    string `json:"stateDetail,omitempty"`
 	WorktreePath   string `json:"worktreePath,omitempty"`
@@ -88,6 +93,8 @@ type Manager struct {
 	mu             sync.Mutex
 	instances      map[string]*subagentInstance
 	inFlight       int
+	hostInFlight   map[string]int
+	hostRemotes    map[string]*remote.Manager
 	customRoles    map[string]RoleSpec
 	extraProviders []ExtraChildToolProvider
 	idleTTL        time.Duration
@@ -103,6 +110,7 @@ type subagentInstance struct {
 	readOnly       bool
 	modelLabel     string
 	thinkingLevel  string
+	hostName       string
 	cwd            string
 	repoCWD        string
 	worktreePath   string
@@ -150,11 +158,13 @@ func ForSession(rootSess *coding.Session) *Manager {
 		return mgr
 	}
 	mgr := &Manager{
-		rootSess:    rootSess,
-		hub:         hub,
-		instances:   make(map[string]*subagentInstance),
-		customRoles: make(map[string]RoleSpec),
-		idleTTL:     defaultIdleActorTTL,
+		rootSess:     rootSess,
+		hub:          hub,
+		instances:    make(map[string]*subagentInstance),
+		hostInFlight: make(map[string]int),
+		hostRemotes:  make(map[string]*remote.Manager),
+		customRoles:  make(map[string]RoleSpec),
+		idleTTL:      defaultIdleActorTTL,
 	}
 	managers[hub] = mgr
 	return mgr
@@ -352,7 +362,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		return InvokeResult{}, fmt.Errorf("subagent depth limit reached (depth %d > maxDepth %d)", nextDepth, cfg.MaxDepth)
 	}
 
-	// Atomically check disposal and reserve a concurrency slot under m.mu to prevent TOCTOU races.
+	// Atomically check disposal, resolve host capacity, and reserve global + per-host concurrency slots under m.mu.
 	m.mu.Lock()
 	if m.disposed {
 		m.mu.Unlock()
@@ -370,7 +380,27 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		m.mu.Unlock()
 		return InvokeResult{}, fmt.Errorf("subagent concurrency limit reached (%d/%d running)", runningCount, cfg.MaxConcurrent)
 	}
+	chosenHost, hostErr := m.resolveHostLocked(cfg, spec.Host)
+	if hostErr != nil {
+		m.mu.Unlock()
+		return InvokeResult{}, hostErr
+	}
+	hostKey := strings.ToLower(strings.TrimSpace(chosenHost.name))
+	if hostKey == "" {
+		if rootRemote := m.rootSess.Remote(); rootRemote != nil {
+			if t, ok := rootRemote.Target(); ok {
+				hostKey = strings.ToLower(strings.TrimSpace(t.Host))
+			}
+		}
+		if hostKey == "" {
+			hostKey = "local"
+		}
+	}
 	m.inFlight++
+	if m.hostInFlight == nil {
+		m.hostInFlight = make(map[string]int)
+	}
+	m.hostInFlight[hostKey]++
 	extraProviders := append([]ExtraChildToolProvider(nil), m.extraProviders...)
 	m.mu.Unlock()
 
@@ -382,6 +412,10 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		slotReserved = false
 		m.mu.Lock()
 		m.inFlight--
+		m.hostInFlight[hostKey]--
+		if m.hostInFlight[hostKey] <= 0 {
+			delete(m.hostInFlight, hostKey)
+		}
 		m.mu.Unlock()
 	}
 	defer releaseSlot()
@@ -490,7 +524,27 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.id = handle.Job.ID
 	inst.handle = handle
 
-	remoteMgr := m.rootSess.Remote()
+	var remoteMgr *remote.Manager
+	switch {
+	case chosenHost.target == "":
+		remoteMgr = m.rootSess.Remote()
+		if t, ok := remoteMgr.Target(); ok {
+			inst.hostName = t.Host
+		} else {
+			inst.hostName = "local"
+		}
+	case strings.EqualFold(chosenHost.target, "local"):
+		remoteMgr = nil
+		inst.hostName = chosenHost.name
+	default:
+		var connErr error
+		remoteMgr, connErr = m.getOrConnectRemote(ctx, chosenHost.target)
+		if connErr != nil {
+			m.cleanupFailedStart(inst, connErr)
+			return InvokeResult{}, connErr
+		}
+		inst.hostName = chosenHost.name
+	}
 	remoteTarget, remoteActive := remoteMgr.Target()
 	if !remoteActive && strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
 		wtBase := ""
@@ -797,6 +851,10 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	m.mu.Lock()
 	if m.disposed {
 		m.inFlight--
+		m.hostInFlight[hostKey]--
+		if m.hostInFlight[hostKey] <= 0 {
+			delete(m.hostInFlight, hostKey)
+		}
 		slotReserved = false
 		m.mu.Unlock()
 		cancel()
@@ -808,6 +866,10 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	unsub := created.Session.Subscribe(inst.onAgentEvent)
 	m.instances[inst.id] = inst
 	m.inFlight--
+	m.hostInFlight[hostKey]--
+	if m.hostInFlight[hostKey] <= 0 {
+		delete(m.hostInFlight, hostKey)
+	}
 	slotReserved = false
 	m.mu.Unlock()
 
@@ -819,6 +881,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		TypeName:             roleSpec.Name,
 		Model:                inst.modelLabel,
 		ThinkingLevel:        inst.thinkingLevel,
+		Host:                 inst.hostName,
 		Workspace:            workspaceMode,
 		WorktreePath:         wtPath,
 		WorktreeBranch:       wtBranch,
@@ -899,6 +962,10 @@ func (m *Manager) List() []SubagentInfo {
 	subs := m.hub.Subagents()
 	out := make([]SubagentInfo, 0, len(subs))
 	for _, j := range subs {
+		var hostName string
+		if inst := m.lookup(j.ID); inst != nil {
+			hostName = inst.hostName
+		}
 		out = append(out, SubagentInfo{
 			ID:             j.ID,
 			ParentID:       j.ParentID,
@@ -906,6 +973,7 @@ func (m *Manager) List() []SubagentInfo {
 			Type:           j.AgentType,
 			Model:          j.Model,
 			ThinkingLevel:  j.ThinkingLevel,
+			Host:           hostName,
 			State:          string(j.Status),
 			StateDetail:    j.StateDetail,
 			WorktreePath:   j.WorktreePath,
@@ -1024,6 +1092,11 @@ func (m *Manager) Dispose() {
 	for _, inst := range m.instances {
 		all = append(all, inst)
 	}
+	remotes := make([]*remote.Manager, 0, len(m.hostRemotes))
+	for _, rm := range m.hostRemotes {
+		remotes = append(remotes, rm)
+	}
+	m.hostRemotes = nil
 	m.mu.Unlock()
 
 	for _, inst := range all {
@@ -1034,8 +1107,14 @@ func (m *Manager) Dispose() {
 		select {
 		case <-inst.done:
 		case <-deadline:
+			for _, rm := range remotes {
+				rm.Disconnect()
+			}
 			return
 		}
+	}
+	for _, rm := range remotes {
+		rm.Disconnect()
 	}
 }
 

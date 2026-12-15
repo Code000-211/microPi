@@ -672,3 +672,103 @@ func TestTeamworkSentinelAndOrchestratorBoard(t *testing.T) {
 		t.Fatalf("expected teamwork inactive after stop: %+v", after.Teamwork)
 	}
 }
+
+// µPi: guards that /goal preserves OriginalObjective immutably across goal_update rewrites,
+// rejects dropping incomplete acceptance criteria, and passes OriginalObjective to the adversarial auditor.
+func TestGoalAntiScopeShrinkageAndImmutableOriginalObjective(t *testing.T) {
+	var rootCalls int
+	var sawShrinkRejection bool
+	var auditorSawOriginal bool
+	sess, _ := newWorkflowTestSession(t, func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		if promptContains(req, "Independently verify that this /goal is genuinely complete") {
+			if promptContains(req, "Original User Request (IMMUTABLE") &&
+				promptContains(req, "build backend, UI, and end-to-end tests") {
+				auditorSawOriginal = true
+			}
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: PASS\nAll original requirements verified."}}
+		}
+		// Detect whether goal_update rejected the attempt to drop incomplete criterion c2.
+		for _, m := range req.Messages() {
+			if tr, ok := m.(ai.ToolResultMessage); ok && tr.ToolCallID == "tc-shrink" {
+				for _, b := range tr.Content {
+					if tc, ok := b.(ai.TextContent); ok && strings.Contains(tc.Text, "goal_update REJECTED: cannot drop incomplete") {
+						sawShrinkRejection = true
+					}
+				}
+			}
+		}
+		rootCalls++
+		switch rootCalls {
+		case 1:
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:   "tc-init",
+					Name: "goal_update",
+					Arguments: map[string]any{
+						"criteria": []any{
+							map[string]any{"id": "c1", "text": "backend implemented", "done": true},
+							map[string]any{"id": "c2", "text": "UI and e2e tests done", "done": false},
+						},
+					},
+				},
+			}
+		case 2:
+			// Try to shrink objective and drop incomplete c2 -> must be rejected.
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:   "tc-shrink",
+					Name: "goal_update",
+					Arguments: map[string]any{
+						"objective": "only backend",
+						"criteria": []any{
+							map[string]any{"id": "c1", "text": "backend implemented", "done": true},
+						},
+					},
+				},
+			}
+		case 3:
+			// Complete both criteria properly.
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:   "tc-all-done",
+					Name: "goal_update",
+					Arguments: map[string]any{
+						"criteria": []any{
+							map[string]any{"id": "c1", "text": "backend implemented", "done": true},
+							map[string]any{"id": "c2", "text": "UI and e2e tests done", "done": true},
+						},
+					},
+				},
+			}
+		case 4:
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{
+					ID:        "tc-complete",
+					Name:      "goal_complete",
+					Arguments: map[string]any{"summary": "Backend, UI, and e2e tests verified."},
+				},
+			}
+		default:
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "All done."}}
+		}
+	}, extension.NoopUIContext, map[string]any{
+		"workflows": map[string]any{
+			"goal": map[string]any{"maxRounds": 5},
+		},
+	})
+
+	promptAndWaitSettled(t, sess, "/goal build backend, UI, and end-to-end tests")
+	if !sawShrinkRejection {
+		t.Fatal("expected goal_update to reject dropping incomplete criterion c2")
+	}
+	if !auditorSawOriginal {
+		t.Fatal("expected adversarial goal auditor to receive immutable Original User Request")
+	}
+	snap := sess.WorkflowSnapshot()
+	if snap.Goal == nil || snap.Goal.OriginalObjective != "build backend, UI, and end-to-end tests" {
+		t.Fatalf("OriginalObjective was modified or lost: %+v", snap.Goal)
+	}
+	if snap.Goal.Active || snap.Goal.VerifierStatus != "passed" {
+		t.Fatalf("expected completed goal with passed status, got %+v", snap.Goal)
+	}
+}

@@ -28,18 +28,20 @@ func (c *Controller) startGoalWithCriteria(objective string, criteria []coding.G
 	now := time.Now()
 	c.mu.Lock()
 	c.activeMode = "goal"
+	trimmedObj := strings.TrimSpace(objective)
 	c.goal = &goalState{
 		snap: coding.GoalSnapshot{
-			Active:         true,
-			Objective:      strings.TrimSpace(objective),
-			Round:          1,
-			MaxRounds:      cfg.MaxRounds,
-			MaxDurationMin: cfg.MaxDurationMin,
-			MaxCostUSD:     cfg.MaxCostUSD,
-			StartedAt:      &now,
-			InitialCostUSD: baseCost,
-			VerifyCommands: verifyCmds,
-			Criteria:       criteria,
+			Active:            true,
+			OriginalObjective: trimmedObj,
+			Objective:         trimmedObj,
+			Round:             1,
+			MaxRounds:         cfg.MaxRounds,
+			MaxDurationMin:    cfg.MaxDurationMin,
+			MaxCostUSD:        cfg.MaxCostUSD,
+			StartedAt:         &now,
+			InitialCostUSD:    baseCost,
+			VerifyCommands:    verifyCmds,
+			Criteria:          criteria,
 		},
 		startedAt:   now,
 		initialCost: baseCost,
@@ -83,7 +85,14 @@ func (c *Controller) goalPinnedPrompt() string {
 func formatGoalPrompt(g coding.GoalSnapshot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[WORKFLOW: /goal AUTONOMOUS LOOP — Round %d/%d]\n", g.Round, g.MaxRounds)
-	fmt.Fprintf(&b, "Objective: %s\n", g.Objective)
+	orig := strings.TrimSpace(g.OriginalObjective)
+	if orig == "" {
+		orig = strings.TrimSpace(g.Objective)
+	}
+	fmt.Fprintf(&b, "Original User Request (IMMUTABLE): %s\n", orig)
+	if strings.TrimSpace(g.Objective) != "" && strings.TrimSpace(g.Objective) != orig {
+		fmt.Fprintf(&b, "Current Focus: %s\n", g.Objective)
+	}
 	if g.ArtifactPath != "" {
 		fmt.Fprintf(&b, "Artifact: %s\n", g.ArtifactPath)
 	}
@@ -101,10 +110,10 @@ func formatGoalPrompt(g coding.GoalSnapshot) string {
 		fmt.Fprintf(&b, "Verification Commands: %s\n", strings.Join(g.VerifyCommands, " ; "))
 	}
 	b.WriteString(`Rules:
-1. Keep working autonomously until EVERY acceptance criterion is satisfied and verified.
-2. Use goal_update to refine criteria, mark progress, or register verification commands (tests, linters, builds).
-3. Do NOT stop early with partial work. Before calling goal_complete, ensure concrete acceptance criteria (and verify_commands where applicable) are registered and EVERY criterion is marked done: true via goal_update; goal_complete rejects incomplete criteria and runs verification commands plus an independent verifier subagent.
-4. If you hit a genuine external blocker that requires human credentials/decision, explain it clearly and put [GOAL_BLOCKED] on its own line in your reply or call ask_question.`)
+1. Keep working autonomously until EVERY part of the Original User Request is fully implemented and verified — NEVER stop early because "the core is done", "far enough", or "remaining items can be follow-ups".
+2. Use goal_update to track concrete acceptance criteria and verification commands (tests, linters, builds). Do NOT narrow scope or drop incomplete criteria.
+3. Before calling goal_complete, ensure concrete acceptance criteria cover the ENTIRE Original User Request and EVERY criterion is verified and marked done: true via goal_update. goal_complete runs verification commands plus an adversarial auditor that rejects partial work, TODOs, stubs, or deferred items.
+4. Do NOT ask the user for permission to continue or defer work. Only put [GOAL_BLOCKED] on its own line for a genuine external blocker (missing credentials, unreachable external system, or irreversible destructive decision).`)
 	return b.String()
 }
 
@@ -212,9 +221,9 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 	c.notify()
 
 	var msg strings.Builder
-	fmt.Fprintf(&msg, "[/goal continuation — Round %d/%d]\nThe goal is NOT complete yet because goal_complete has not passed verification.\n\n", snapCopy.Round, snapCopy.MaxRounds)
+	fmt.Fprintf(&msg, "[/goal continuation — Round %d/%d]\nThe goal is NOT complete yet because goal_complete has not passed independent verification.\n\n", snapCopy.Round, snapCopy.MaxRounds)
 	msg.WriteString(formatGoalPrompt(snapCopy))
-	msg.WriteString("\n\nContinue working toward the goal. Update progress with goal_update, verify all requirements, mark every criterion done: true, and call goal_complete once finished (or put [GOAL_BLOCKED] on its own line if genuinely blocked on user input).")
+	msg.WriteString("\n\nContinue working autonomously toward the full Original User Request. Do NOT stop early, narrow scope, or defer remaining parts as follow-ups. Implement and verify every requirement, update progress via goal_update, mark every criterion done: true, and call goal_complete once genuinely complete.")
 
 	cont := true
 	drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
@@ -300,13 +309,29 @@ func goalUpdateTool(pi extension.API) extension.ToolDefinition {
 				autoInit = true
 			}
 			if strings.TrimSpace(input.Objective) != "" {
-				ctrl.goal.snap.Objective = strings.TrimSpace(input.Objective)
+				trimmedObj := strings.TrimSpace(input.Objective)
+				ctrl.goal.snap.Objective = trimmedObj
+				// µPi: preserve OriginalObjective once set so the agent cannot silently shrink its goal.
+				if strings.TrimSpace(ctrl.goal.snap.OriginalObjective) == "" {
+					ctrl.goal.snap.OriginalObjective = trimmedObj
+				}
 			}
 			if len(input.Criteria) > 0 {
 				for i := range input.Criteria {
 					if strings.TrimSpace(input.Criteria[i].ID) == "" {
 						input.Criteria[i].ID = fmt.Sprintf("c%d", i+1)
 					}
+				}
+				// µPi: prevent dropping incomplete acceptance criteria to shortcut goal_complete.
+				if dropped := droppedIncompleteCriteria(ctrl.goal.snap.Criteria, input.Criteria); len(dropped) > 0 {
+					ctrl.mu.Unlock()
+					var fb strings.Builder
+					fb.WriteString("goal_update REJECTED: cannot drop incomplete acceptance criteria:\n")
+					for _, cr := range dropped {
+						fmt.Fprintf(&fb, "- [ ] (%s) %s\n", cr.ID, cr.Text)
+					}
+					fb.WriteString("Keep every incomplete criterion in the list until it is genuinely implemented and verified.")
+					return textResult(fb.String(), map[string]any{"rejected": true, "droppedCriteria": dropped}), nil
 				}
 				ctrl.goal.snap.Criteria = input.Criteria
 			}
@@ -411,6 +436,10 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				return textResult("No active /goal to complete.", nil), nil
 			}
 			objective := ctrl.goal.snap.Objective
+			origObjective := strings.TrimSpace(ctrl.goal.snap.OriginalObjective)
+			if origObjective == "" {
+				origObjective = strings.TrimSpace(objective)
+			}
 			criteria := append([]coding.GoalCriterionSnapshot(nil), ctrl.goal.snap.Criteria...)
 			verifyCmds := append([]string(nil), ctrl.goal.snap.VerifyCommands...)
 			planArtifactPath := ""
@@ -501,7 +530,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				cmdOutputs = append(cmdOutputs, fmt.Sprintf("PASS: %s", cmdStr))
 			}
 
-			// Step 2: Run independent read-only verifier subagent when enabled (fail closed when unavailable or on error).
+			// Step 2: Run independent adversarial auditor subagent when enabled (fail closed when unavailable or on error).
 			cfg := ctrl.config().Goal
 			verifierNote := "Verifier commands passed."
 			if cfg.VerifierEnabled() {
@@ -518,7 +547,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 					ctrl.notify()
 					return textResult("goal_complete REJECTED: "+errMsg+"\nEnsure subagents are available or disable workflows.goal.runVerifierAgent.", map[string]any{"passed": false, "verifierError": errMsg}), nil
 				}
-				const verifierMsg = "Running independent verifier subagent..."
+				const verifierMsg = "Running independent adversarial goal auditor..."
 				emitUpdate(verifierMsg)
 				ctrl.mu.Lock()
 				if ctrl.goal != nil {
@@ -528,7 +557,11 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				ctrl.notify()
 
 				var vp strings.Builder
-				fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete. Do NOT trust the claimed summary alone.\nObjective: %s\nClaimed summary: %s\n", objective, input.Summary)
+				fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete. Assume the goal is INCOMPLETE until proven otherwise by real workspace files and real command output. Do NOT trust the claimed summary alone.\nOriginal User Request (IMMUTABLE — every requirement here must be satisfied): %s\n", origObjective)
+				if strings.TrimSpace(objective) != "" && strings.TrimSpace(objective) != origObjective {
+					fmt.Fprintf(&vp, "Agent's rewritten focus (compare strictly against Original User Request for scope shrinkage): %s\n", objective)
+				}
+				fmt.Fprintf(&vp, "Claimed summary: %s\n", input.Summary)
 				if planArtifactPath != "" {
 					fmt.Fprintf(&vp, "Plan artifact (read if present): %s\n", planArtifactPath)
 				}
@@ -541,16 +574,17 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				if len(cmdOutputs) > 0 {
 					vp.WriteString("Verification command results:\n" + strings.Join(cmdOutputs, "\n") + "\n")
 				} else {
-					vp.WriteString("Verification commands: NONE registered — you MUST independently run relevant build/test/lint checks and inspect git status/diff and modified files to verify every criterion.\n")
+					vp.WriteString("Verification commands: NONE registered — you MUST independently run relevant build/test/lint checks and inspect git status/diff and modified files to verify every requirement.\n")
 				}
-				vp.WriteString("Inspect git status, git diff, and relevant source/test files directly without editing source files. Verify every acceptance criterion against real files and real command output. If ANY criterion is unimplemented, partial, untested, or contradicted by the workspace, fail. Conclude with a standalone line `VERDICT: PASS` or `VERDICT: FAIL` plus concrete evidence per criterion.")
+				vp.WriteString("Audit checklist (FAIL on ANY violation):\n1. Compare the workspace directly against EVERY requirement in the Original User Request (not just the agent's self-written criteria).\n2. Inspect git status, git diff, and modified/created files without editing source files.\n3. Check for shortcuts, stubs, TODO/FIXME placeholders, skipped/weakened tests, or scope shrinkage.\n4. If the claimed summary admits partial completion, deferred work, 'next steps', or 'follow-up' items that belong to the Original User Request, you MUST return VERDICT: FAIL.\nConclude with a standalone line `VERDICT: PASS` or `VERDICT: FAIL` plus concrete evidence per requirement.")
 
 				res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-					TypeName:     "verifier",
-					Role:         "Goal Verifier",
-					Prompt:       vp.String(),
-					SilentParent: true,
-					OneShot:      true,
+					TypeName:      "auditor",
+					Role:          "Goal Auditor",
+					ThinkingLevel: "high",
+					Prompt:        vp.String(),
+					SilentParent:  true,
+					OneShot:       true,
 				})
 				if vErr != nil {
 					errMsg := fmt.Sprintf("Independent verifier failed to run: %v", vErr)
@@ -601,6 +635,37 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			return textResult("goal_complete ACCEPTED. Goal is verified and finished.\n"+verifierNote, snap), nil
 		},
 	}
+}
+
+// µPi: droppedIncompleteCriteria returns any incomplete criterion from prev that is missing
+// from next (matched by normalized ID or normalized Text), preventing silent scope shrinkage.
+func droppedIncompleteCriteria(prev, next []coding.GoalCriterionSnapshot) []coding.GoalCriterionSnapshot {
+	if len(prev) == 0 {
+		return nil
+	}
+	nextIDs := make(map[string]bool, len(next))
+	nextTexts := make(map[string]bool, len(next))
+	for _, cr := range next {
+		if id := strings.ToLower(strings.TrimSpace(cr.ID)); id != "" {
+			nextIDs[id] = true
+		}
+		if txt := strings.ToLower(strings.TrimSpace(cr.Text)); txt != "" {
+			nextTexts[txt] = true
+		}
+	}
+	var dropped []coding.GoalCriterionSnapshot
+	for _, cr := range prev {
+		if cr.Done {
+			continue
+		}
+		id := strings.ToLower(strings.TrimSpace(cr.ID))
+		txt := strings.ToLower(strings.TrimSpace(cr.Text))
+		if (id != "" && nextIDs[id]) || (txt != "" && nextTexts[txt]) {
+			continue
+		}
+		dropped = append(dropped, cr)
+	}
+	return dropped
 }
 
 // µPi: isGoalBlockedReply reports whether an assistant reply explicitly placed [GOAL_BLOCKED]

@@ -139,6 +139,8 @@ type Engine struct {
 	idxPath string
 	// extensions are the indexed extensions, lowercase without the dot; nil indexes every text file.
 	extensions []string
+	// µPi: maxFiles caps scanned files per build/refresh (0 defaults to DefaultMaxFiles).
+	maxFiles int
 
 	mu         sync.RWMutex
 	view       *View
@@ -167,15 +169,29 @@ type Engine struct {
 	bgWG    sync.WaitGroup
 }
 
+// EngineOptions configures a docsearch Engine with optional custom index path and file cap.
+type EngineOptions struct {
+	Roots      []string
+	Extensions []string
+	IdxPath    string
+	MaxFiles   int
+}
+
 // NewEngine creates and starts a background Engine for the given roots, indexing every text file.
 func NewEngine(roots []string) *Engine { return NewEngineWithExtensions(roots, nil) }
 
 // NewEngineWithExtensions creates and starts a background Engine indexing the files with these extensions (nil: every
 // text file), as the docsearch addon does for the extensions it is given.
 func NewEngineWithExtensions(roots, extensions []string) *Engine {
-	normRoots := make([]string, 0, len(roots))
-	seen := make(map[string]struct{}, len(roots))
-	for _, r := range roots {
+	return NewEngineWithOptions(EngineOptions{Roots: roots, Extensions: extensions})
+}
+
+// NewEngineWithOptions creates and starts a background Engine with explicit options.
+// µPi: used by builtin:fastxiv to store its index inside FASTXIV_DATA and allow corpora > 50k files.
+func NewEngineWithOptions(opts EngineOptions) *Engine {
+	normRoots := make([]string, 0, len(opts.Roots))
+	seen := make(map[string]struct{}, len(opts.Roots))
+	for _, r := range opts.Roots {
 		if r == "" {
 			continue
 		}
@@ -188,10 +204,20 @@ func NewEngineWithExtensions(roots, extensions []string) *Engine {
 			normRoots = append(normRoots, abs)
 		}
 	}
+	exts := normalizeExtensions(opts.Extensions)
+	idxPath := opts.IdxPath
+	if idxPath == "" {
+		idxPath = indexCachePath(normRoots, exts)
+	}
+	maxFiles := opts.MaxFiles
+	if maxFiles <= 0 {
+		maxFiles = DefaultMaxFiles
+	}
 	e := &Engine{
 		roots:      normRoots,
-		extensions: normalizeExtensions(extensions),
-		idxPath:    indexCachePath(normRoots, normalizeExtensions(extensions)),
+		extensions: exts,
+		idxPath:    idxPath,
+		maxFiles:   maxFiles,
 		readyCh:    make(chan struct{}),
 		cache:      make(map[resultCacheKey]Results, cacheMaxEntries),
 	}
@@ -459,7 +485,7 @@ func (e *Engine) rebuildSync(forceSave bool) {
 	}()
 
 	for {
-		idx, err := Build(Config{Roots: e.roots, Extensions: e.extensions})
+		idx, err := Build(Config{Roots: e.roots, Extensions: e.extensions, MaxFiles: e.maxFiles})
 		if err == nil && !e.closed.Load() {
 			if idx.BuildMs >= 100 || forceSave {
 				e.saveWithLock(idx)
@@ -517,7 +543,7 @@ func (e *Engine) MaybeRefresh() {
 	e.mu.Unlock()
 
 	scanStart := time.Now()
-	files, err := ScanExtensions(e.roots, e.extensions, DefaultMaxFileBytes, DefaultMaxFiles)
+	files, err := ScanExtensions(e.roots, e.extensions, DefaultMaxFileBytes, e.maxFiles)
 	e.lastScan.Store(int64(time.Since(scanStart)))
 	if err != nil {
 		return

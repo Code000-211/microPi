@@ -57,10 +57,22 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: .go-version
+      - name: Cache elan and Lean build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            formal/.lake/build
+          key: lean-spec-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json', 'formal/**/*.lean') }}
+          restore-keys: |
+            lean-spec-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}-
+            lean-spec-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}-
       - name: Install elan with the pinned Lean toolchain
         run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
-          sh /tmp/elan-init.sh -y --default-toolchain none
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            sh /tmp/elan-init.sh -y --default-toolchain none
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           # $GITHUB_PATH only affects later steps; export it now so the
           # elan invocation below finds the tool elan-init just installed.

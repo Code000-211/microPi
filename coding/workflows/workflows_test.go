@@ -491,6 +491,7 @@ func TestIsGoalBlockedReply(t *testing.T) {
 }
 
 // µPi: guards that verifier VERDICT: FAIL keeps /goal active so the agent continues, and that empty verify_commands warns the verifier to check independently.
+// spec: SW-AUDITOR-BEFORE-SYNTH
 func TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially(t *testing.T) {
 	var rootCalls int
 	var verifierCalls int
@@ -598,6 +599,7 @@ func TestDeepReasoningCriticRefinement(t *testing.T) {
 }
 
 // µPi: guards /teamwork 3-tier Sentinel guard, Orchestrator launch, and shared task board persistence.
+// spec: TW-UNIQUE-ORCH
 func TestTeamworkSentinelAndOrchestratorBoard(t *testing.T) {
 	var orchSawBoardTool bool
 	var sentinelWriteBlocked bool

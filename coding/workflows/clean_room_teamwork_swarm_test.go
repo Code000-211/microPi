@@ -24,6 +24,7 @@ func sessionTestCtx(sess *coding.Session) context.Context {
 }
 
 // µPi: guards the clean-room auditor role permissions (AllowTestBash, no file writes or nested subagents).
+// spec: SW-AUDITOR-BEFORE-SYNTH
 func TestBuiltinAuditorRolePermissions(t *testing.T) {
 	roles := subagents.BuiltinRoles()
 	aud, ok := roles["auditor"]
@@ -36,6 +37,8 @@ func TestBuiltinAuditorRolePermissions(t *testing.T) {
 }
 
 // µPi: guards Sentinel sandbox against write_stdin and interactive bash(tty: true) bypasses (Blocker 4).
+// spec: TW-SENTINEL-READ-ONLY
+// spec: TW-SENTINEL-BLOCKED-NO-STEP
 func TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY(t *testing.T) {
 	ctrl := &Controller{
 		activeMode: "teamwork",
@@ -68,6 +71,7 @@ func TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY(t *testing.T) {
 
 // µPi: guards the clean-room 3-role adversarial verification gate (reviewer + challenger + auditor, unanimous PASS)
 // and case-insensitive milestone grouping + role-specific CLEAN validation.
+// spec: TW-GATE-UNANIMITY
 func TestTeamworkGateLedgerUnanimousThreeRoleGate(t *testing.T) {
 	ledger := &TeamworkGateLedger{}
 
@@ -165,6 +169,8 @@ func TestSwarmConfigMaxRetries(t *testing.T) {
 
 // µPi: guards clean-room /swarm lifecycle, board persistence, swarm_dispatch validation (L2),
 // swarm_collect premature/empty guards (Blocker 7, L1), and clean Dispose.
+// spec: SW-SWARM-INV
+// spec: SW-BOUNDED-CONCURRENCY
 func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "unit ok"}}
@@ -245,6 +251,7 @@ func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 // µPi: guards B1 (StatusIdle with StateDetail="error: ..." routed to retry, not done),
 // M2 (retry backoff respected in the same tick without double-increment),
 // B2 (second-wave dispatch after Wave 1 drain does not wedge scheduler), and B3 (active swarm replacement).
+// spec: SW-RETRY-NO-DUPLICATE
 func TestSwarmErrorRetryBackoffAndSecondWave(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly\nVERDICT: PASS"}}
@@ -607,6 +614,8 @@ func TestSharedAgentBoardTeamworkAndSwarm(t *testing.T) {
 }
 
 // µPi: guards /swarm hardening — swarm_collect rejects failed units and rejects synthesis when auditor returns FAIL.
+// spec: SW-FAILED-UNITS-BLOCK-COLLECT
+// spec: SW-AUDITOR-BEFORE-SYNTH
 func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "Missing test coverage for edge case.\nVERDICT: FAIL"}}
@@ -649,6 +658,7 @@ func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
 }
 
 // µPi: guards /teamwork hardening — team_victory_audit rejects open board tasks and watchdog nudges idle orchestrator.
+// spec: TW-DEPENDENCY-SAFE-DONE
 func TestTeamworkOpenTasksVictoryGuardAndIdleNudge(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: VICTORY CONFIRMED"}}

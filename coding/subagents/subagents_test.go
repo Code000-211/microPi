@@ -367,6 +367,8 @@ func TestIsSafeReadOnlyBash(t *testing.T) {
 
 // µPi: guards against an idle parent/orchestrator expiring to StatusDone via idleTTL while a slow
 // descendant subagent is still active, which would orphan the child and drop its completion report.
+// spec: TW-NO-EARLY-IDLE
+// spec: TW-NO-ORPHANS
 func TestIdleParentWaitsForActiveDescendants(t *testing.T) {
 	cwd := t.TempDir()
 	agentDir := t.TempDir()

@@ -12,6 +12,9 @@ package workflows
 //   - a test function carries no duplicate marker IDs;
 //   - status "covered" items list ≥1 registered test and EVERY manifest
 //     `tests` entry resolves to a real Test* function in the scanned packages;
+//   - status "covered" items are carried by at least one `// spec:` marker on
+//     one of their listed tests (reverse marker check: markers and manifest
+//     stay consistent in both directions);
 //   - status "gap" and "hardening-only" items carry a non-empty reason.
 //
 // The manifest path comes from SPEC_MANIFEST_PATH, falling back to
@@ -141,6 +144,20 @@ func TestSpecCoverage(t *testing.T) {
 			}
 			if resolved == 0 {
 				issues = append(issues, "manifest id "+item.ID+" (status covered) has no registered test that resolves to a real test function (tests: "+strings.Join(item.Tests, ", ")+")")
+			}
+			// Reverse marker check: at least one of the listed tests must
+			// carry // spec: <item.ID>, so deleting the marker from every
+			// listed test fails instead of silently drifting.
+			carried := false
+			for _, test := range item.Tests {
+				for _, id := range markers[test] {
+					if id == item.ID {
+						carried = true
+					}
+				}
+			}
+			if !carried {
+				issues = append(issues, "manifest id "+item.ID+" (status covered) is not carried by any // spec: "+item.ID+" marker on its tests ("+strings.Join(item.Tests, ", ")+"), but at least one listed test must carry the marker")
 			}
 		case "gap", "hardening-only":
 			if strings.TrimSpace(item.Reason) == "" {

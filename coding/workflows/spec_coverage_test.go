@@ -365,18 +365,6 @@ func specModulePkg(t *testing.T, dir string) string {
 	}
 }
 
-// specHelperPkgBug is the pkg value EVERY catalog record carries until the
-// known internal/speccov callerPkg bug is fixed: runtime.Caller(1) inside
-// callerPkg resolves to SatisfiesLeanClaim's own frame, so every record is
-// stamped "internal/speccov" no matter which test package called it (the S5
-// unit test pins this behavior because its own calls really are in that
-// package). Until T6 fixes the helper (skip depth), records stamped with it
-// are validated by (ref, test) only; once real package dirs are stamped, the
-// pkg comparison in reconcileSpecCatalog regains full teeth. Do not remove
-// this tolerance without fixing the helper first — every pre-fix record in
-// every existing catalog would fail validation.
-const specHelperPkgBug = "internal/speccov"
-
 // reconcileSpecCatalog implements the S6 teardown reconciliation: it reads the
 // runtime coverage catalog (records appended by speccov.SatisfiesLeanClaim
 // when claim-carrying tests actually ran) and cross-checks it against the
@@ -386,29 +374,33 @@ const specHelperPkgBug = "internal/speccov"
 //  1. Dangling validation runs on EVERY run, partial or complete: every
 //     catalog record — deduped, keyed by (ref, test, pkg) — must correspond to
 //     a real satisfies_lean_claim call site with the same ref, in the same
-//     test; the record's pkg must also match the call site's package, except
-//     for the known callerPkg bug stamp (specHelperPkgBug, below). A record
-//     with no matching call is drift (the call was deleted or moved, a claim
-//     ref was re-blessed, or the record was forged): fail. Note the catalog is
-//     append-only and per-$TMPDIR, so stale records survive code edits until
-//     the catalog file is removed (or SPEC_COV_CATALOG is pointed at a fresh
-//     file). Records from subtests (t.Name() contains "/") are dangling by
-//     construction: the static scan only indexes top-level Test* functions,
-//     and no claim-carrying test uses subtests today.
+//     test, and the record's pkg must equal the call site's package EXACTLY
+//     (the callerPkg frame-depth bug that once stamped every record
+//     "internal/speccov" is fixed; catalogs written before that fix carry the
+//     buggy stamp and fail this check — point SPEC_COV_CATALOG at a fresh file
+//     instead of deleting the shared one). A record with no matching call is
+//     drift (the call was deleted or moved, a claim ref was re-blessed, or the
+//     record was forged): fail. Note the catalog is append-only and per-
+//     $TMPDIR, so stale records survive code edits until the catalog file is
+//     removed (or SPEC_COV_CATALOG is pointed at a fresh file). Records from
+//     subtests (t.Name() contains "/") are dangling by construction: the
+//     static scan only indexes top-level Test* functions, and no claim-carrying
+//     test uses subtests today.
 //  2. Full reconciliation — "every covered manifest item with >=1 static call
 //     site has >=1 catalog record, i.e. one of its tests actually ran" — runs
 //     ONLY on a complete-suite run (FILTER-ROBUSTNESS, plan S6): a partial
 //     `go test -run ...` must not masquerade as full coverage. Complete-suite
-//     detection: the catalog holds records from all three claim-carrying
-//     packages (the module-relative dirs of specManifestDirs:
-//     coding/workflows, coding/subagents, coding), or SPEC_COV_FULL_SUITE=1
-//     forces it. Otherwise the catalog is treated as partial: rule 1 still
-//     runs, rule 2 is skipped with a log line. Caveat: the coding root package
-//     currently carries no satisfies_lean_claim calls, so no real run can yet
-//     satisfy the three-package test; full reconciliation is therefore
-//     env-gated (SPEC_COV_FULL_SUITE=1, set by CI) until calls land there.
-//     The gate fails safe: a partial catalog can never pass full
-//     reconciliation spuriously.
+//     detection (board N31): the expected package set is derived from the
+//     STATIC SCAN — the packages with >=1 satisfies_lean_claim call site
+//     (call.pkg over the scanned calls) — not a hard-coded directory list.
+//     Today that is coding/workflows and coding/subagents; the coding root is
+//     scanned but carries no calls, so it is not demanded, and a package that
+//     gains call sites is demanded automatically. The catalog must hold
+//     records from every expected package, or SPEC_COV_FULL_SUITE=1 forces
+//     full reconciliation regardless. Otherwise the catalog is treated as
+//     partial: rule 1 still runs, rule 2 is skipped with a log line. The gate
+//     fails safe: a partial catalog can never pass full reconciliation
+//     spuriously.
 func reconcileSpecCatalog(t *testing.T, manifest specManifest, calls map[string][]specClaimCall, issues []string) []string {
 	t.Helper()
 	catalogPath := speccov.CatalogPath()
@@ -416,7 +408,7 @@ func reconcileSpecCatalog(t *testing.T, manifest specManifest, calls map[string]
 	entries, err := speccov.ReadCatalog(catalogPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		if fullSuite {
-			return append(issues, "SPEC_COV_FULL_SUITE=1 demands full catalog reconciliation, but no runtime catalog exists at "+catalogPath+"; run the claim-carrying packages' suites (coding/workflows, coding/subagents, coding) to populate it")
+			return append(issues, "SPEC_COV_FULL_SUITE=1 demands full catalog reconciliation, but no runtime catalog exists at "+catalogPath+"; run the suites of the packages with satisfies_lean_claim call sites to populate it")
 		}
 		t.Logf("spec coverage: no runtime catalog at %s; catalog reconciliation skipped (the static scan remains authoritative)", catalogPath)
 		return issues
@@ -449,7 +441,6 @@ func reconcileSpecCatalog(t *testing.T, manifest specManifest, calls map[string]
 	})
 
 	// Rule 1: dangling validation, every run.
-	buggyPkgRecords := 0
 	for _, rec := range recs {
 		if rec.id != rec.ref[:strings.Index(rec.ref, ":")] {
 			issues = append(issues, "catalog record (ref "+rec.ref+", test "+rec.test+", pkg "+rec.pkg+") from "+catalogPath+" has id "+rec.id+", which does not match the id part of its own ref")
@@ -466,28 +457,32 @@ func reconcileSpecCatalog(t *testing.T, manifest specManifest, calls map[string]
 		switch {
 		case !matched:
 			issues = append(issues, "catalog record (ref "+rec.ref+", test "+rec.test+", pkg "+rec.pkg+") from "+catalogPath+" has no matching satisfies_lean_claim call site: the call was deleted, moved to another package, re-blessed to a new ref, or the record is forged; remove the catalog file to re-bless")
-		case rec.pkg == callPkg || rec.pkg == specHelperPkgBug:
-			if rec.pkg != callPkg {
-				buggyPkgRecords++
-			}
-		default:
-			issues = append(issues, "catalog record (ref "+rec.ref+", test "+rec.test+") from "+catalogPath+" claims pkg "+rec.pkg+", but the call site lives in package "+callPkg+": the test moved packages or the record is forged; remove the catalog file to re-bless")
+		case rec.pkg != callPkg:
+			issues = append(issues, "catalog record (ref "+rec.ref+", test "+rec.test+") from "+catalogPath+" claims pkg "+rec.pkg+", but the call site lives in package "+callPkg+": the test moved packages, the record predates the callerPkg pkg-stamp fix, or the record is forged; remove the catalog file (or point SPEC_COV_CATALOG at a fresh one) to re-bless")
 		}
-	}
-	if buggyPkgRecords > 0 {
-		t.Logf("spec coverage: %d catalog record(s) carry the known-buggy pkg %q (internal/speccov callerPkg skip bug, pending the T6 helper fix); validated by (ref, test) only", buggyPkgRecords, specHelperPkgBug)
 	}
 
 	// Rule 2 gate: full reconciliation only on a complete-suite run.
+	// The expected package set comes from the static scan (board N31):
+	// packages with >=1 satisfies_lean_claim call site. No hard-coded dir
+	// list: the coding root carries no calls today and must not be demanded,
+	// and a package that gains calls is demanded automatically.
 	if !fullSuite {
+		expPkgs := map[string]bool{}
+		for _, cls := range calls {
+			for _, call := range cls {
+				expPkgs[call.pkg] = true
+			}
+		}
 		var missing []string
-		for _, dir := range specManifestDirs {
-			if pkg := specModulePkg(t, dir); !pkgsSeen[pkg] {
+		for pkg := range expPkgs {
+			if !pkgsSeen[pkg] {
 				missing = append(missing, pkg)
 			}
 		}
+		sort.Strings(missing)
 		if len(missing) > 0 {
-			t.Logf("spec coverage: runtime catalog %s is a PARTIAL run (no records from %s); dangling validation ran, full 'test actually ran' reconciliation is skipped — a complete-suite run needs all packages present or SPEC_COV_FULL_SUITE=1", catalogPath, strings.Join(missing, ", "))
+			t.Logf("spec coverage: runtime catalog %s is a PARTIAL run (no records from %s); dangling validation ran, full 'test actually ran' reconciliation is skipped — a complete-suite run needs records from every package with call sites or SPEC_COV_FULL_SUITE=1", catalogPath, strings.Join(missing, ", "))
 			return issues
 		}
 	}

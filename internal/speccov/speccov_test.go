@@ -66,8 +66,15 @@ func TestSatisfiesLeanClaimCatalog(t *testing.T) {
 		if !strings.Contains(got.Test, "TestSatisfiesLeanClaimCatalog") {
 			t.Errorf("catalog entry %d test = %q, want the calling test name", i, got.Test)
 		}
+		// pkg must be the CALLING package: this call site is in this
+		// package's own test file, so the correct stamp is internal/speccov.
+		// (The N31 bug stamped "internal/speccov" for every caller via a wrong
+		// runtime.Caller depth, so this value alone cannot distinguish fixed
+		// from buggy; the distinguishing check is reconcileSpecCatalog in
+		// coding/workflows, which now requires records from external packages
+		// to carry that package's real dir.)
 		if got.Pkg != "internal/speccov" {
-			t.Errorf("catalog entry %d pkg = %q, want internal/speccov", i, got.Pkg)
+			t.Errorf("catalog entry %d pkg = %q, want internal/speccov (this test's package)", i, got.Pkg)
 		}
 	}
 

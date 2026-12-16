@@ -89,17 +89,38 @@ func SatisfiesLeanClaim(t testing.TB, ref string) {
 	}
 }
 
-// callerPkg returns the module-relative package directory of the direct
-// caller of SatisfiesLeanClaim (e.g. "coding/workflows"), found by walking
+// callerPkg returns the module-relative package directory of the package
+// that called SatisfiesLeanClaim (e.g. "coding/workflows"), found by walking
 // up from the caller's directory to the nearest go.mod. If no go.mod is
 // reachable it falls back to the caller's directory base name.
+//
+// The call-site frame is found by walking the stack and skipping frames from
+// non-test sources inside the internal/speccov package itself
+// (SatisfiesLeanClaim, this helper, any future wrapper). A fixed
+// runtime.Caller depth is wrong here: Caller(1) resolved to
+// SatisfiesLeanClaim's own frame, stamping EVERY record "internal/speccov"
+// regardless of the real caller (board N31). _test.go frames are kept even
+// when they sit in this package's directory: an in-package test call site is
+// a real call site, honestly stamped "internal/speccov". If no frame survives
+// the skip, the stamp falls back to this package's own directory.
 func callerPkg(t testing.TB) string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(1)
+	_, selfFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatalf("speccov: cannot resolve caller file for the coverage catalog")
 	}
-	pkgDir := filepath.Dir(file)
+	selfDir := filepath.Dir(selfFile)
+	pkgDir := selfDir
+	for skip := 1; ; skip++ {
+		_, file, _, ok := runtime.Caller(skip)
+		if !ok {
+			break
+		}
+		if dir := filepath.Dir(file); dir != selfDir || strings.HasSuffix(file, "_test.go") {
+			pkgDir = dir
+			break
+		}
+	}
 	root := pkgDir
 	for {
 		modPath := filepath.Join(root, "go.mod")

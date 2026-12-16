@@ -110,6 +110,36 @@ func (l *TeamworkGateLedger) EvaluateMilestoneGate(milestone string, iteration i
 	return eval
 }
 
+// HasPassedGate reports whether the ledger has a unanimous passed 3-role gate
+// for the given milestone (or for any milestone when milestone is empty).
+// µPi: backs Option A skip_verify enforcement in team_merge_worktree.
+func (l *TeamworkGateLedger) HasPassedGate(milestone string) bool {
+	if l == nil || len(l.Verdicts) == 0 {
+		return false
+	}
+	target := strings.TrimSpace(milestone)
+	type key struct {
+		milestone string
+		iteration int
+	}
+	seen := make(map[key]struct{})
+	for _, v := range l.Verdicts {
+		ms := strings.TrimSpace(v.Milestone)
+		if target != "" && !strings.EqualFold(ms, target) {
+			continue
+		}
+		k := key{milestone: strings.ToUpper(ms), iteration: v.Iteration}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		if l.EvaluateMilestoneGate(ms, v.Iteration).Passed {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Controller) teamworkRunDir() string {
 	dir := c.artifactDir()
 	if dir == "" {

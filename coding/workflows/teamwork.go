@@ -438,10 +438,22 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		return true
 	}
 
-	// Orchestrator stalled or terminated prematurely — restart cleanly pointing at persisted board.
-	if found && !job.Status.IsTerminal() {
+	// Orchestrator stalled or terminated prematurely — kill old tree (including any surviving descendants
+	// even if orchID itself is already terminal, BugLedger g-2a), count the restart attempt BEFORE Invoke
+	// so repeated Invoke failures cannot bypass maxTeamworkRestarts (BugLedger e/g-2b), and clear the dead ID (g-2c).
+	if orchID != "" {
 		mgr.Kill(orchID)
 	}
+	c.mu.Lock()
+	if c.teamwork != nil {
+		c.teamwork.snap.Restarts++
+		if c.teamwork.snap.OrchestratorID == orchID {
+			c.teamwork.snap.OrchestratorID = ""
+		}
+		c.persistTeamworkLocked()
+	}
+	c.mu.Unlock()
+
 	cfg := c.config().Teamwork
 	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 		TypeName: "orchestrator",
@@ -449,6 +461,7 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		Prompt:   buildOrchestratorPrompt(objective, boardPath, c.teamworkRunDir(), "", tasks, cfg, true),
 	})
 	if err != nil {
+		c.notify()
 		return false
 	}
 
@@ -456,7 +469,6 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	stillActive := !c.disposed && c.activeMode == "teamwork" && c.teamwork != nil && c.teamwork.snap.Active
 	if stillActive {
 		c.teamwork.snap.OrchestratorID = res.ID
-		c.teamwork.snap.Restarts++
 		c.teamwork.lastProgress = time.Now()
 		c.teamwork.idleNudgedAt = time.Time{}
 		c.persistTeamworkLocked()
@@ -730,8 +742,9 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 			"properties": {
 				"subagent_id": { "type": "string", "description": "Subagent ID (e.g. sub2) owning the worktree." },
 				"task_id": { "type": "string", "description": "Optional task board ID (e.g. T1) to mark done on clean merge or blocked on conflict." },
+				"milestone": { "type": "string", "description": "Optional milestone ID (e.g. M1) whose passed 3-role gate authorizes skip_verify." },
 				"commit_message": { "type": "string", "description": "Commit message for the squash merge." },
-				"skip_verify": { "type": "boolean", "description": "Skip running verifier subagent before merging (only if already verified)." }
+				"skip_verify": { "type": "boolean", "description": "Skip running verifier subagent before merging (ONLY allowed after a unanimous passed 3-role gate in GATE_STATUS.md)." }
 			},
 			"required": ["subagent_id"]
 		}`),
@@ -740,6 +753,7 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 			var input struct {
 				SubagentID    string `json:"subagent_id"`
 				TaskID        string `json:"task_id"`
+				Milestone     string `json:"milestone"`
 				CommitMessage string `json:"commit_message"`
 				SkipVerify    bool   `json:"skip_verify"`
 			}
@@ -756,6 +770,21 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 			wtPath, branch, ok := mgr.WorktreeInfo(input.SubagentID)
 			if !ok {
 				return extension.AgentToolResult{}, fmt.Errorf("subagent %q does not have an active worktree", input.SubagentID)
+			}
+
+			// µPi: Option A — skip_verify=true is only honored when a unanimous 3-role gate
+			// (reviewer APPROVE + challenger APPROVE + auditor CLEAN) has passed in GATE_STATUS.md.
+			if input.SkipVerify {
+				c.mu.Lock()
+				hasGate := c.teamwork != nil && c.teamwork.gates != nil && c.teamwork.gates.HasPassedGate(input.Milestone)
+				c.mu.Unlock()
+				if !hasGate {
+					c.updateTaskStatus(input.TaskID, "review", "Merge blocked: skip_verify requires a passed 3-role gate in GATE_STATUS.md")
+					return textResult(
+						"Merge blocked: skip_verify=true requires a unanimous passed 3-role gate (reviewer APPROVE + challenger APPROVE + auditor CLEAN) recorded via team_gate_record. Record the gate verdicts first or omit skip_verify so the merge verifier runs.",
+						map[string]any{"verified": false, "reason": "missing_passed_gate"},
+					), nil
+				}
 			}
 
 			// Optional verifier gate before merging (runs in worktree CWD and fails closed).

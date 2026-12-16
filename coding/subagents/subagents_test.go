@@ -441,3 +441,62 @@ func TestIdleParentWaitsForActiveDescendants(t *testing.T) {
 	j, _ := sess.BackgroundJobs().Get(orch.ID)
 	t.Fatalf("expected orchestrator to reach StatusDone after all descendants closed, got %q", j.Status)
 }
+
+// µPi: guards formal BugLedger fixes (d), (f), and (h):
+// - (d) workspace="worktree" fails closed outside a git repo instead of silently degrading to inherit
+// - (f) Invoke rejects spawning a child under a closed/missing parent
+// - (h) tryCloseOnIdle refuses to close while an inbox message is queued, and atomically closes+removes when empty
+func TestBugLedgerAtomicIdleCloseAndWorktreeFailClosed(t *testing.T) {
+	cwd := t.TempDir() // intentionally NOT a git repo
+	agentDir := t.TempDir()
+	sess, _ := newTestRootSession(t, cwd, agentDir)
+	mgr := ForSession(sess)
+	if mgr == nil {
+		t.Fatal("ForSession returned nil manager")
+	}
+
+	// (d) workspace="worktree" outside a git repo must fail closed.
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName:  "implementer",
+		Role:      "Worktree Worker",
+		Prompt:    "edit file",
+		Workspace: "worktree",
+	}); err == nil || !strings.Contains(err.Error(), "not a git repo") {
+		t.Fatalf("expected fail-closed non-git error for workspace=worktree, got %v", err)
+	}
+
+	// (f) Spawning under a non-existent/closed parent must fail cleanly.
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "research",
+		Role:     "Orphan Child",
+		Prompt:   "hi",
+		ParentID: "sub-already-dead",
+	}); err == nil || !strings.Contains(err.Error(), "no longer active") {
+		t.Fatalf("expected closed-parent rejection error, got %v", err)
+	}
+
+	// (h) tryCloseOnIdle refuses to close when inbox has a queued message, then closes atomically once drained.
+	inst := &subagentInstance{
+		id:    "sub-boundary",
+		mgr:   mgr,
+		inbox: make(chan jobs.HubMessage, 4),
+	}
+	mgr.mu.Lock()
+	mgr.instances[inst.id] = inst
+	mgr.mu.Unlock()
+
+	if err := inst.deliver(jobs.HubMessage{From: "child1", To: inst.id, Body: "done"}); err != nil {
+		t.Fatalf("deliver failed: %v", err)
+	}
+	if mgr.tryCloseOnIdle(inst) {
+		t.Fatal("tryCloseOnIdle must return false while inbox has a queued message")
+	}
+	<-inst.inbox
+	if !mgr.tryCloseOnIdle(inst) {
+		t.Fatal("tryCloseOnIdle should return true once inbox is empty and no descendants exist")
+	}
+	// After tryCloseOnIdle succeeded, further deliver calls must fail closed.
+	if err := inst.deliver(jobs.HubMessage{From: "child1", To: inst.id, Body: "late"}); err == nil {
+		t.Fatal("expected deliver to fail closed after tryCloseOnIdle")
+	}
+}

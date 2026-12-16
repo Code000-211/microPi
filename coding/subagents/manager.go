@@ -319,6 +319,10 @@ func (m *Manager) HasActiveDescendants(parentID string) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.hasActiveDescendantsLocked(parentID)
+}
+
+func (m *Manager) hasActiveDescendantsLocked(parentID string) bool {
 	visited := map[string]bool{parentID: true}
 	queue := []string{parentID}
 	for len(queue) > 0 {
@@ -339,6 +343,31 @@ func (m *Manager) HasActiveDescendants(parentID string) bool {
 		}
 	}
 	return false
+}
+
+// tryCloseOnIdle atomically checks (under m.mu -> inst.mu) that inst has zero active descendants
+// and an empty inbox, and if so marks inst.closed=true and removes it from m.instances in the same
+// critical section. Prevents both spawn-vs-TTL orphans and message-at-boundary drops.
+// µPi: formal BugLedger fixes (f) and (h).
+func (m *Manager) tryCloseOnIdle(inst *subagentInstance) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hasActiveDescendantsLocked(inst.id) {
+		return false
+	}
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	if inst.closed {
+		delete(m.instances, inst.id)
+		return true
+	}
+	if len(inst.inbox) > 0 {
+		return false
+	}
+	inst.running = false
+	inst.closed = true
+	delete(m.instances, inst.id)
+	return true
 }
 
 // AvailableRoles lists all built-in, file-discovered, and custom roles.
@@ -584,10 +613,13 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		}
 		p, br, wtErr := CreateWorktreeIn(ctx, m.rootSess.CWD(), wtBase, inst.id, roleLabel)
 		if wtErr != nil {
-			if !errors.Is(wtErr, ErrNotGitRepo) {
-				m.cleanupFailedStart(inst, wtErr)
-				return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
+			// µPi: fail closed when workspace=worktree is explicitly requested outside a git repo
+			// instead of silently degrading to shared-checkout edits (BugLedger finding d).
+			m.cleanupFailedStart(inst, wtErr)
+			if errors.Is(wtErr, ErrNotGitRepo) {
+				return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: workspace=worktree requires a git repository (CWD %q is not a git repo); use workspace=inherit or launch from inside the git repository", inst.id, m.rootSess.CWD())
 			}
+			return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
 		} else {
 			wtPath, wtBranch = p, br
 			childCWD = wtPath
@@ -877,9 +909,21 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.svcs = childSvcs
 	inst.cancel = cancel
 
-	// Re-check disposed under m.mu before registering and launching runLoop so Dispose never leaks a child.
+	// Re-check disposed and parent liveness under m.mu before registering and launching runLoop
+	// so Dispose never leaks a child and a child can never slip under a terminal/closing parent (BugLedger f).
 	m.mu.Lock()
-	if m.disposed {
+	parentDead := false
+	if spec.ParentID != "" && !strings.EqualFold(spec.ParentID, jobs.RootAgentID) {
+		parent, ok := m.instances[spec.ParentID]
+		if !ok {
+			parentDead = true
+		} else {
+			parent.mu.Lock()
+			parentDead = parent.closed
+			parent.mu.Unlock()
+		}
+	}
+	if m.disposed || parentDead {
 		m.inFlight--
 		m.hostInFlight[hostKey]--
 		if m.hostInFlight[hostKey] <= 0 {
@@ -890,8 +934,12 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		cancel()
 		_ = created.Session.Close()
 		childSvcs.Close()
-		m.cleanupFailedStart(inst, errors.New("subagent manager is disposed"))
-		return InvokeResult{}, errors.New("subagent manager is disposed")
+		errMsg := "subagent manager is disposed"
+		if parentDead {
+			errMsg = fmt.Sprintf("parent subagent %s is no longer active", spec.ParentID)
+		}
+		m.cleanupFailedStart(inst, errors.New(errMsg))
+		return InvokeResult{}, errors.New(errMsg)
 	}
 	unsub := created.Session.Subscribe(inst.onAgentEvent)
 	m.instances[inst.id] = inst
@@ -1223,6 +1271,8 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 		Role: "message",
 		Text: fmt.Sprintf("from %s: %s", msg.From, msg.Body),
 	})
+	// µPi: hold inst.mu across closed check and non-blocking inbox send so tryCloseOnIdle
+	// can never close an instance after a message was admitted to its inbox (BugLedger h).
 	inst.mu.Lock()
 	if inst.closed {
 		inst.mu.Unlock()
@@ -1230,16 +1280,17 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 	}
 	isRunning := inst.running
 	sess := inst.sess
-	inst.mu.Unlock()
-
 	if isRunning && sess != nil && sess.IsStreaming() {
+		inst.mu.Unlock()
 		sess.QueueSteer(formatted, nil)
 		return nil
 	}
 	select {
 	case inst.inbox <- msg:
+		inst.mu.Unlock()
 		return nil
 	default:
+		inst.mu.Unlock()
 		return fmt.Errorf("subagent %s inbox is full", inst.id)
 	}
 }
@@ -1334,6 +1385,21 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			}
 		}
 		inst.mu.Unlock()
+
+		// µPi: drain and record any queued inbox messages on shutdown/kill so in-flight work items
+		// never vanish without a trace (BugLedger i/j).
+		for {
+			select {
+			case dropped := <-inst.inbox:
+				inst.appendTranscript(jobs.TranscriptEntry{
+					Role: "system",
+					Text: fmt.Sprintf("[dropped on shutdown] from %s: %s", dropped.From, dropped.Body),
+				})
+			default:
+				goto inboxDrained
+			}
+		}
+	inboxDrained:
 
 		if inst.sess != nil {
 			_ = inst.sess.Close()
@@ -1455,13 +1521,12 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		case <-ctx.Done():
 			return
 		case <-idleTimer.C:
-			// µPi: never expire an idle parent/orchestrator to StatusDone while any descendant
-			// subagent is still alive, so slow workers never get orphaned from their parent.
-			if inst.mgr.HasActiveDescendants(inst.id) {
-				idleTimer.Reset(idleTTL)
-				continue
+			// µPi: atomically verify zero active descendants and empty inbox before closing
+			// and removing from m.instances (BugLedger f & h).
+			if inst.mgr.tryCloseOnIdle(inst) {
+				return
 			}
-			// Drain any message that arrived at the exact TTL boundary before exiting.
+			// Either an active descendant exists or a message is already queued in inst.inbox.
 			select {
 			case msg := <-inst.inbox:
 				if ctx.Err() != nil {
@@ -1471,7 +1536,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 				runPrompt(formatted, true)
 				idleTimer.Reset(idleTTL)
 			default:
-				return
+				idleTimer.Reset(idleTTL)
 			}
 		case msg := <-inst.inbox:
 			if ctx.Err() != nil {

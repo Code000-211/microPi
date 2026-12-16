@@ -796,3 +796,72 @@ func TestSwarmBeforeSettleContinuationGuard(t *testing.T) {
 		t.Fatal("expected onSwarmBeforeSettle to stop after maxSwarmSettleNudges")
 	}
 }
+
+// µPi: guards formal BugLedger fixes (e)/(g-2b) (watchdog counts failed restart attempts toward maxTeamworkRestarts)
+// and Option A (HasPassedGate + team_merge_worktree skip_verify enforcement).
+func TestBugLedgerWatchdogRestartCapAndMergeSkipVerifyGate(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	// Force replacement Invoke to fail deterministically by disposing the subagent manager.
+	subagents.ForSession(sess).Dispose()
+
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap: coding.TeamworkSnapshot{
+			Active:         true,
+			Objective:      "Ship safely",
+			OrchestratorID: "orch-dead",
+			HeartbeatSec:   15,
+			StallSec:       300,
+			Tasks:          []coding.TeamTaskSnapshot{{ID: "T1", Title: "work", Status: "pending"}},
+		},
+		gates:        &TeamworkGateLedger{},
+		lastProgress: time.Now().Add(-10 * time.Minute),
+	}
+	ctrl.mu.Unlock()
+
+	// Each failed restart attempt must increment Restarts; after maxTeamworkRestarts attempts,
+	// the next tick must stop /teamwork instead of looping forever.
+	for attempt := 1; attempt <= maxTeamworkRestarts; attempt++ {
+		if stop := ctrl.watchdogTick(context.Background()); stop {
+			t.Fatalf("tick %d stopped prematurely before reaching cap", attempt)
+		}
+		snap := ctrl.Snapshot()
+		if snap.Teamwork.Restarts != attempt {
+			t.Fatalf("after failed Invoke attempt %d: Restarts = %d, want %d", attempt, snap.Teamwork.Restarts, attempt)
+		}
+		if snap.Teamwork.OrchestratorID != "" {
+			t.Fatalf("expected dead OrchestratorID cleared after kill/failed restart, got %q", snap.Teamwork.OrchestratorID)
+		}
+	}
+	if stop := ctrl.watchdogTick(context.Background()); !stop {
+		t.Fatal("expected watchdogTick to stop /teamwork once maxTeamworkRestarts failed attempts were reached")
+	}
+	if ctrl.isTeamworkActive() {
+		t.Fatal("expected /teamwork to be inactive after hitting restart cap")
+	}
+
+	// Option A: HasPassedGate must be false until all 3 roles pass unanimously.
+	ledger := &TeamworkGateLedger{}
+	if ledger.HasPassedGate("") || ledger.HasPassedGate("M1") {
+		t.Fatal("empty ledger must not report passed gate")
+	}
+	ledger.Verdicts = []TeamworkGateVerdict{
+		{Milestone: "M1", Iteration: 1, Role: "reviewer", Verdict: "APPROVE"},
+		{Milestone: "M1", Iteration: 1, Role: "challenger", Verdict: "APPROVE"},
+	}
+	if ledger.HasPassedGate("M1") {
+		t.Fatal("2/3 roles must not satisfy HasPassedGate")
+	}
+	ledger.Verdicts = append(ledger.Verdicts, TeamworkGateVerdict{Milestone: "M1", Iteration: 1, Role: "auditor", Verdict: "CLEAN"})
+	if !ledger.HasPassedGate("M1") || !ledger.HasPassedGate("") {
+		t.Fatal("unanimous 3-role gate must satisfy HasPassedGate")
+	}
+	if ledger.HasPassedGate("M2") {
+		t.Fatal("passed M1 gate must not satisfy M2")
+	}
+}

@@ -1388,10 +1388,15 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			})
 		}
 
-		if notifyOnFinish && !inst.silentParent && (reply != "" || turnErr != "") {
+		// µPi: always notify parent on turn completion even when the worker ended with tool calls
+		// and empty final text so parent orchestrators never stall waiting for a silent worker.
+		if notifyOnFinish && !inst.silentParent {
 			reportBody := reply
-			if reportBody == "" {
+			if reportBody == "" && turnErr != "" {
 				reportBody = "Error: " + turnErr
+			}
+			if reportBody == "" {
+				reportBody = "(subagent finished turn with no text output)"
 			}
 			if inst.parentID == "" || inst.parentID == jobs.RootAgentID {
 				inst.handle.NotifyParent(reportBody)

@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 )
@@ -377,8 +378,31 @@ func (c *Controller) makeTeamVictoryAuditTool() extension.ToolDefinition {
 				return extension.AgentToolResult{}, errors.New("no active /teamwork session")
 			}
 			runDir := c.teamworkRunDir()
-			objective := c.teamwork.snap.Objective
+			origObjective := c.teamwork.snap.OriginalObjective
+			if origObjective == "" {
+				origObjective = c.teamwork.snap.Objective
+			}
+			var openTasks []string
+			for _, t := range c.teamwork.snap.Tasks {
+				if t.Status != "done" {
+					openTasks = append(openTasks, fmt.Sprintf("%s (%s: %s)", t.ID, t.Status, t.Title))
+				}
+			}
+			boardNotes := append([]coding.BoardNote(nil), c.teamwork.snap.BoardNotes...)
 			c.mu.Unlock()
+
+			// µPi: reject victory audit early when board tasks are still open (anti-early-stop hardening).
+			if len(openTasks) > 0 {
+				details := map[string]any{
+					"confirmed": false,
+					"reason":    "open_tasks",
+					"openTasks": openTasks,
+				}
+				return textResult(
+					fmt.Sprintf("team_victory_audit REJECTED: %d task(s) on the board are not done:\n- %s\nFinish and verify all open tasks before requesting Victory Audit.", len(openTasks), strings.Join(openTasks, "\n- ")),
+					details,
+				), nil
+			}
 
 			origPath := filepath.Join(runDir, "ORIGINAL_REQUEST.md")
 			gatePath := filepath.Join(runDir, "GATE_STATUS.md")
@@ -386,13 +410,17 @@ func (c *Controller) makeTeamVictoryAuditTool() extension.ToolDefinition {
 			gateText, _ := os.ReadFile(gatePath)
 
 			var prompt strings.Builder
-			prompt.WriteString("Perform an independent Victory Audit before this /teamwork run is reported complete.\n\n")
-			fmt.Fprintf(&prompt, "Objective: %s\n", objective)
+			prompt.WriteString("Perform an independent adversarial Victory Audit before this /teamwork run is reported complete.\n")
+			prompt.WriteString("Assume the Orchestrator may have missed an edge case, left something half-wired, or narrowed scope until you verify it directly.\n\n")
+			fmt.Fprintf(&prompt, "Original Objective (immutable): %s\n", origObjective)
 			if len(origText) > 0 {
 				fmt.Fprintf(&prompt, "\nORIGINAL_REQUEST.md (%s):\n%s\n", origPath, capAuditPromptSnippet(origText))
 			}
 			if len(gateText) > 0 {
 				fmt.Fprintf(&prompt, "\nGATE_STATUS.md (%s):\n%s\n", gatePath, capAuditPromptSnippet(gateText))
+			}
+			if boardCtx := formatBoardNotesContext(boardNotes, 20); boardCtx != "" {
+				fmt.Fprintf(&prompt, "\nShared Agent Board Notes:\n%s\n", boardCtx)
 			}
 			fmt.Fprintf(&prompt, "\nOrchestrator completion claim:\n%s\n", strings.TrimSpace(input.Summary))
 			if len(input.VerifyCommands) > 0 {
@@ -403,17 +431,18 @@ func (c *Controller) makeTeamVictoryAuditTool() extension.ToolDefinition {
 			}
 			prompt.WriteString(`
 Audit phases:
-- Phase A (Scope & Completeness): Compare every deliverable against ORIGINAL_REQUEST.md.
+- Phase A (Scope & Completeness): Compare every deliverable against ORIGINAL_REQUEST.md and the immutable Original Objective. Reject if any requested part was dropped or deferred.
 - Phase B (Integrity & Hygiene): Run git status / git diff; verify zero unintended edits, no weakened/fake tests, no untracked clutter.
 - Phase C (Independent Re-Verification): Independently run the build/test checks and confirm they pass.
 End with a clear verdict line: VERDICT: VICTORY CONFIRMED or VERDICT: FAIL.`)
 
 			res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-				TypeName:     "auditor",
-				Role:         "Victory Auditor",
-				Prompt:       prompt.String(),
-				OneShot:      true,
-				SilentParent: true,
+				TypeName:      "auditor",
+				Role:          "Victory Auditor",
+				Prompt:        prompt.String(),
+				ThinkingLevel: "high",
+				OneShot:       true,
+				SilentParent:  true,
 			})
 			if err != nil {
 				return extension.AgentToolResult{}, fmt.Errorf("victory auditor failed: %w", err)

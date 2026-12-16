@@ -12,14 +12,19 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 )
 
-const planReadOnlyPrompt = `[WORKFLOW: /plan MODE — STRICT READ-ONLY]
+const planReadOnlyPrompt = `[WORKFLOW: /plan MODE — STRICT READ-ONLY (LEAN PLANNING)]
 You are in read-only planning mode. File modifications (edit, write, mutating bash, write-enabled subagents) are BLOCKED.
 Workflow:
 1. Explore the codebase thoroughly using read, grep, find, project_search, read-only bash, or read-only research/architect subagents.
 2. Ask clarifying questions via ask_question if key requirements are ambiguous.
-3. Call plan_update with a clear title, full Markdown plan, and concrete ordered implementation steps.
+3. Apply Lean Software Development principles in your plan:
+   - Eliminate waste: include an explicit "Out of Scope / Waste" section listing what NOT to build or refactor.
+   - Small vertical slices: break work into small, independently verifiable slices with explicit file ownership per slice so parallel workers do not collide.
+   - Build quality in: specify concrete verification commands/tests per slice.
+   - Defer irreversible commitments until facts are verified from the codebase.
+4. Call plan_update with a clear title, full Markdown plan, and concrete ordered implementation steps.
    The plan is stored in session artifacts (not inside the git repository).
-4. Keep your final summary concise — the user will review and approve the plan before execution begins.`
+5. Keep your final summary concise — the user will review and approve the plan before execution begins.`
 
 func (c *Controller) startPlan(task string) {
 	c.deactivateOtherModes("plan")
@@ -123,7 +128,7 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		if obj == "" {
 			obj = "Execute approved plan (" + planPath + ")"
 		}
-		return c.startTeamwork(ctx, obj, steps)
+		return c.startTeamwork(ctx, obj, steps, planPath)
 
 	case "swarm":
 		c.plan.Executing = false

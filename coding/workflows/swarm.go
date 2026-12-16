@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
@@ -24,10 +25,10 @@ import (
 const (
 	swarmPrompt = `[WORKFLOW: /swarm FAN-OUT / FAN-IN MODE]
 You are coordinating a flat, high-parallelism /swarm run:
-1. Split the objective into N independent, self-contained work units (each with a clear scope and output format).
-2. Dispatch them in one batch via swarm_dispatch (bounded concurrency and automatic wave queueing are handled by the harness).
+1. Split the immutable Original Objective into N independent, self-contained work units (each with a clear scope and output format). Do NOT narrow scope or omit requested parts.
+2. Dispatch them in one batch via swarm_dispatch (bounded concurrency and automatic wave queueing are handled by the harness). Workers can share discoveries, contracts, and warnings via board_post and board_read.
 3. Do NOT poll swarm_status in a loop — wait for worker completions / wave notifications.
-4. Once all units finish, call swarm_collect to gather every unit's result and write the final synthesis (passing synthesis to swarm_collect to persist SWARM_SYNTHESIS.md and conclude the swarm).`
+4. Once all units finish with zero failures, call swarm_collect to gather every unit's result and board notes, then pass synthesis to swarm_collect (which runs an independent adversarial auditor before concluding the swarm).`
 
 	swarmInvokeRetryBackoff = time.Second
 )
@@ -53,13 +54,15 @@ type SwarmUnit struct {
 
 // SwarmBoard is the persisted JSON state of a /swarm session.
 type SwarmBoard struct {
-	Active        bool        `json:"active"`
-	Objective     string      `json:"objective"`
-	MaxConcurrent int         `json:"maxConcurrent"`
-	MaxRetries    int         `json:"maxRetries"`
-	ArtifactPath  string      `json:"artifactPath,omitempty"`
-	SynthesisPath string      `json:"synthesisPath,omitempty"`
-	Units         []SwarmUnit `json:"units"`
+	Active            bool               `json:"active"`
+	OriginalObjective string             `json:"originalObjective,omitempty"`
+	Objective         string             `json:"objective"`
+	MaxConcurrent     int                `json:"maxConcurrent"`
+	MaxRetries        int                `json:"maxRetries"`
+	ArtifactPath      string             `json:"artifactPath,omitempty"`
+	SynthesisPath     string             `json:"synthesisPath,omitempty"`
+	Units             []SwarmUnit        `json:"units"`
+	BoardNotes        []coding.BoardNote `json:"boardNotes,omitempty"`
 }
 
 type swarmState struct {
@@ -94,8 +97,12 @@ func (c *Controller) swarmContextMessage() string {
 	}
 	b := c.swarm.board
 	pending, running, done, failed := countSwarmUnits(b.Units)
-	return fmt.Sprintf("%s\n\nObjective: %s\nMaxConcurrent: %d | MaxRetries: %d\nBoard: %s\nUnits: total=%d pending=%d running=%d done=%d failed=%d",
-		swarmPrompt, b.Objective, b.MaxConcurrent, b.MaxRetries, b.ArtifactPath, len(b.Units), pending, running, done, failed)
+	orig := b.OriginalObjective
+	if orig == "" {
+		orig = b.Objective
+	}
+	return fmt.Sprintf("%s\n\nOriginal Objective (immutable): %s\nMaxConcurrent: %d | MaxRetries: %d\nBoard: %s\nUnits: total=%d pending=%d running=%d done=%d failed=%d",
+		swarmPrompt, orig, b.MaxConcurrent, b.MaxRetries, b.ArtifactPath, len(b.Units), pending, running, done, failed)
 }
 
 func countSwarmUnits(units []SwarmUnit) (pending, running, done, failed int) {
@@ -135,23 +142,29 @@ func renderSwarmBoardMarkdown(b SwarmBoard) string {
 	fmt.Fprintf(&sb, "# Swarm Board\n\nObjective: %s\nMaxConcurrent: %d | MaxRetries: %d\n\n", b.Objective, b.MaxConcurrent, b.MaxRetries)
 	if len(b.Units) == 0 {
 		sb.WriteString("_No work units dispatched yet._\n")
-		return sb.String()
+	} else {
+		for _, u := range b.Units {
+			extra := ""
+			if u.WorkerID != "" {
+				extra += " worker=" + u.WorkerID
+			}
+			if u.WorktreeBranch != "" {
+				extra += " wt=" + u.WorktreeBranch
+			}
+			if u.Retries > 0 {
+				extra += fmt.Sprintf(" retries=%d", u.Retries)
+			}
+			if u.Error != "" {
+				extra += " err=" + u.Error
+			}
+			fmt.Fprintf(&sb, "- [%s] **%s** (%s, role=%s%s)\n", u.Status, u.ID, u.Title, u.TypeName, extra)
+		}
 	}
-	for _, u := range b.Units {
-		extra := ""
-		if u.WorkerID != "" {
-			extra += " worker=" + u.WorkerID
+	if len(b.BoardNotes) > 0 {
+		sb.WriteString("\n## Shared Agent Board\n\n")
+		for _, n := range b.BoardNotes {
+			fmt.Fprintf(&sb, "- [%s | %s | @%s]: %s\n", strings.ToUpper(n.Kind), n.Topic, n.Author, n.Body)
 		}
-		if u.WorktreeBranch != "" {
-			extra += " wt=" + u.WorktreeBranch
-		}
-		if u.Retries > 0 {
-			extra += fmt.Sprintf(" retries=%d", u.Retries)
-		}
-		if u.Error != "" {
-			extra += " err=" + u.Error
-		}
-		fmt.Fprintf(&sb, "- [%s] **%s** (%s, role=%s%s)\n", u.Status, u.ID, u.Title, u.TypeName, extra)
 	}
 	if b.SynthesisPath != "" {
 		fmt.Fprintf(&sb, "\nSynthesis: `%s`\n", b.SynthesisPath)
@@ -168,20 +181,22 @@ func (c *Controller) startSwarm(objective string) {
 		cfg.MaxConcurrent = DefaultSwarmMaxConcurrent
 	}
 	maxRetries := cfg.EffectiveMaxRetries()
+	trimmedObj := strings.TrimSpace(objective)
 
 	c.mu.Lock()
 	c.activeMode = "swarm"
 	c.swarm = &swarmState{
 		board: SwarmBoard{
-			Active:        true,
-			Objective:     strings.TrimSpace(objective),
-			MaxConcurrent: cfg.MaxConcurrent,
-			MaxRetries:    maxRetries,
+			Active:            true,
+			OriginalObjective: trimmedObj,
+			Objective:         trimmedObj,
+			MaxConcurrent:     cfg.MaxConcurrent,
+			MaxRetries:        maxRetries,
 		},
 		nextRetryAt: make(map[string]time.Time),
 	}
 	if dir := c.swarmRunDir(); dir != "" {
-		_ = writeAtomicFile(filepath.Join(dir, "SWARM_OBJECTIVE.md"), []byte("# Swarm Objective\n\n"+strings.TrimSpace(objective)+"\n"))
+		_ = writeAtomicFile(filepath.Join(dir, "SWARM_OBJECTIVE.md"), []byte("# Swarm Objective\n\n"+trimmedObj+"\n"))
 	}
 	c.persistSwarmLocked()
 	c.mu.Unlock()
@@ -336,6 +351,7 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 	}
 	sw := c.swarm
 	unitsSnap := slices.Clone(sw.board.Units)
+	boardNotesSnap := slices.Clone(sw.board.BoardNotes)
 	maxConcurrent := sw.board.MaxConcurrent
 	maxRetries := sw.board.MaxRetries
 	runDir := c.swarmRunDir()
@@ -436,6 +452,7 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 	}
 
 	// 2. Dispatch queued pending units while below MaxConcurrent.
+	sharedBoardCtx := formatBoardNotesContext(boardNotesSnap, 15)
 	_, runningCount, _, _ := countSwarmUnits(unitsSnap)
 	for i := range unitsSnap {
 		if runningCount >= maxConcurrent || ctx.Err() != nil {
@@ -452,10 +469,14 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 		if typeName == "" {
 			typeName = "research"
 		}
+		workerPrompt := u.Prompt
+		if sharedBoardCtx != "" {
+			workerPrompt += "\n\nPeer notes from the shared swarm board (you may also use board_read / board_post to coordinate):\n" + sharedBoardCtx
+		}
 		res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 			TypeName:     typeName,
 			Role:         fmt.Sprintf("Swarm %s: %s", u.ID, u.Title),
-			Prompt:       u.Prompt,
+			Prompt:       workerPrompt,
 			Model:        u.Model,
 			Workspace:    u.Workspace,
 			KeepWorktree: false, // Preserved explicitly on Status=="done" so failed/stopped workers clean up worktrees (M1).
@@ -767,17 +788,26 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				return extension.AgentToolResult{}, errors.New("no /swarm session")
 			}
 			units := slices.Clone(ctrl.swarm.board.Units)
+			boardNotes := slices.Clone(ctrl.swarm.board.BoardNotes)
+			origObjective := ctrl.swarm.board.OriginalObjective
+			if origObjective == "" {
+				origObjective = ctrl.swarm.board.Objective
+			}
 			runDir := ctrl.swarmRunDir()
 			ctrl.mu.Unlock()
 
 			synthText := strings.TrimSpace(input.Synthesis)
-			pending, running, _, _ := countSwarmUnits(units)
+			pending, running, _, failed := countSwarmUnits(units)
 			if synthText != "" {
 				if len(units) == 0 {
 					return extension.AgentToolResult{}, errors.New("cannot finalize /swarm synthesis with 0 dispatched units")
 				}
 				if pending > 0 || running > 0 {
 					return extension.AgentToolResult{}, fmt.Errorf("cannot finalize /swarm synthesis while %d unit(s) are still pending/running (wait for completion or run /swarm stop)", pending+running)
+				}
+				// µPi: /goal-level hardening — do not conclude /swarm while failed units remain unresolved.
+				if failed > 0 {
+					return extension.AgentToolResult{}, fmt.Errorf("cannot finalize /swarm synthesis while %d unit(s) have status=failed (retry failed units or fix and re-dispatch before finalizing)", failed)
 				}
 			}
 
@@ -809,6 +839,42 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				})
 			}
 
+			// µPi: run independent adversarial auditor before accepting final /swarm synthesis.
+			if synthText != "" && ctrl.config().Swarm.AuditorEnabled() {
+				mgr := subagents.ForSession(ctrl.sess)
+				if mgr == nil {
+					return textResult("swarm_collect REJECTED: independent swarm auditor is enabled but subagents manager is unavailable.", map[string]any{"passed": false, "reason": "auditor_unavailable"}), nil
+				}
+				var auditPrompt strings.Builder
+				auditPrompt.WriteString("Perform an independent adversarial audit of this /swarm run before allowing completion.\n")
+				auditPrompt.WriteString("Assume the coordinator may have missed part of the original request, skipped verification, or written a shallow synthesis until you verify it directly.\n\n")
+				fmt.Fprintf(&auditPrompt, "Original Objective (immutable): %s\n\n", origObjective)
+				fmt.Fprintf(&auditPrompt, "Completed Units (%d):\n", len(out))
+				for _, u := range out {
+					fmt.Fprintf(&auditPrompt, "- [%s] %s (%s): %s\n", u.Status, u.ID, u.Title, truncateText(u.Summary, 400))
+				}
+				if bctx := formatBoardNotesContext(boardNotes, 20); bctx != "" {
+					fmt.Fprintf(&auditPrompt, "\nShared Agent Board Notes:\n%s\n", bctx)
+				}
+				fmt.Fprintf(&auditPrompt, "\nProposed Final Synthesis:\n%s\n\n", synthText)
+				auditPrompt.WriteString("Check whether EVERY requirement of the Original Objective is genuinely satisfied and verified (not deferred or narrowed). End your response with `VERDICT: PASS` or `VERDICT: FAIL` followed by concrete gaps.")
+
+				ares, aErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
+					TypeName:      "auditor",
+					Role:          "Swarm Auditor",
+					Prompt:        auditPrompt.String(),
+					ThinkingLevel: "high",
+					OneShot:       true,
+					SilentParent:  true,
+				})
+				if aErr != nil {
+					return textResult("swarm_collect REJECTED: independent swarm auditor failed to execute: "+aErr.Error(), map[string]any{"passed": false, "auditorError": aErr.Error()}), nil
+				}
+				if !verdictPassed(ares.Output) {
+					return textResult("swarm_collect REJECTED by independent swarm auditor.\nDo NOT conclude /swarm yet — address every finding below (dispatch follow-up units if needed) and retry swarm_collect:\n\n"+strings.TrimSpace(ares.Output), map[string]any{"passed": false, "auditorId": ares.ID, "auditorOutput": strings.TrimSpace(ares.Output)}), nil
+				}
+			}
+
 			synthPath := ""
 			if synthText != "" {
 				if runDir != "" {
@@ -835,6 +901,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 
 			payload := map[string]any{
 				"units":         out,
+				"boardNotes":    boardNotes,
 				"synthesisPath": synthPath,
 			}
 			if synthText != "" {

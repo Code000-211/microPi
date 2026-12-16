@@ -63,6 +63,7 @@ type teamworkState struct {
 	skipInterview bool
 	nextTaskNum   int
 	lastProgress  time.Time
+	idleNudgedAt  time.Time
 	watchdogStop  context.CancelFunc
 	watchdogDone  chan struct{}
 	lastWorkMsgID string
@@ -351,7 +352,7 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -372,10 +373,14 @@ func (c *Controller) syncActiveWorkflowTools() {
 	case "teamwork":
 		want["team_task_list"] = true
 		want["team_victory_audit"] = true
+		want["board_post"] = true
+		want["board_read"] = true
 	case "swarm":
 		want["swarm_dispatch"] = true
 		want["swarm_status"] = true
 		want["swarm_collect"] = true
+		want["board_post"] = true
+		want["board_read"] = true
 	}
 
 	current := c.pi.GetActiveTools()
@@ -441,6 +446,7 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 			t.DependsOn = slices.Clone(t.DependsOn)
 			ct.Tasks[i] = t
 		}
+		ct.BoardNotes = slices.Clone(c.teamwork.snap.BoardNotes)
 		if c.teamwork.snap.LastHeartbeat != nil {
 			ts := *c.teamwork.snap.LastHeartbeat
 			ct.LastHeartbeat = &ts
@@ -477,6 +483,7 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 		}
 		snap.Swarm = &coding.SwarmSnapshot{
 			Active:            b.Active,
+			OriginalObjective: b.OriginalObjective,
 			Objective:         b.Objective,
 			MaxConcurrent:     b.MaxConcurrent,
 			MaxRetries:        b.MaxRetries,
@@ -484,6 +491,7 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 			SynthesisPath:     b.SynthesisPath,
 			SynthesisMarkdown: c.swarm.synthesisMarkdown,
 			Units:             units,
+			BoardNotes:        slices.Clone(b.BoardNotes),
 		}
 	}
 	return snap
@@ -639,6 +647,32 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		c.stopGoal("Stopped by user")
 	case "teamwork_stop":
 		c.stopTeamwork("Stopped by user")
+	case "teamwork_nudge":
+		msg := ""
+		if payload != nil {
+			if s, ok := payload["message"].(string); ok {
+				msg = strings.TrimSpace(s)
+			}
+		}
+		if err := c.nudgeTeamworkOrchestrator(msg); err != nil {
+			return c.Snapshot(), err
+		}
+	case "board_post":
+		kind, topic, body := "user", "Direction", ""
+		if payload != nil {
+			if s, ok := payload["kind"].(string); ok && strings.TrimSpace(s) != "" {
+				kind = s
+			}
+			if s, ok := payload["topic"].(string); ok && strings.TrimSpace(s) != "" {
+				topic = s
+			}
+			if s, ok := payload["body"].(string); ok {
+				body = s
+			}
+		}
+		if _, err := c.postBoardNote(kind, topic, body, "user"); err != nil {
+			return c.Snapshot(), err
+		}
 	case "swarm_start":
 		objective := ""
 		if payload != nil {

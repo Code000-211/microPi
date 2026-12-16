@@ -240,6 +240,17 @@ type GoalSnapshot struct {
 	ArtifactPath      string                  `json:"artifactPath,omitempty"`
 }
 
+// BoardNote is one shared communication note posted by an agent or the user on the /teamwork or /swarm board.
+// µPi: shared agent-to-agent and user-to-agent communication board.
+type BoardNote struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"` // "finding" | "interface" | "warning" | "decision" | "handoff" | "user"
+	Topic     string    `json:"topic"`
+	Body      string    `json:"body"`
+	Author    string    `json:"author"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // TeamTaskSnapshot is one task on the /teamwork shared task board.
 type TeamTaskSnapshot struct {
 	ID             string   `json:"id"`
@@ -255,15 +266,17 @@ type TeamTaskSnapshot struct {
 
 // TeamworkSnapshot is the serializable state of /teamwork for desktop observability.
 type TeamworkSnapshot struct {
-	Active         bool               `json:"active"`
-	Objective      string             `json:"objective,omitempty"`
-	OrchestratorID string             `json:"orchestratorId,omitempty"`
-	HeartbeatSec   int                `json:"heartbeatSec,omitempty"`
-	StallSec       int                `json:"stallSec,omitempty"`
-	Restarts       int                `json:"restarts,omitempty"`
-	LastHeartbeat  *time.Time         `json:"lastHeartbeat,omitempty"`
-	Tasks          []TeamTaskSnapshot `json:"tasks,omitempty"`
-	ArtifactPath   string             `json:"artifactPath,omitempty"`
+	Active            bool               `json:"active"`
+	OriginalObjective string             `json:"originalObjective,omitempty"`
+	Objective         string             `json:"objective,omitempty"`
+	OrchestratorID    string             `json:"orchestratorId,omitempty"`
+	HeartbeatSec      int                `json:"heartbeatSec,omitempty"`
+	StallSec          int                `json:"stallSec,omitempty"`
+	Restarts          int                `json:"restarts,omitempty"`
+	LastHeartbeat     *time.Time         `json:"lastHeartbeat,omitempty"`
+	Tasks             []TeamTaskSnapshot `json:"tasks,omitempty"`
+	BoardNotes        []BoardNote        `json:"boardNotes,omitempty"`
+	ArtifactPath      string             `json:"artifactPath,omitempty"`
 }
 
 // SwarmUnitSnapshot describes one independent work unit in a /swarm fan-out/fan-in run.
@@ -289,6 +302,7 @@ type SwarmUnitSnapshot struct {
 // µPi: exposed in WorkflowSnapshot for live Swarm UI panels.
 type SwarmSnapshot struct {
 	Active            bool                `json:"active"`
+	OriginalObjective string              `json:"originalObjective,omitempty"`
 	Objective         string              `json:"objective,omitempty"`
 	MaxConcurrent     int                 `json:"maxConcurrent,omitempty"`
 	MaxRetries        int                 `json:"maxRetries,omitempty"`
@@ -296,6 +310,7 @@ type SwarmSnapshot struct {
 	SynthesisPath     string              `json:"synthesisPath,omitempty"`
 	SynthesisMarkdown string              `json:"synthesisMarkdown,omitempty"`
 	Units             []SwarmUnitSnapshot `json:"units,omitempty"`
+	BoardNotes        []BoardNote         `json:"boardNotes,omitempty"`
 }
 
 // WorkflowSnapshot aggregates the live state of all built-in microPi workflows for a session.

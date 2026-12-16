@@ -742,8 +742,10 @@ def inboxS2 : State := inboxDrainEffect inboxS1 "orch"
 example : step inboxS1 (.InboxDrain "orch") inboxS2 := ⟨by decide, by decide, rfl⟩
 #eval s!"inbox drain: pending before={inboxLen inboxS1 "orch"} after={inboxLen inboxS2 "orch"} phase {phaseStr inboxS1 "orch"}->{phaseStr inboxS2 "orch"}"
 -- While a message is pending, the idle-TTL exit is blocked (Go drains and re-arms instead,
--- manager.go L1464-1473); among live agents only the race-3 boundary event — or a Kill of
--- the pending agent (see the kill-orphan trace above) — can orphan inbox messages.
+-- manager.go L1464-1473). TRANSITION-AGNOSTIC (board N18/N20): inbox messages are orphaned
+-- exactly when some transition terminalizes an agent with a non-empty inbox (or appends to it
+-- during terminalization). This is NOT an exhaustive source enumeration — T4's explorer must
+-- BFS over `orphansIntroducedBetween` rather than trust a fixed list of orphan-causing events.
 #eval s!"idleExpiry guard with pending inbox = {idleExpiryGuard inboxS1 "orch"} (false = blocked)"
 -- A Terminal agent's inbox is never drained (instance deleted, manager.go L1352):
 def inboxS3 : State := killAgent inboxS2 "orch"

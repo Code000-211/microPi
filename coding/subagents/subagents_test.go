@@ -15,6 +15,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
 type echoProvider struct {
@@ -367,9 +368,9 @@ func TestIsSafeReadOnlyBash(t *testing.T) {
 
 // µPi: guards against an idle parent/orchestrator expiring to StatusDone via idleTTL while a slow
 // descendant subagent is still active, which would orphan the child and drop its completion report.
-// spec: TW-NO-EARLY-IDLE
-// spec: TW-NO-ORPHANS
 func TestIdleParentWaitsForActiveDescendants(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "TW-NO-EARLY-IDLE:8914118eb07a")
+	speccov.SatisfiesLeanClaim(t, "TW-NO-ORPHANS:dc031adc0b17")
 	cwd := t.TempDir()
 	agentDir := t.TempDir()
 	sess, _ := newTestRootSession(t, cwd, agentDir)

@@ -16,6 +16,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
+	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
 // scriptedProvider returns scripted assistant messages (text and/or tool calls) for deterministic workflow tests.
@@ -491,8 +492,8 @@ func TestIsGoalBlockedReply(t *testing.T) {
 }
 
 // µPi: guards that verifier VERDICT: FAIL keeps /goal active so the agent continues, and that empty verify_commands warns the verifier to check independently.
-// spec: SW-AUDITOR-BEFORE-SYNTH
 func TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "SW-AUDITOR-BEFORE-SYNTH:ba68c6724f38")
 	var rootCalls int
 	var verifierCalls int
 	var sawNoVerifyCmdWarning bool
@@ -599,8 +600,8 @@ func TestDeepReasoningCriticRefinement(t *testing.T) {
 }
 
 // µPi: guards /teamwork 3-tier Sentinel guard, Orchestrator launch, and shared task board persistence.
-// spec: TW-UNIQUE-ORCH
 func TestTeamworkSentinelAndOrchestratorBoard(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "TW-UNIQUE-ORCH:792830461207")
 	var orchSawBoardTool bool
 	var sentinelWriteBlocked bool
 	sess, _ := newWorkflowTestSession(t, func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {

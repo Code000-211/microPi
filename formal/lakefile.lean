@@ -39,3 +39,12 @@ lean_exe «sexp-test» where
 lean_exe «spec-manifest» where
   srcDir := "."
   root := `SpecManifest
+
+/-- Behavioral fixture corpus verification (slice S8): elaborating this library
+parses every `fixtures/*.csexp` with the Sexp parser, checks the pinned schema,
+asserts write->parse->write idempotence, and verifies each fixture's expected
+outcome against the Lean model. Run from `formal/`: `lake build Fixtures`. -/
+@[default_target]
+lean_lib «Fixtures» where
+  srcDir := "."
+  globs := #[.one `Fixtures]

@@ -232,6 +232,10 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 		if !subagents.IsSafeReadOnlyBash(cmd) {
 			return true, fmt.Sprintf("Mutating bash command %q is blocked in /plan read-only mode. Only read-only inspection commands are allowed.", cmd)
 		}
+	case "bash_chain":
+		if block, reason := checkBashChainReadOnly(input); block {
+			return true, reason
+		}
 	case "send_message":
 		recipient, _ := input["recipient"].(string)
 		if recipient != "" && !strings.EqualFold(strings.TrimSpace(recipient), "root") {

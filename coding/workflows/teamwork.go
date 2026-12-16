@@ -38,11 +38,12 @@ func (c *Controller) ensureTeamworkChildToolsRegistered() {
 			if author == "" {
 				author = agentID
 			}
-			// µPi: expose shared agent communication board tools to both /teamwork and /swarm child workers.
+			// µPi: expose shared agent communication board tools and bash_chain to both /teamwork and /swarm child workers.
 			if c.isSwarmActive() {
 				return []extension.ToolDefinition{
 					c.makeBoardPostTool(author),
 					c.makeBoardReadTool(),
+					c.makeBashChainTool(),
 				}
 			}
 			if !c.isTeamworkActive() {
@@ -70,6 +71,7 @@ func (c *Controller) ensureTeamworkChildToolsRegistered() {
 					c.makeTeamGateRecordTool(agentID),
 					c.makeBoardPostTool(author),
 					c.makeBoardReadTool(),
+					c.makeBashChainTool(),
 				}
 			}
 		})
@@ -96,6 +98,10 @@ func (c *Controller) checkTeamworkSentinelToolCall(toolName string, input map[st
 		cmd, _ := input["command"].(string)
 		if !subagents.IsSafeReadOnlyBash(cmd) {
 			return true, fmt.Sprintf("Sentinel cannot run mutating bash (%q blocked in /teamwork). Delegate execution to the Orchestrator.", cmd)
+		}
+	case "bash_chain":
+		if block, reason := checkBashChainReadOnly(input); block {
+			return true, reason
 		}
 	}
 	return false, ""

@@ -44,6 +44,8 @@ type Controller struct {
 
 	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once
+	pigStop           context.CancelFunc
+	pigDone           chan struct{}
 	lastUI            extension.UIContext
 	lastStatus        string
 	subscribers       map[int]func(coding.WorkflowSnapshot)
@@ -353,7 +355,7 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -371,6 +373,7 @@ func (c *Controller) syncActiveWorkflowTools() {
 	case "goal":
 		want["goal_update"] = true
 		want["goal_complete"] = true
+		want["bash_chain"] = true
 	case "teamwork":
 		want["team_task_list"] = true
 		want["team_victory_audit"] = true
@@ -382,6 +385,7 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["swarm_collect"] = true
 		want["board_post"] = true
 		want["board_read"] = true
+		want["bash_chain"] = true
 	}
 
 	current := c.pi.GetActiveTools()
@@ -714,8 +718,8 @@ func (c *Controller) Dispose() {
 		return
 	}
 	c.disposed = true
-	var stop, swarmStop context.CancelFunc
-	var done, swarmDone chan struct{}
+	var stop, swarmStop, pigStop context.CancelFunc
+	var done, swarmDone, pigDone chan struct{}
 	if c.teamwork != nil {
 		stop = c.teamwork.watchdogStop
 		done = c.teamwork.watchdogDone
@@ -726,6 +730,10 @@ func (c *Controller) Dispose() {
 		swarmDone = c.swarm.schedDone
 		c.swarm.schedStop = nil
 	}
+	pigStop = c.pigStop
+	pigDone = c.pigDone
+	c.pigStop = nil
+	c.pigDone = nil
 	c.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -733,7 +741,10 @@ func (c *Controller) Dispose() {
 	if swarmStop != nil {
 		swarmStop()
 	}
-	for _, ch := range []chan struct{}{done, swarmDone} {
+	if pigStop != nil {
+		pigStop()
+	}
+	for _, ch := range []chan struct{}{done, swarmDone, pigDone} {
 		if ch != nil {
 			select {
 			case <-ch:

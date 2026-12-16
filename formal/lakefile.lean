@@ -20,6 +20,19 @@ lean_exe «explore» where
   srcDir := "."
   root := `Explore
 
+/-- c-sexp term parser + canonical writer, shared with the Go implementation
+(`internal/specsexp`). The format is pinned on the team board (see plan.md,
+"c-sexp format"). -/
+lean_lib «Sexp» where
+  srcDir := "."
+  globs := #[.one `Sexp]
+
+/-- c-sexp round-trip + error-corpus tests: `lake exe sexp-test`. -/
+@[default_target]
+lean_exe «sexp-test» where
+  srcDir := "."
+  root := `Sexp
+
 /-- Spec coverage manifest generator: `lake exe spec-manifest` validates the
 `Spec.lean` registry against the Lean environment and writes
 `spec_manifest.json` (deterministic; drift-checked in CI). -/

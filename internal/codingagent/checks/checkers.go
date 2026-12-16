@@ -1590,6 +1590,7 @@ func DefaultCheckers() []Checker {
 		javascriptChecker,
 		shellChecker,
 		luauChecker,
+		leanChecker,
 		jsonChecker,
 		tomlChecker,
 		yamlChecker,

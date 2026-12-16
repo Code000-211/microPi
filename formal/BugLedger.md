@@ -12,3 +12,95 @@
 - (e) Watchdog restart cap bypassable by repeated Invoke failure (found in M2 model review, verified against source): watchdogTick increments Restarts only on successful mgr.Invoke (teamwork.go L453), so if Invoke fails repeatedly while the orchestrator is terminal/stalled, Restarts stays 0 and the maxTeamworkRestarts=3 cap (teamwork.go L414) never engages — an unbounded restart-attempt loop is reachable. Severity: medium. The Lean model reproduces this (race-2 failure outcome: zero orchestrators while active, restarts stay 0). Suggested guard: increment Restarts (or a separate attempt counter) before Invoke, or stop retrying after N consecutive failures.
 
 Note for T6: merge-unanimity and victory-coverage guards in the Lean model are SPEC HARDENINGS, not Go code-level guarantees (team_merge_worktree skip_verify bypasses the verifier gate, teamwork.go L756; unanimity and coverage are prompt-level). Correspondence.md must mark them accordingly.
+
+## Race Traces Surfaced by the T4 Bounded Explorer (formal/Teamwork/Explore.lean)
+
+Explorer evidence (`lake exe explore`, two passes, both walking only edges
+proved to be genuine `step` transitions by `Teamwork.Explore.successors_sound`):
+(i) the main bounded BFS (depth <= 6, state cap 20000 enforced per expansion
+step; truncation printed visibly) over a finite ground instance, and (ii) a
+targeted trace-verification pass — a complete BFS (no cap hit) over the reduced
+event surface of the documented traces — which re-reaches every trace state
+below. The main pass catalogs orphan-introducing edges via the transition-agnostic
+witness `orphansIntroducedBetween` (Invariants.lean). Per board notes N18/N20
+the orphan catalog is EVIDENCE, never a completeness claim: the model
+deliberately does not enumerate all orphan sources, and neither does this
+ledger.
+
+- (f) Race 1 — Spawn-vs-TTL orphan (Spawn interleaves with the idle-TTL exit).
+  Trace (model, Transition.lean `race1S0..race1S2`, each edge `decide`-proved
+  against `step`): StartTeamwork orch -> TurnFinish orch (orch Idle) ->
+  SpawnVsTtlRace orch->c1: the child is Spawned Running while the parent goes
+  Terminal, leaving a Running child under a Terminal parent
+  (`orphanedRunningChild`). The GUARDED TTL exit is blocked while a descendant
+  is alive (HasActiveDescendants check, manager.go L1460, inside the runLoop
+  idle-TTL branch L1455-1462), but an unguarded Spawn (Invoke, manager.go L379)
+  landing between that check and the instance removal (manager.go L1354) slips
+  the child past it. Invariant affected: NoOrphans (relativized by
+  `noOrphans_preservation`; witness `orphansIntroducedBetween`). Severity:
+  high — the orphaned child keeps a concurrency slot and its parent-side
+  lifecycle (kill cascade, TTL) no longer covers it. Go anchors:
+  coding/subagents/manager.go L1455-1489 (runLoop TTL branch), L1460
+  (HasActiveDescendants), L1354 (instance removal), L379 (Invoke/Spawn).
+
+- (g) Race 2 — Kill-then-Invoke non-atomicity in the watchdog restart, three
+  outcomes (model traces `race2S4`/`race2S5`/`race2S6`, each `step`-proved).
+  Precondition (all outcomes): orchestrator stalled (teamwork.go watchdogTick
+  L297; progress suppression via HasRunningDescendants/blocked tasks).
+  - (g-2a) restartSuccess: old orchestrator killed (teamwork.go L437
+    `mgr.Kill(orchID)`) but its descendants are NOT reaped — the replacement
+    Invoke (teamwork.go L439-445) succeeds, slot moves to the new id and
+    Restarts++ (teamwork.go L450-453), while the old orch's children stay under
+    a Terminal parent. Invariant: NoOrphans (relativized). Severity: medium.
+  - (g-2b) restartFailure: Invoke FAILS after the kill (teamwork.go L437 kill,
+    `if err != nil { return false }` immediately after the Invoke block) — zero
+    live orchestrators while the session is still active, restarts stay 0. This
+    is the trace behind ledger entry (e) (cap bypass): the maxTeamworkRestarts=3
+    cap (teamwork.go L414) never engages because Restarts++ only runs on
+    success (teamwork.go L453). Severity: high (liveness: active session with
+    no orchestrator, unbounded retry loop).
+  - (g-2c) restartDeactivated: Invoke succeeds but the session went inactive in
+    the window — the replacement is killed immediately and the session
+    deactivated (teamwork.go L460-462 `if !stillActive { mgr.Kill(res.ID);
+    return true }`); neither the slot nor restartCount is updated. Invariant:
+    NoOrphans-adjacent (replacement killed post-Invoke); state signature:
+    active=false, slot still names the dead old orchestrator. Severity: medium.
+  Go anchors: coding/workflows/teamwork.go L297 (watchdogTick), L414 (cap),
+  L437 (Kill), L439-445 (Invoke), L450-453 (stillActive/Restarts++),
+  L460-462 (!stillActive kill).
+
+- (h) Race 3 — message-at-boundary drain (model trace `race3S0..race3S2`,
+  `step`-proved). Trace: StartTeamwork orch -> TurnFinish orch (Idle) ->
+  DrainBoundaryMessage: a "turn report" arrives at the exact TTL boundary of the
+  idle orchestrator; the one-shot boundary drain (manager.go L1464-1473,
+  `select { case msg := <-inst.inbox: ... default: return }`) processes at most
+  one message, and a message landing in the window after the drain stays in the
+  inbox of an instance that is removed at manager.go L1354 — never drained
+  again. Invariant affected: NoOrphans / `orphanedMessages` (terminal inbox
+  non-empty). Severity: medium — silent loss of a turn report; the parent never
+  sees the completion message. Go anchors: coding/subagents/manager.go
+  L1464-1473 (one-shot drain, `default: return` at L1473), L1476-1488 (inbox
+  wake branch), L1354 (instance removal).
+
+- (i) Kill-with-pending-inbox orphan (model trace `killOrphanS0..killOrphanS3`,
+  each edge `step`-proved; NO race event involved). Trace: StartTeamwork orch ->
+  Spawn w1 (child of orch) -> SendMessage orch->w1 "work item" -> Kill w1. Both
+  transitions are fully guarded non-race events; the kill leaves the inbox in
+  place in the model (killAgent/killSubtree only set the phase), mirroring Go,
+  where killing an instance discards its queued channel messages. Invariant
+  affected: NoOrphans (relativized; `orphansIntroducedBetween` fires on the Kill
+  edge). Severity: medium — an in-flight work item is silently dropped. Go
+  anchors: coding/subagents/manager.go L1050-1058 (Kill: cascade via
+  collectDescendants L1019/L1054, then hub.Kill), hub message discard on kill.
+
+- (j) StopTeamwork-with-pending-inbox orphan (model trace
+  `stopOrphanS0..stopOrphanS3`, each edge `step`-proved; NO Kill event and NO
+  race event anywhere — the N17 counter-trace to the falsified "exactly two
+  orphan sources" enumeration). Trace: StartTeamwork orch -> Spawn w1 ->
+  SendMessage orch->w1 "work item" -> StopTeamwork: `stopTeamworkEffect`
+  killSubtrees the orchestrator, so w1 (a child of the tree) goes Terminal with
+  its pending inbox left in place. Invariant affected: NoOrphans (relativized).
+  Severity: medium — same silent message loss as (i) via a different, equally
+  guarded path. Go anchors: coding/workflows/teamwork.go L493-517
+  (stopTeamwork), L510 (`mgr.Kill(orchID)`), cascade via
+  coding/subagents/manager.go L1019/L1054 (collectDescendants).

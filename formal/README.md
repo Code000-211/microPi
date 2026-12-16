@@ -100,7 +100,6 @@ the whole chain.
    cd formal && lake exe spec-manifest   # registry validation
    git diff --exit-code formal/spec_manifest.json   # manifest not stale
    go test -count=1 -run TestSpecCoverage ./coding/workflows/   # markers <-> manifest
-   go run ./automation/ci/spec-anchors   # file.go Lnnn cites still resolve
    ```
 
    CI runs the same checks in the `spec-gate` job of
@@ -116,8 +115,6 @@ the whole chain.
 - A `// spec:` marker naming an unknown ID, a `covered` item with no test,
   a manifest `tests` entry naming a test function that does not exist, or an
   empty gap/hardening-only reason fails `TestSpecCoverage`.
-- A `file.go Lnnn` cite in `formal/*.md` or a Lean comment that no longer
-  resolves to the cited identifier fails `go run ./automation/ci/spec-anchors`.
 
 A property with no Go test stays a `gap` row with its reason (and a BugLedger
 entry where the gap is a known bug); filling a gap means adding the test and

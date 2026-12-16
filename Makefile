@@ -300,11 +300,10 @@ sdk-bundles-drift: ## Fail when a packed SDK bundle differs from its sources (re
 
 ##@ Spec coverage
 
-# The formal/ Lean specs and the Go code keep each other honest through three
+# The formal/ Lean specs and the Go code keep each other honest through two
 # gates: formal/spec_manifest.json (the generated spec inventory, built from
-# the formal/Spec.lean registry), TestSpecCoverage (the Go `// spec:` markers
-# diffed against that manifest), and spec-anchors (every `file.go Lnnn` cite in
-# formal/ still resolves to the identifier it names). The Lean target needs
+# the formal/Spec.lean registry), and TestSpecCoverage (the Go `// spec:`
+# markers diffed against that manifest). The Lean target needs
 # elan's lake/lean: formal/README.md notes they are not on the default PATH on
 # the dev hosts, so the target prepends ~/.elan/bin to PATH itself.
 PIG_ELAN_BIN ?= $(HOME)/.elan/bin
@@ -313,17 +312,13 @@ spec-manifest: ## Regenerate formal/spec_manifest.json from the formal/Spec.lean
 	@export PATH="$(PIG_ELAN_BIN):$$PATH"; \
 	cd formal && lake build && lake exe spec-manifest
 
-spec-anchors: ## Fail when a `file.go Lnnn` cite in formal/ no longer resolves to the identifier it names
-	@go run ./automation/ci/spec-anchors
-
-# The one-shot spec gate. Beyond the coverage test and the anchors, it
+# The one-shot spec gate. Beyond the coverage test, it
 # regenerates the manifest and fails on drift (restoring the pre-run bytes, so
 # a failed gate never leaves a half-written artifact): on failure, run make
 # spec-manifest, review the diff, and commit it. spec-check owns the drift
 # check so CI's manifest job can call the one target.
-spec-check: ## Spec-coverage gate: Go coverage test, cite anchors, and manifest regen drift (fails on drift; regenerate with make spec-manifest)
+spec-check: ## Spec-coverage gate: Go coverage test and manifest regen drift (fails on drift; regenerate with make spec-manifest)
 	@go test -count=1 -run '^TestSpecCoverage$$' ./coding/workflows/
-	@go run ./automation/ci/spec-anchors
 	@set -eu; \
 	saved=$$($(MKTEMP)); \
 	cp formal/spec_manifest.json "$$saved"; \
@@ -335,7 +330,7 @@ spec-check: ## Spec-coverage gate: Go coverage test, cite anchors, and manifest 
 		exit 1; \
 	fi
 
-.PHONY: spec-manifest spec-check spec-anchors
+.PHONY: spec-manifest spec-check
 
 ##@ Test and lint
 

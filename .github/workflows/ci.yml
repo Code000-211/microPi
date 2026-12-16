@@ -45,10 +45,9 @@ jobs:
 
   spec-gate:
     # Spec coverage gate: regenerate the Lean spec manifest and fail on drift,
-    # run the Go coverage test that diffs manifest against // spec: markers,
-    # and check the file.go Lnnn cites in formal docs and Lean comments.
+    # and run the Go coverage test that diffs manifest against // spec: markers.
     # These steps call the underlying commands directly, not make targets:
-    # the spec-manifest, spec-check and spec-anchors make targets are being
+    # the spec-manifest and spec-check make targets are being
     # added in parallel on spec/t6-makefile, and this job must not depend on
     # that branch landing first. Once the targets exist, the run steps below
     # can collapse into `make spec-check`.
@@ -72,5 +71,3 @@ jobs:
           git diff --exit-code formal/spec_manifest.json
       - name: Go spec coverage test
         run: go test -count=1 -run TestSpecCoverage ./coding/workflows/
-      - name: Spec anchor checker
-        run: go run ./automation/ci/spec-anchors

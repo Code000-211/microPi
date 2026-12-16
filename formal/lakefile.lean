@@ -48,3 +48,12 @@ outcome against the Lean model. Run from `formal/`: `lake build Fixtures`. -/
 lean_lib «Fixtures» where
   srcDir := "."
   globs := #[.one `Fixtures]
+
+/-- Lean oracle exe (slice S10): `lake exe spec-oracle` evaluates every
+`fixtures/*.csexp` through the real Lean model functions and writes canonical
+outcome files to `fixtures/outcomes/<id>.csexp`; `lake exe spec-oracle --check`
+regenerates and diffs against the committed outcomes (CI staleness gate, see
+ORACLE_DESIGN.md §4). Run from `formal/`. -/
+lean_exe «spec-oracle» where
+  srcDir := "."
+  root := `SpecOracle

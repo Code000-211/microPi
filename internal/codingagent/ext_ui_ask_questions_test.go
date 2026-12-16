@@ -140,6 +140,12 @@ func askQuestionsCompact(text string) string {
 	return strings.NewReplacer(" ", "", "\n", "").Replace(widthx.StripAnsi(text))
 }
 
+// askQuestionsRenderHasCaret reports a rendered row with the zero-width
+// hardware-cursor marker; StripAnsi removes it, so check the raw line.
+func askQuestionsRenderHasCaret(line string) bool {
+	return strings.Contains(line, widthx.CursorMarker)
+}
+
 // TestAskQuestionsWrapsInsteadOfTruncating guards the removal of ellipsis clipping:
 // every dialog row must stay within the terminal width without losing text.
 func TestAskQuestionsWrapsInsteadOfTruncating(t *testing.T) {
@@ -247,8 +253,7 @@ func TestAskQuestionsWriteInViewportKeepsCaretVisible(t *testing.T) {
 	}
 	markerLine := -1
 	for i, line := range lines {
-		plain := widthx.StripAnsi(line)
-		if strings.Count(plain, askQuestionsCaret) > 0 {
+		if strings.Count(line, widthx.CursorMarker) > 0 {
 			if markerLine >= 0 {
 				t.Fatalf("more than one marker row: %d and %d", markerLine, i)
 			}
@@ -266,14 +271,14 @@ func TestAskQuestionsWriteInViewportKeepsCaretVisible(t *testing.T) {
 	lines = comp.Render(width)
 	markerLine = -1
 	for i, line := range lines {
-		if strings.Contains(widthx.StripAnsi(line), askQuestionsCaret) {
+		if askQuestionsRenderHasCaret(line) {
 			markerLine = i
 		}
 	}
 	if markerLine != 4 || comp.writeInScrollTops[0] != 0 {
 		t.Fatalf("Home did not scroll to first write-in row: marker=%d top=%d", markerLine, comp.writeInScrollTops[0])
 	}
-	if !strings.Contains(widthx.StripAnsi(lines[markerLine]), askQuestionsCaret) {
+	if !askQuestionsRenderHasCaret(lines[markerLine]) {
 		t.Fatalf("scroll marker overwrote the caret: %q", widthx.StripAnsi(lines[markerLine]))
 	}
 	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), "↓") {
@@ -288,7 +293,7 @@ func TestAskQuestionsWriteInViewportKeepsCaretVisible(t *testing.T) {
 	if comp.writeInScrollTops[0] == 0 {
 		t.Fatal("moving the caret right did not scroll the write-in viewport")
 	}
-	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), askQuestionsCaret) {
+	if !askQuestionsRenderHasCaret(strings.Join(lines, "\n")) {
 		t.Fatal("caret disappeared from the viewport after moving right")
 	}
 
@@ -461,9 +466,9 @@ func TestAskQuestionsWriteInVerticalWrappedRows(t *testing.T) {
 	askQuestionsAssertWriteInCaret(t, comp, 0)
 
 	comp.HandleInput("\x1b[B") // row 0 col 0 -> row 1 col 0
-	askQuestionsAssertWriteInCaret(t, comp, 9)
+	askQuestionsAssertWriteInCaret(t, comp, 10)
 	comp.HandleInput("\x1b[B") // row 1 col 0 -> row 2 col 0
-	askQuestionsAssertWriteInCaret(t, comp, 18)
+	askQuestionsAssertWriteInCaret(t, comp, 20)
 	comp.HandleInput("\x1b[B") // last row -> end of answer
 	askQuestionsAssertWriteInCaret(t, comp, 26)
 
@@ -474,7 +479,7 @@ func TestAskQuestionsWriteInVerticalWrappedRows(t *testing.T) {
 	askQuestionsAssertWriteInCaret(t, comp, 26)
 
 	lines := comp.Render(20)
-	if !strings.Contains(widthx.StripAnsi(strings.Join(lines, "\n")), askQuestionsCaret) {
+	if !askQuestionsRenderHasCaret(strings.Join(lines, "\n")) {
 		t.Fatalf("caret disappeared after vertical moves:\n%s", widthx.StripAnsi(strings.Join(lines, "\n")))
 	}
 }
@@ -495,11 +500,11 @@ func TestAskQuestionsWriteInVerticalClampRecalculatesColumn(t *testing.T) {
 	}
 	askQuestionsAssertWriteInCaret(t, comp, 10)
 
-	comp.HandleInput("\x1b[B") // caret marker is on row 1 at col 0
-	askQuestionsAssertWriteInCaret(t, comp, 19)
-	comp.HandleInput("\x1b[B") // row 2 has 7 columns; clamp to its end
+	comp.HandleInput("\x1b[B") // row 0 col 10 -> row 1 col 10
+	askQuestionsAssertWriteInCaret(t, comp, 20)
+	comp.HandleInput("\x1b[B") // row 2 has 6 columns; clamp to its end
 	askQuestionsAssertWriteInCaret(t, comp, 26)
-	comp.HandleInput("\x1b[A") // use clamped col 6, not sticky col 9
+	comp.HandleInput("\x1b[A") // use clamped col 6, not sticky col 10
 	askQuestionsAssertWriteInCaret(t, comp, 16)
 }
 
@@ -548,7 +553,7 @@ func TestAskQuestionsWriteInVerticalUsesEditorKeybindings(t *testing.T) {
 	comp.HandleInput("\x10") // ctrl+p, remapped editor up
 	askQuestionsAssertWriteInCaret(t, comp, 0)
 	comp.HandleInput("\x0e") // ctrl+n, remapped editor down
-	askQuestionsAssertWriteInCaret(t, comp, 9)
+	askQuestionsAssertWriteInCaret(t, comp, 10)
 }
 
 // TestAskQuestionsWriteInVerticalIgnoresSelectKeys guards that raw select
@@ -639,8 +644,8 @@ func TestAskQuestionsWriteInVerticalNarrowWidth(t *testing.T) {
 
 	comp.HandleInput("\x1b[A") // first row -> byte 0
 	askQuestionsAssertWriteInCaret(t, comp, 0)
-	comp.HandleInput("\x1b[B") // boundary reset to col 0 -> byte 5
-	askQuestionsAssertWriteInCaret(t, comp, 5)
+	comp.HandleInput("\x1b[B") // boundary reset to col 0 -> byte 6
+	askQuestionsAssertWriteInCaret(t, comp, 6)
 }
 
 // TestAskQuestionsAppTogglesUsesConfiguredKeys guards that AskQuestions runs
@@ -765,5 +770,74 @@ func TestAskQuestionsAppTogglesInWriteIn(t *testing.T) {
 	comp.HandleInput("x")
 	if tools != 1 {
 		t.Fatalf("printable remap outside write-in toggled %d times, want 1", tools)
+	}
+}
+
+// TestAskQuestionsWriteInCaretOverlaysGrapheme guards that the write-in caret
+// uses the editor's zero-width marker and reverse video on the character under
+// it, instead of a full-width block that shifts the answer.
+func TestAskQuestionsWriteInCaretOverlaysGrapheme(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(20)
+	comp.HandleInput("abc")
+	comp.HandleInput("\x1b[H") // caret before 'a'
+	lines := comp.Render(20)
+	var caretLine string
+	for _, line := range lines {
+		if askQuestionsRenderHasCaret(line) {
+			caretLine = line
+			break
+		}
+	}
+	if caretLine == "" {
+		t.Fatal("no zero-width caret marker in rendered write-in row")
+	}
+	if !strings.Contains(caretLine, widthx.CursorMarker+widthx.FakeCursorStart) {
+		t.Fatalf("caret is not followed by reverse video: %q", caretLine)
+	}
+	start := strings.Index(caretLine, widthx.FakeCursorStart)
+	end := strings.Index(caretLine, widthx.FakeCursorEnd)
+	if start < 0 || end <= start || !strings.Contains(widthx.StripAnsi(caretLine[start:end]), "a") {
+		t.Fatalf("reverse video does not cover 'a': %q", caretLine)
+	}
+	askQuestionsAssertRenderWidths(t, lines, 20)
+}
+
+// TestAskQuestionsWriteInCaretAtEndHighlightsSpace guards end-of-text parity
+// with the prompt editor: the padding cell is highlighted without widening
+// the row or adding a wrapped row.
+func TestAskQuestionsWriteInCaretAtEndHighlightsSpace(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+
+	comp := newAskQuestionsWriteInComponent()
+	comp.Render(20)
+	comp.HandleInput("abc")
+	lines := comp.Render(20)
+	var caretLine string
+	for _, line := range lines {
+		if askQuestionsRenderHasCaret(line) {
+			caretLine = line
+			break
+		}
+	}
+	if caretLine == "" {
+		t.Fatal("no zero-width caret marker at end of text")
+	}
+	if !strings.Contains(caretLine, widthx.FakeCursorStart+" "+widthx.FakeCursorEnd) {
+		t.Fatalf("end-of-text caret did not highlight a space: %q", caretLine)
+	}
+	askQuestionsAssertRenderWidths(t, lines, 20)
+
+	theme := tui.ActiveTheme()
+	layout := askQuestionsWriteInLayoutFor(theme, strings.Repeat("a", 26), 26, askQuestionsWriteInPrefix(theme), 20)
+	if len(layout.rows) != 3 || layout.caretRow != 2 || layout.caretCol != 6 {
+		t.Fatalf("zero-width wrap = %d rows, caret row %d col %d; want 3, 2, 6",
+			len(layout.rows), layout.caretRow, layout.caretCol)
 	}
 }

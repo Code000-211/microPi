@@ -18,11 +18,9 @@ const (
 	// rows wrap without a cap; only the "Other" field scrolls.
 	askQuestionsWriteInMaxRows = 6
 
-	// A private-use marker inserted at the caret before wrapping. It is never
-	// returned to the caller and is replaced with the visible block cursor
-	// after wrapping, so wrap boundaries cannot leave the cursor invisible.
+	// Stale marker from older answers; the live caret is a zero-width
+	// widthx.CursorMarker plus fake-cursor markers, never a rendered cell.
 	askQuestionsCaretSentinel = "\uE000"
-	askQuestionsCaret         = "█"
 )
 
 // AskQuestionsComponentOptions supplies the app actions the dialog runs while
@@ -342,24 +340,16 @@ func appendAskQuestionsWrappedRow(dst []string, prefix, body string, width int) 
 	return append(dst, rows...)
 }
 
-func askQuestionsCaretLine(lines []string) int {
-	for i, line := range lines {
-		if strings.Contains(line, askQuestionsCaretSentinel) {
-			return i
-		}
-	}
-	return -1
-}
-
 // askQuestionsWriteInPrefix is shared by Render and vertical caret movement so
 // the prefix width used for navigation cannot drift from the rendered prefix.
 func askQuestionsWriteInPrefix(t *tui.Theme) string {
 	return fmt.Sprintf(" %s ", t.Fg("accent", "›")) + t.Fg("accent", "Other: ")
 }
 
-// askQuestionsWriteInLayout carries the caret marker through the same wrap as
-// Render. Row starts are byte offsets inside the answer with the sentinel
-// inserted, which lets Up/Down convert a visual row back into a byte offset.
+// askQuestionsWriteInLayout carries the zero-width caret marker through the
+// same wrap as Render. Row starts are byte offsets inside the answer itself,
+// which lets Up/Down convert a visual row back into a byte offset without a
+// caret cell shifting the text.
 type askQuestionsWriteInLayout struct {
 	rows        []string
 	plainRows   []string
@@ -367,19 +357,27 @@ type askQuestionsWriteInLayout struct {
 	prefixWidth int
 	caretRow    int
 	caretCol    int // body-relative visible column; prefix and gutter excluded
+	caretAtEnd  bool
 }
 
 func askQuestionsWriteInLayoutFor(t *tui.Theme, value string, caret int, prefix string, width int) askQuestionsWriteInLayout {
 	caret = askQuestionsClampCaret(value, caret)
 	before := value[:caret]
-	markedBody := before + askQuestionsCaretSentinel + value[caret:]
-	body := t.Fg("accent", before) + askQuestionsCaretSentinel + t.Fg("accent", value[caret:])
+	first, rest := widthx.FirstGrapheme(value[caret:])
+	// µPi: match the prompt editor. The marker positions the hardware cursor
+	// without taking a cell; reverse video goes on the grapheme under it. At
+	// end of text the padding space is highlighted by appendWriteInLines.
+	body := t.Fg("accent", before) + widthx.CursorMarker
+	if first != "" {
+		body += widthx.RenderFakeCursor(t.Fg("accent", first)) + t.Fg("accent", rest)
+	}
 	bodyRows, rows, prefixWidth := askQuestionsBodyRows(prefix, body, width)
 
 	layout := askQuestionsWriteInLayout{
 		rows:        rows,
 		prefixWidth: prefixWidth,
 		caretRow:    len(rows) - 1,
+		caretAtEnd:  caret >= len(value),
 	}
 	if layout.caretRow < 0 {
 		layout.caretRow = 0
@@ -397,7 +395,7 @@ func askQuestionsWriteInLayoutFor(t *tui.Theme, value string, caret int, prefix 
 	// where the previous one ended instead of assuming continuous byte ranges.
 	searchFrom := 0
 	for i, row := range layout.plainRows {
-		idx := strings.Index(markedBody[searchFrom:], row)
+		idx := strings.Index(value[searchFrom:], row)
 		if idx < 0 {
 			if i > 0 {
 				layout.starts[i] = layout.starts[i-1]
@@ -407,13 +405,14 @@ func askQuestionsWriteInLayoutFor(t *tui.Theme, value string, caret int, prefix 
 		layout.starts[i] = searchFrom + idx
 		searchFrom = layout.starts[i] + len(row)
 	}
-	for i, row := range layout.plainRows {
-		idx := strings.Index(row, askQuestionsCaretSentinel)
+	// APC markers survive wrapping, so find the caret in the styled rows.
+	for i, row := range bodyRows {
+		idx := strings.Index(row, widthx.CursorMarker)
 		if idx < 0 {
 			continue
 		}
 		layout.caretRow = i
-		layout.caretCol = widthx.VisibleWidth(row[:idx])
+		layout.caretCol = widthx.VisibleWidth(widthx.StripAnsi(row[:idx]))
 		break
 	}
 	return layout
@@ -448,24 +447,14 @@ func (c *AskQuestionsComponent) moveWriteInCaretVertically(delta int) {
 	}
 
 	row := layout.plainRows[targetRow]
-	markedOffset := layout.starts[targetRow]
+	offset := layout.starts[targetRow]
 	if layout.caretCol >= widthx.VisibleWidth(row) {
-		markedOffset += len(row)
+		offset += len(row)
 	} else {
 		// strict keeps wide graphemes on the boundary at or before the cell.
-		markedOffset += len(widthx.SliceByColumn(row, 0, layout.caretCol, true))
+		offset += len(widthx.SliceByColumn(row, 0, layout.caretCol, true))
 	}
-
-	split := len(value[:caret])
-	sentinelLen := len(askQuestionsCaretSentinel)
-	switch {
-	case markedOffset <= split:
-		c.writeInCursors[c.step] = markedOffset
-	case markedOffset >= split+sentinelLen:
-		c.writeInCursors[c.step] = markedOffset - sentinelLen
-	default:
-		c.writeInCursors[c.step] = caret
-	}
+	c.writeInCursors[c.step] = min(offset, len(value))
 }
 
 // askQuestionsScrollMarker replaces the leading gutter column with an arrow.
@@ -479,13 +468,29 @@ func askQuestionsScrollMarker(line, marker string, width int) string {
 	return widthx.TruncateToWidth(marker+rest, width, "", true)
 }
 
-func (c *AskQuestionsComponent) appendWriteInLines(dst []string, rows []string, caretLine, prefixWidth, width, index int) []string {
+// askQuestionsHighlightTrailingSpace puts editor-style reverse video on the
+// first padding cell after an end-of-text caret, preserving the row width.
+func askQuestionsHighlightTrailingSpace(line string) string {
+	markerEnd := strings.Index(line, widthx.CursorMarker)
+	if markerEnd < 0 {
+		return line
+	}
+	markerEnd += len(widthx.CursorMarker)
+	space := strings.IndexByte(line[markerEnd:], ' ')
+	if space < 0 {
+		return line // full row: the zero-width hardware marker still shows
+	}
+	at := markerEnd + space
+	return line[:markerEnd] + widthx.FakeCursorStart + " " + widthx.FakeCursorEnd + line[at+1:]
+}
+
+func (c *AskQuestionsComponent) appendWriteInLines(dst []string, rows []string, caretLine, prefixWidth, width, index int, caretAtEnd bool) []string {
 	if len(rows) == 0 {
 		return dst
 	}
 	visibleRows := append([]string(nil), rows...)
-	if caretLine >= 0 && caretLine < len(visibleRows) {
-		visibleRows[caretLine] = strings.Replace(visibleRows[caretLine], askQuestionsCaretSentinel, askQuestionsCaret, 1)
+	if caretAtEnd && caretLine >= 0 && caretLine < len(visibleRows) {
+		visibleRows[caretLine] = askQuestionsHighlightTrailingSpace(visibleRows[caretLine])
 	}
 
 	top := max(0, c.writeInScrollTops[index])
@@ -769,7 +774,7 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 			editPrefix := askQuestionsWriteInPrefix(t)
 			caret := askQuestionsClampCaret(val, c.writeInCursors[c.step])
 			layout := askQuestionsWriteInLayoutFor(t, val, caret, editPrefix, width)
-			lines = c.appendWriteInLines(lines, layout.rows, layout.caretRow, layout.prefixWidth, width, c.step)
+			lines = c.appendWriteInLines(lines, layout.rows, layout.caretRow, layout.prefixWidth, width, c.step, layout.caretAtEnd)
 		} else {
 			var body string
 			if val != "" {
@@ -780,7 +785,7 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 			}
 			if val != "" {
 				wrapped := appendAskQuestionsWrappedRow(nil, prefix, body, width)
-				lines = c.appendWriteInLines(lines, wrapped, askQuestionsCaretLine(wrapped), widthx.VisibleWidth(prefix), width, c.step)
+				lines = c.appendWriteInLines(lines, wrapped, -1, widthx.VisibleWidth(prefix), width, c.step, false)
 			} else {
 				lines = appendAskQuestionsWrappedRow(lines, prefix, body, width)
 			}

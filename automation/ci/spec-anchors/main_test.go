@@ -49,7 +49,7 @@ func TestCiteRe(t *testing.T) {
 func TestExtractForms(t *testing.T) {
 	// One scope exercising all three cite formats plus identifier association.
 	scope := "`watchdogTick` (teamwork.go L303) and `teamwork.go startTeamwork` L129-205 plus hub.go:188-191 and plain.go:77"
-	cites := extract("formal/X.md", 1, scope)
+	cites, _ := extract("formal/X.md", 1, scope, "")
 	if len(cites) != 4 {
 		t.Fatalf("extract found %d cites, want 4: %+v", len(cites), cites)
 	}
@@ -122,7 +122,7 @@ func TestLeanCommentFragment(t *testing.T) {
 
 func TestScanLeanMultilineDocComment(t *testing.T) {
 	src := "theorem bar := by\n  simp\n/-- cites swarm.go L100 and `widget` here. -/\ntheorem baz := by simp\n"
-	cites := scanLean("formal/X.lean", src)
+	cites, _ := scanLean("formal/X.lean", src)
 	if len(cites) != 1 {
 		t.Fatalf("scanLean found %d cites, want 1: %+v", len(cites), cites)
 	}
@@ -137,7 +137,7 @@ func TestScanLeanMultilineDocComment(t *testing.T) {
 
 func TestScanMarkdownTableCellScope(t *testing.T) {
 	src := "| `fooFunc` (a.go L10) | bar | `bazFunc` (b.go L20) |\n"
-	cites := scanMarkdown("formal/Correspondence.md", src)
+	cites, _ := scanMarkdown("formal/Correspondence.md", src)
 	if len(cites) != 2 {
 		t.Fatalf("scanMarkdown found %d cites, want 2: %+v", len(cites), cites)
 	}
@@ -283,7 +283,7 @@ func TestColonFormScanned(t *testing.T) {
 	root := writeRepo(t, md, "", map[string]string{
 		"coding/widgets.go": goFileWith(map[int]string{21: "\twidgetFunc := 1"}),
 	})
-	cites := scanMarkdown("formal/Correspondence.md", md)
+	cites, _ := scanMarkdown("formal/Correspondence.md", md)
 	if len(cites) != 2 {
 		t.Fatalf("colon-form cites not scanned: %d cites, want 2: %+v", len(cites), cites)
 	}
@@ -299,7 +299,7 @@ func TestColonFormScanned(t *testing.T) {
 // TestColonFormSlashContinuation: worktree.go:82/96-99 style continuations
 // extend the cite range.
 func TestColonFormSlashContinuation(t *testing.T) {
-	cites := extract("formal/X.md", 1, "(worktree.go:82/96-99)")
+	cites, _ := extract("formal/X.md", 1, "(worktree.go:82/96-99)", "")
 	if len(cites) != 1 {
 		t.Fatalf("extract = %+v, want 1 cite", cites)
 	}
@@ -316,7 +316,7 @@ func TestEmbeddedFormScanned(t *testing.T) {
 	root := writeRepo(t, md, "", map[string]string{
 		"coding/teamwork.go": goFileWith(map[int]string{25: "func (c *Controller) startTeamwork() error { return nil }"}),
 	})
-	cites := scanMarkdown("formal/Correspondence.md", md)
+	cites, _ := scanMarkdown("formal/Correspondence.md", md)
 	if len(cites) != 1 {
 		t.Fatalf("embedded cite not scanned: %+v", cites)
 	}
@@ -429,7 +429,7 @@ func TestResolveMissingFileFails(t *testing.T) {
 func TestNoIdentifierIsWarningNotFailure(t *testing.T) {
 	md := "| plain (widgets.go L1) | x |\n"
 	root := writeRepo(t, md, "", map[string]string{"coding/widgets.go": "// widgets\n"})
-	cites, err := collect(root)
+	cites, _, err := collect(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,5 +439,205 @@ func TestNoIdentifierIsWarningNotFailure(t *testing.T) {
 	stats, _ := runFailReasons(t, root)
 	if len(stats.failures) != 0 || len(stats.warnings) != 1 {
 		t.Errorf("want warning-only, got stats: %+v", stats)
+	}
+}
+
+// realRow54 / realRow73 are VERBATIM rows from formal/Correspondence.md.
+// The iter-2 fixture missed the prose-separated cite shape because it used
+// synthetic strings; these are the real shapes the gate was rejected for.
+const realRow54 = "| NoOrphans (relativized) | `noOrphans_preservation`; witness `orphansIntroducedBetween` (Invariants.lean:56) | `manager.go` runLoop TTL guard L1460 (`HasActiveDescendants` L314-343), Kill cascade L1050-1058/L1019, hub message discard | `TestIdleParentWaitsForActiveDescendants` (guard side); `TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMerge` (kill tree) | T for the guard; **GAP** for the race/kill/stop orphan paths (BugLedger (f)/(h)/(i)/(j)) — Lean proof + `lake env lean Explore.lean` only |"
+
+const realRow73 = "| SwarmInv (conjunction) | `SwarmInv_preserved`, `SwarmInv_initial`, `SwarmInv_reachable` | `swarm.go` status enum L44, cap L510, dedup L710-733, finalize gates L854-864 | lifecycle tests below | T via conjuncts |"
+
+// swarmFixture / managerFixture size the fixture Go files so every real-row
+// cite is in range (swarm.go real cites top out at L864; manager.go at
+// L1460) while still letting corrupted cites exceed the file end.
+func swarmFixture() string {
+	return goFileWith(map[int]string{
+		44:  "const statusPending = \"pending\" // status enum",
+		316: "// cap region marker",
+		510: "if runningCount >= maxConcurrent { return }",
+		710: "// dedup check",
+		854: "// finalize gates",
+		864: "// finalize gates end",
+	})
+}
+
+func managerFixture() string {
+	return goFileWith(map[int]string{
+		316:  "func (m *Manager) HasActiveDescendants(parent string) bool { return true }",
+		1019: "// hub message discard",
+		1050: "// kill cascade",
+		1460: "// TTL guard",
+	})
+}
+
+// TestProseFormRealShapes is the gate iter-3 regression: the prose-separated
+// form (backticked `file.go`, intervening prose, Lnnn) and the fileless
+// continuations of the REAL Correspondence.md:54/:73 rows must resolve —
+// including HasActiveDescendants, which iter-2 never saw at all.
+func TestProseFormRealShapes(t *testing.T) {
+	md := realRow54 + "\n" + realRow73 + "\n"
+	root := writeRepo(t, md, "", map[string]string{
+		"coding/subagents/manager.go": managerFixture(),
+		"coding/workflows/swarm.go":   swarmFixture(),
+	})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 0 {
+		t.Fatalf("real-shape rows must resolve, got failures: %s", reasons)
+	}
+	cites, _, err := collect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasActive bool
+	for _, c := range cites {
+		for _, id := range c.idents {
+			if id == "HasActiveDescendants" {
+				hasActive = true
+				if c.line != 1 {
+					t.Errorf("HasActiveDescendants cite on line %d, want 1 (row :54)", c.line)
+				}
+				if !strings.Contains(c.path, "manager.go") {
+					t.Errorf("HasActiveDescendants bound to %s, want manager.go", c.path)
+				}
+			}
+		}
+	}
+	if !hasActive {
+		t.Error("HasActiveDescendants (Correspondence.md:54) was not resolved by any cite")
+	}
+}
+
+// TestCorruptedRealRow73Fails is the N9 repro as a unit test: corrupting the
+// SwarmInv row's cites to 'status enum L944 / cap L1510' must fail the run
+// naming the out-of-range cites (iter-2 let this pass with exit 0).
+func TestCorruptedRealRow73Fails(t *testing.T) {
+	corrupt := strings.Replace(realRow73,
+		"status enum L44, cap L510, dedup L710-733, finalize gates L854-864",
+		"status enum L944 / cap L1510", 1)
+	if corrupt == realRow73 {
+		t.Fatal("corruption did not apply")
+	}
+	root := writeRepo(t, corrupt+"\n", "", map[string]string{
+		"coding/workflows/swarm.go": swarmFixture(),
+	})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) == 0 {
+		t.Fatal("corrupted :73 must fail the run, got exit-0 semantics")
+	}
+	for _, want := range []string{"L944", "L1510"} {
+		if !strings.Contains(reasons, want) {
+			t.Errorf("failure must name corrupted cite %s, got: %s", want, reasons)
+		}
+	}
+	if !strings.Contains(reasons, "beyond end") {
+		t.Errorf("failure must explain the out-of-range cite, got: %s", reasons)
+	}
+}
+
+// TestCorruptedRealRow54Fails: corrupting the :54 TTL guard cite likewise
+// fails naming the out-of-range line.
+func TestCorruptedRealRow54Fails(t *testing.T) {
+	corrupt := strings.Replace(realRow54, "TTL guard L1460", "TTL guard L9999", 1)
+	root := writeRepo(t, corrupt+"\n"+realRow73+"\n", "", map[string]string{
+		"coding/subagents/manager.go": managerFixture(),
+		"coding/workflows/swarm.go":   swarmFixture(),
+	})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) == 0 || !strings.Contains(reasons, "L9999") {
+		t.Fatalf("want failure naming L9999, got: %s", reasons)
+	}
+}
+
+// TestUncoveredLnnnFails: an Lnnn token with no .go file in scope and no
+// inherited carry is a hard failure (the safety net), never a silent pass.
+func TestUncoveredLnnnFails(t *testing.T) {
+	md := "Prose mentions the blocked set L92-105 with no file anchor.\n"
+	root := writeRepo(t, md, "", map[string]string{"coding/a.go": "// a\n"})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 1 || !strings.Contains(reasons, "uncovered") {
+		t.Fatalf("want 1 uncovered failure, got stats %+v: %s", stats, reasons)
+	}
+	if !strings.Contains(reasons, "formal/Correspondence.md:1") {
+		t.Errorf("failure must name the location, got: %s", reasons)
+	}
+}
+
+// TestRowCarryContinuation: fileless Lnnn continuations bind to the last
+// .go file mentioned in the same row scope.
+func TestRowCarryContinuation(t *testing.T) {
+	md := "| `manager.go` runLoop TTL guard L1460, Kill cascade L1050-1058/L1019 | x |\n"
+	root := writeRepo(t, md, "", map[string]string{"coding/subagents/manager.go": managerFixture()})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 0 {
+		t.Fatalf("row-carry continuations must resolve, got: %s", reasons)
+	}
+	if stats.total != 3 || len(stats.warnings) != 3 {
+		t.Errorf("stats = %+v, want 3 total cites (L1460, L1050-1058, L1019), all warning-only", stats)
+	}
+}
+
+// TestHeadingResetCarry: prose carry resets at headings, so an Lnnn after a
+// heading with no file in scope is uncovered.
+func TestHeadingResetCarry(t *testing.T) {
+	md := "Anchor at manager.go L10 here.\n# Heading\nContinuation L20 there.\n"
+	root := writeRepo(t, md, "", map[string]string{"coding/subagents/manager.go": goFileWith(map[int]string{10: "// x"})})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 1 || !strings.Contains(reasons, "uncovered") {
+		t.Fatalf("heading must reset carry, got stats %+v: %s", stats, reasons)
+	}
+}
+
+// TestLeanBlockCarry: contiguous Lean comment lines inherit the file from
+// the block's first line; a new comment block after code starts uncovered.
+func TestLeanBlockCarry(t *testing.T) {
+	lean := "theorem x := by simp\n/-- block cites manager.go L100 here\nand continues at L200 later. -/\ntheorem y := by simp\n-- stray L300 block\n"
+	root := writeRepo(t, "", lean, map[string]string{"coding/subagents/manager.go": goFileWith(map[int]string{100: "// x", 200: "// y"})})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 1 || !strings.Contains(reasons, "uncovered") {
+		t.Fatalf("want exactly the stray-block failure, got stats %+v: %s", stats, reasons)
+	}
+	if !strings.Contains(reasons, "L300") {
+		t.Errorf("failure must name the uncovered token, got: %s", reasons)
+	}
+}
+
+// TestEOFRangeFails: an identifier-less cite beyond the end of every
+// candidate file fails (the check that catches the :73 corruption shape).
+func TestEOFRangeFails(t *testing.T) {
+	md := "| plain (widgets.go L9999) | x |\n"
+	root := writeRepo(t, md, "", map[string]string{"coding/widgets.go": goFileWith(map[int]string{5: "// w"})})
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 1 || !strings.Contains(reasons, "beyond end") {
+		t.Fatalf("want beyond-end failure, got stats %+v: %s", stats, reasons)
+	}
+}
+
+// TestRealTree runs the checker over the actual repository: zero failures.
+// Skipped when not running inside the repo (no go.mod above the package).
+func TestRealTree(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ""
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			root = dir
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Skip("not inside the repo; skipping real-tree run")
+		}
+		dir = parent
+	}
+	stats, reasons := runFailReasons(t, root)
+	if len(stats.failures) != 0 {
+		t.Fatalf("real tree must have 0 failures, got %d: %s", len(stats.failures), reasons)
+	}
+	if stats.checked < 100 {
+		t.Errorf("implausibly few cites checked on the real tree: %+v", stats)
 	}
 }

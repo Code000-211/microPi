@@ -7,8 +7,8 @@ transition is either a proved equation (`s' = effect s ...`) or an explicit nond
 disjunction. Guards mirror the Go implementation cited in each doc comment.
 
 KNOWN GO RACES modeled as explicit interleavings (faithful supersets):
-1. Spawn-vs-TTL race        — `Event.SpawnVsTtlRace`    (manager.go runLoop, ~L1455-1489)
-2. Kill→Invoke non-atomicity — `WatchdogTick .Restart` outcomes + `Event.Kill` outcomes
+1. Spawn-vs-TTL race — manager.go runLoop ~L1455-1489;
+`Event.SpawnVsTtlRace`. 2. Kill→Invoke non-atomicity — `WatchdogTick .Restart` outcomes + `Event.Kill` outcomes
                               (teamwork.go watchdogTick Kill/Invoke; manager.go Kill L1050)
 3. Message-at-boundary drain — Event.DrainBoundaryMessage (manager.go runLoop L1464-1474)
 Each race is reachable by the concrete `#eval`/`example` traces at the bottom of this file.
@@ -80,7 +80,7 @@ inductive Action where
   deriving DecidableEq, Repr
 
 /-- Protocol events. Ground-truth anchors:
-- Spawn / Kill / SendMessage / idle exit: subagents/manager.go (Invoke L379, Kill L1050,
+- Spawn / Kill / SendMessage / idle exit: coding/subagents/manager.go (Invoke L379, Kill L1050,
   runLoop L1313).
 - TaskCreate / TaskUpdate: teamwork.go makeTeamTaskCreateTool / makeTeamTaskUpdateTool.
 - GateRecord: teamwork_gates.go makeTeamGateRecordTool.
@@ -182,7 +182,7 @@ def idleExpiryGuard (s : State) (id : String) : Bool :=
 def killGuard (s : State) (id : String) : Bool :=
   (findAgent s id).isSome && !isTerminal s id
 
-/-- Hub delivery, faithful to jobs/hub.go SendMessage (L181-191): unknown recipients are
+/-- Hub delivery, faithful to internal/codingagent/jobs/hub.go SendMessage (L181-191): unknown recipients are
 rejected (`unknown recipient %q`), and terminal recipients are rejected (`recipient %q
 cannot receive messages (status: %s)`). Guard = exists ∧ phase ≠ Terminal. A message can
 never newly arrive at a Terminal inbox via `SendMessage`; a Terminal inbox becomes or
@@ -415,7 +415,7 @@ def restartFailure (s : State) : State :=
 
 /-- Watchdog restart, Invoke SUCCEEDED but the session went inactive in the window
 (teamwork.go watchdogTick: `stillActive := !c.disposed && activeMode == "teamwork" && ...`
-L456; `if !stillActive { mgr.Kill(res.ID); return true }` L466-468). GO FAITHFULNESS: the
+L456; the kill branch `if !stillActive { mgr.Kill(res.ID); return true }` L466-468). GO FAITHFULNESS: the
 `OrchestratorID` and `Restarts++` assignments are INSIDE `if stillActive` (L457-464), so
 this path updates NEITHER — the slot keeps the old orchestrator id (already killed
 pre-Invoke, as in `restartFailure`) and restartCount is unchanged. The replacement is
@@ -507,9 +507,9 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
       -- TaskUpdate, ...) whose guards model the tool implementations.
       s' = s
   | .InboxDrain id =>
-      -- runLoop L1476-1488: consume the oldest message, run the prompt (phase Running),
-      -- re-arm the idle timer. The TTL-branch drain (L1464-1474) does the same consume and
-      -- re-arms without exiting; the model conservatively marks the agent Running.
+      -- coding/subagents/manager.go runLoop L1476-1488: consume the oldest message,
+      -- run the prompt (phase Running), re-arm the idle timer. The TTL-branch drain (L1464-1474)
+      -- does the same consume and re-arms without exiting; the model conservatively marks the agent Running.
       (inboxDrainGuard s id = true) ∧ s' = inboxDrainEffect s id
   | .RequirementCovered req =>
       (requirementCoveredGuard s req = true) ∧ s' = requirementCovered s req
@@ -707,8 +707,8 @@ example : step stopOrphanS2 .StopTeamwork stopOrphanS3 :=
 
 /-! ### Finding 1: Sentinel tool guard fires on reachable ToolCall events -/
 
--- The six mutating tool names the model blocks (Go's blocked set: checkTeamworkSentinelToolCall
--- L92-105, bash_chain covered by .MutatingBash) all fire for a Sentinel-role agent while active:
+-- The six mutating tool names the model blocks (Go's blocked set: teamwork.go L92-105;
+-- bash_chain covered by .MutatingBash) all fire for a Sentinel-role agent while active:
 #eval s!"sentinel blocks: {[sentinelBlocked sanityS3 (.ToolCall "sentinel" .Edit), sentinelBlocked sanityS3 (.ToolCall "sentinel" .Write), sentinelBlocked sanityS3 (.ToolCall "sentinel" .PowerShell), sentinelBlocked sanityS3 (.ToolCall "sentinel" .WriteStdin), sentinelBlocked sanityS3 (.ToolCall "sentinel" .BashTty), sentinelBlocked sanityS3 (.ToolCall "sentinel" .MutatingBash)]} (all true = blocked)"
 example : ¬ step sanityS3 (.ToolCall "sentinel" .Edit) sanityS3 :=
   fun h => absurd h.1 (by decide)

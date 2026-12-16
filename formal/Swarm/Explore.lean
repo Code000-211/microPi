@@ -34,10 +34,10 @@ namespace Swarm
 
 /-! ## Ground instance for the bounded exploration -/
 
-/-- The two unit ids the exploration dispatches (swarm_dispatch L641-780). -/
+/-- The two unit ids the exploration dispatches (swarm.go L641-780). -/
 def groundUnits : List String := ["u1", "u2"]
 
-/-- The two worker ids the exploration dispatches to (mgr.Invoke L528-536). -/
+/-- The two worker ids the exploration dispatches to (swarm.go mgr.Invoke L528-536). -/
 def groundWorkers : List String := ["w1", "w2"]
 
 /-! ## Computable successor relation (mirrors the `stepCase` guards) -/
@@ -67,7 +67,7 @@ def successors (s : State) (e : Event) : List State :=
         match outcome with
         | .Done => [unitDoneEffect s unitId workerId]
         | .WorkerError =>
-            -- failOrRetryUnit (L425-446): the retry counter picks the branch
+            -- failOrRetryUnit (swarm.go L425-446): the retry counter picks the branch
             if unitRetriesUnderCap s unitId
               then [unitAutoRetryEffect s unitId workerId]
               else [unitFailEffect s unitId workerId]
@@ -155,8 +155,8 @@ def concurrencyOk (s : State) : Bool :=
   if runningUnitCount s <= s.maxConcurrency then true else false
 
 /-- Bool mirror of `SwarmInv` (Proofs.lean): unique unit ids AND the concurrency
-cap. The two properties the dispatch guards enforce (L710-733 duplicate
-rejection, L510 cap) and `SwarmInv_preserved` keeps. -/
+cap. The dispatch guards enforce both (swarm.go L710-733 duplicate rejection, L510 cap)
+`SwarmInv_preserved` follows from the invariant. -/
 def swarmInvBool (s : State) : Bool :=
   noDupUnitIds s && concurrencyOk s
 

@@ -4,11 +4,25 @@
 // documentation still resolves to the identifier it names.
 //
 // It scans formal/Correspondence.md, formal/BugLedger.md, and the comments in
-// formal/**/*.lean for three cite formats:
+// formal/**/*.lean for four cite formats:
 //
-//   - L-form:         file.go Lnnn(-Lmmm)?   (approximate ~Lnnn excluded)
+//   - L-form:         file.go Lnnn(-Lmmm)?   (approximate ~Lnnn scanned as prose form)
 //   - embedded form:  `file.go fnName` Lnnn(-Lmmm)?
 //   - colon-form:     file.go:NNN(-NNN)?     (NNN/MMM continuations included)
+//   - prose form:     any other Lnnn(-Lmmm)? token in a scope — `file.go` plus
+//     intervening prose, and fileless continuations — bound to
+//     the last .go file mentioned at or before the token in
+//     the scope, else to the file carried into the scope (the
+//     earlier cells of a table row, the earlier lines of a
+//     prose section since the last heading/blank line, or the
+//     earlier lines of a Lean comment block).
+//
+// Safety net (gate iter-3): every Lnnn token in a scanned scope must be
+// consumed by one of the four forms. A token with no anchorable .go file in
+// its scope and carry fails the run by name, so an unseen cite shape can
+// never pass silently. A cite whose range lies beyond the end of every
+// candidate file also fails: that is drift the identifier check cannot see
+// (identifier-less cites are otherwise warning-only, v1 policy).
 //
 // Identifier association (gate iter-1 fix): the identifier candidates of a
 // scope — one markdown table cell, one prose line, or one Lean comment line —
@@ -114,11 +128,18 @@ func main() {
 // throwaway fixtures.
 func run(root string) (runStats, error) {
 	var stats runStats
-	cites, err := collect(root)
+	cites, uncovered, err := collect(root)
 	if err != nil {
 		return stats, err
 	}
 	stats.total = len(cites)
+	for _, u := range uncovered {
+		stats.failures = append(stats.failures, failure{
+			cite: cite{src: u.src, line: u.line, text: u.text},
+			reason: "uncovered Lnnn: not a recognized cite form and no .go file in " +
+				"scope or inherited carry to anchor it (unrecognized cite shapes must fail, not pass silently)",
+		})
+	}
 
 	index, err := buildGoIndex(root)
 	if err != nil {
@@ -134,6 +155,10 @@ func run(root string) (runStats, error) {
 			continue
 		}
 		if len(c.idents) == 0 {
+			if err := checkRangeWithinEOF(root, c, cands, lineCache); err != nil {
+				stats.failures = append(stats.failures, failure{cite: *c, reason: err.Error()})
+				continue
+			}
 			if len(cands) > 1 {
 				stats.warnings = append(stats.warnings, fmt.Sprintf(
 					"WARN %s:%d: %s — no identifier in scope; ambiguous basename matches %d files: %s (warning only)",
@@ -325,6 +350,30 @@ func matchRange(lines []string, lo, hi int, ident string) bool {
 		}
 	}
 	return false
+}
+
+// checkRangeWithinEOF reports whether the cited range fits inside at least
+// one candidate file. Identifier-less cites are warning-only (v1 policy),
+// but a cite pointing past the end of every candidate file is provably
+// stale — drift the identifier check cannot see — so it fails.
+func checkRangeWithinEOF(root string, c *cite, cands []string, lineCache map[string][]string) error {
+	for _, cand := range cands {
+		if lines := fileLines(cand, root, lineCache); lines != nil && c.hi <= len(lines) {
+			return nil
+		}
+	}
+	rng := formatRange(c)
+	if len(cands) == 1 {
+		return fmt.Errorf("cited %s beyond end of %s (%d lines)", rng, c.path, len(fileLines(cands[0], root, lineCache)))
+	}
+	return fmt.Errorf("cited %s beyond end of all %d %s candidate files", rng, len(cands), filepath.Base(c.path))
+}
+
+func formatRange(c *cite) string {
+	if c.lo == c.hi {
+		return fmt.Sprintf("L%d", c.lo)
+	}
+	return fmt.Sprintf("L%d-%d", c.lo, c.hi)
 }
 
 func formatWindow(c *cite) string {

@@ -63,8 +63,8 @@ gate can audit them):
    requeue. The requeued unit is then an ordinary Pending unit: any subsequent
    dispatch is subject to `dispatchUnitGuard`'s fresh-worker conjunct like any
    other dispatch — the retry theorem itself says nothing about worker ids.
-3. AUDITOR VERDICT is RUN-LEVEL, not per-unit: swarmCollectTool runs one
-   independent auditor over the whole synthesis (L896-931), so `auditorPassed`
+3. AUDITOR VERDICT is RUN-LEVEL, not per-unit: the synthesis audit (L896-931)
+   runs one independent auditor over the whole board, so `auditorPassed`
    is a field of Swarm.State, not of SwarmUnit. N29 INVALIDATION: every
    unit-mutating effect (DispatchUnits, DispatchUnit, UnitFinish Done /
    auto-retry / fail / vanished, RetryUnit) clears `auditorPassed := none`, so
@@ -148,12 +148,12 @@ instance : ToString UnitStatus where
     | .Done => "done"
     | .Failed => "failed"
 
-/-- Reconcile outcomes for a running unit (swarmTick step 1, L447-504).
+/-- Reconcile outcomes for a running unit (swarmTick step 1, swarm.go L447-504).
 `workerError` covers a turn error surfaced through an Idle/Done job with an
-"error:" StateDetail (L462-475, µPi B1) and the Failed/TimedOut/Killed job
-statuses (L496-502) — both route through failOrRetryUnit (L425-446).
-`workerVanished` covers the hub lookup miss (L451-458): the unit is marked
-failed DIRECTLY, bypassing failOrRetryUnit (no retry). -/
+"error:" StateDetail (swarm.go L462-475, µPi B1) and the Failed/TimedOut/Killed job
+statuses (swarm.go L496-502) — both route through failOrRetryUnit (L425-446).
+`workerVanished` covers the hub lookup miss: the unit is marked
+failed DIRECTLY at swarm.go L451-458, bypassing failOrRetryUnit (no retry). -/
 inductive UnitOutcome where
   | Done
   | WorkerError
@@ -165,8 +165,8 @@ verdictPassed (goal.go L687-693) — output contains "VERDICT: PASS" (and not
 "VERDICT: FAIL"). The auditor runs inside swarmCollectTool (swarm.go L896-931,
 AuditorEnabled default true, config.go L78-84); the model splits it into the
 predecessor event `RecordAuditorVerdict` so the ordering "audit before
-finalization" is an explicit guard (`synthesizeGuard` requires
-`auditorPassed = some .Pass`, the L895 anchor). -/
+finalization" is an explicit guard — the swarm.go L895 anchor —
+`synthesizeGuard` requires `auditorPassed = some .Pass`). -/
 inductive AuditorVerdict where
   | Pass
   | Fail
@@ -192,11 +192,11 @@ structure SwarmUnit where
 mode flags (`orchestrator.teamworkActive` / `orchestrator.swarmActive`,
 mutually exclusive via deactivateOtherModes, state.go L337-356) and the agent
 list (which hosts swarm worker agents) are inherited unchanged.
-`swarmActive` mirrors `activeMode == "swarm" && board.Active`: Go keeps
-activeMode and board.Active as two flags but every swarm transition moves them
-together (startSwarm L239-243 sets both; stopSwarm L293-297 clears both;
-retrySwarmUnits L1079-1083 sets both), so the model unifies them into the
-inherited `swarmActive` field. -/
+`swarmActive` mirrors `activeMode == "swarm" && board.Active`: in Go,
+activeMode and board.Active are two flags but every swarm transition moves them
+together — startSwarm sets both, stopSwarm clears both, retrySwarmUnits
+sets both (swarm.go L239-243 / L293-297 / L1079-1083), so the model unifies
+them into the inherited `swarmActive` field. -/
 structure State extends Teamwork.Model.State where
   units : List SwarmUnit
   swarmObjective : String
@@ -271,62 +271,62 @@ def mapTeamwork (s : State) (f : Teamwork.Model.State → Teamwork.Model.State) 
 /-- Protocol events. Each constructor cites its Go anchor; see the file header
 for the full anchor table. -/
 inductive Event where
-  /-- `/swarm <objective>` (registerSwarmCommand default route L1019-1020 -> startSwarm L227).
-  Config limits are event payload because Go reads them from config at start
-  (L232-236). HARDENING: guard requires both mode flags false, while Go's
-  startSwarm tears the previous mode down via deactivateOtherModes (L228) and
-  replaces a previous swarm via stopSwarm("") (L230) — restart is therefore
+  /-- `/swarm <objective>` (registerSwarmCommand default route
+  swarm.go L1019-1020 -> startSwarm L227). Config limits are event payload:
+  Go reads them from config at start (L232-236). HARDENING: guard requires both mode flags false, while Go's
+  startSwarm tears the previous mode down via deactivateOtherModes (swarm.go L228) and
+  replaces a previous swarm via stopSwarm("") (swarm.go L230) — restart is therefore
   also blocked here (documented deviation 4). -/
   | StartSwarm (objective : String) (maxConcurrency : Nat) (maxRetries : Nat)
-  /-- `swarm_dispatch` unit registration (L641-780): append Pending units.
-  L696 requires an active session; L710-733 reject duplicate ids (raw-id
+  /-- `swarm_dispatch` unit registration: append Pending units.
+  swarm.go L641-780; L696 requires an active session; L710-733 reject duplicate ids (raw-id
   uniqueness incl. intra-batch; the sanitized-filename collision check is
   elided). -/
   | DispatchUnits (ids : List String)
-  /-- One scheduler tick's dispatch pass (swarmTick step 2, L506-560),
+  /-- One scheduler tick's dispatch pass (swarmTick step 2, swarm.go L506-560),
   nondeterministic: either nothing eligible fires (no pending unit / cap
-  reached / retry backoff window — the TIME-based backoff L33/L432 is elided)
+  reached / retry backoff window — the TIME-based backoff swarm.go L33/L432 is elided)
   or one eligible pending unit is dispatched to a fresh worker. The reconcile
   pass (step 1) is modeled by the discrete `UnitFinish` event. -/
   | SchedulerTick
   /-- Deterministic single-unit dispatch (the core of tick step 2): pending
-  unit -> Running with a fresh worker agent. Cap guard L510:
+  unit -> Running with a fresh worker agent. Cap guard swarm.go L510:
   `runningCount >= maxConcurrent` blocks. Fresh-worker requirement models
   mgr.Invoke assigning fresh ids (manager.go L379; the model checks the id is
   unused in agents). -/
   | DispatchUnit (unitId : String) (workerId : String)
-  /-- Reconcile a running unit against the hub (tick step 1, L447-504). -/
+  /-- Reconcile a running unit against the hub (tick step 1, swarm.go L447-504). -/
   | UnitFinish (unitId : String) (workerId : String) (outcome : UnitOutcome)
-  /-- `swarm_collect` WITHOUT synthesis: read-only inspection (L810-970);
+  /-- `swarm_collect` WITHOUT synthesis: read-only inspection (swarm.go L810-970);
   requires an active session, mutates nothing. The finalize path
   (swarm_collect with synthesis) is `SynthesizeSwarm`. -/
   | CollectUnits
-  /-- `/swarm retry-failed` (L1010-1011 -> retrySwarmUnits L1030): requeue the
-  SAME failed unit IN PLACE (L1064-1077: Pending, Retries = 0, WorkerID/Error
-  cleared) and reactivate an inactive board (L1079-1083). Go-faithful: no new
+  /-- `/swarm retry-failed` (swarm.go L1010-1011 -> retrySwarmUnits L1030): requeue the
+  SAME failed unit IN PLACE (swarm.go L1064-1077: Pending, Retries = 0, WorkerID/Error
+  cleared) and reactivate an inactive board (swarm.go L1079-1083). Go-faithful: no new
   unit id is ever minted (deviation 2). HARDENING: requires ¬teamworkActive
-  instead of Go's deactivateOtherModes teardown (L1045-1052). -/
+  instead of Go's deactivateOtherModes teardown (swarm.go L1045-1052). -/
   | RetryUnit (unitId : String)
-  /-- Early-stop continuation nudge (onSwarmBeforeSettle L84-128): while the
+  /-- Early-stop continuation nudge (onSwarmBeforeSettle swarm.go L84-128): while the
   board is drained but the run is not finalized, the coordinator is nudged;
-  capped at maxSwarmSettleNudges = 3 (L79/L95). Modeled as the counter bump
+  capped at maxSwarmSettleNudges = 3 (swarm.go L79/L95). Modeled as the counter bump
   (the injected custom message itself is plumbing). -/
   | SettleNudge
-  /-- Independent auditor verdict for a synthesis attempt (L896-931). Go runs
-  the auditor INLINE inside swarm_collect after the finalize gates (L854-864);
+  /-- Independent auditor verdict for a synthesis attempt (swarm.go L896-931). Go runs
+  the auditor INLINE inside swarm_collect after the finalize gates (swarm.go L854-864);
   the model makes it a predecessor event, so the guard here mirrors the Go
   control flow: the auditor only runs once units ≠ [] ∧ no pending/running ∧
   no failed (the audit is unreachable otherwise). A Fail verdict leaves the
   board active for the coordinator to address findings and retry. -/
   | RecordAuditorVerdict (verdict : AuditorVerdict)
-  /-- `swarm_collect(synthesis: ...)` finalize path (L854-864 gates +
-  L896-931 auditor + L932-951 finalize). Requires the auditor verdict
+  /-- `swarm_collect(synthesis: ...)` finalize path — the gates +
+  swarm.go L854-864 + L896-931 auditor + L932-951 finalize). Requires the auditor verdict
   Pass to have been recorded (L895 anchor; verdictPassed goal.go L687).
-  Effect: synthesized := true, board/activeMode cleared (L944/L948). -/
+  Effect: synthesized := true, board/activeMode cleared (swarm.go L944/L948). -/
   | SynthesizeSwarm
-  /-- `/swarm stop` (L986-987 -> stopSwarm L283-315): deactivate
-  (board.Active = false L293, activeMode = "" L297) and kill running workers
-  (L285-307). FAITHFUL QUIRK: unit statuses are NOT changed — running units
+  /-- `/swarm stop` (swarm.go L986-987 -> stopSwarm L283-315): deactivate
+  (board.Active = false at swarm.go L293, activeMode = "" L297) and kill running workers
+  (swarm.go L285-307). FAITHFUL QUIRK: unit statuses are NOT changed — running units
   stay "running" on an inactive board (Go never rewrites them). -/
   | StopSwarm
   deriving DecidableEq, Repr
@@ -346,11 +346,11 @@ def pendingUnitCount (s : State) : Nat := countStatus .Pending s.units
 def doneUnitCount (s : State) : Nat := countStatus .Done s.units
 def failedUnitCount (s : State) : Nat := countStatus .Failed s.units
 
-/-- Any unit Failed (the L861-863 µPi hardening predicate). -/
+/-- Any unit Failed (the swarm.go L861-863 µPi hardening predicate). -/
 def anyFailed (s : State) : Bool := s.units.any (fun u => u.status == .Failed)
 
-/-- Unit-id uniqueness. `dispatchUnitsGuard` (L710-733 duplicate rejection)
-and the empty initial board keep the id list duplicate-free; this invariant is
+/-- Unit-id uniqueness. `dispatchUnitsGuard` enforces duplicate rejection
+(swarm.go L710-733); the empty initial board keeps the id list duplicate-free; this invariant is
 preserved by every transition (ProvedNoDupUnits in Proofs.lean) and is what
 makes `setUnit`'s first-match replacement unambiguous. -/
 def noDupIds (ids : List String) : Bool :=
@@ -382,7 +382,7 @@ def unitFinishGuard (s : State) (unitId : String) (workerId : String) : Bool :=
      | none => false
      | some u => u.status == .Running && u.workerId == some workerId)
 
-/-- Auto-retry budget check (failOrRetryUnit, L426: `u.Retries < maxRetries`). -/
+/-- Auto-retry budget check (failOrRetryUnit, swarm.go L426: `u.Retries < maxRetries`). -/
 def unitRetriesUnderCap (s : State) (unitId : String) : Bool :=
   match findUnit s unitId with
   | none => false
@@ -391,16 +391,16 @@ def unitRetriesUnderCap (s : State) (unitId : String) : Bool :=
 def unitRetriesAtCap (s : State) (unitId : String) : Bool :=
   !unitRetriesUnderCap s unitId
 
-/-- Manual retry (retrySwarmUnits L1036-1043 match): the unit must exist and
+/-- Manual retry (retrySwarmUnits swarm.go L1036-1043 match): the unit must exist and
 be Failed. HARDENING conjunct ¬teamworkActive (Go deactivates instead,
-L1045-1052; deviation 4). -/
+swarm.go L1045-1052; deviation 4). -/
 def retryUnitGuard (s : State) (unitId : String) : Bool :=
   !s.orchestrator.teamworkActive &&
     (match findUnit s unitId with
      | none => false
      | some u => u.status == .Failed)
 
-/-- Settle-nudge guard (onSwarmBeforeSettle L95): units exist, board drained
+/-- Settle-nudge guard (onSwarmBeforeSettle swarm.go L95): units exist, board drained
 (no pending/running), nudge budget remaining. -/
 def settleNudgeGuard (s : State) : Bool :=
   swarmActive s && !s.units.isEmpty &&
@@ -408,8 +408,8 @@ def settleNudgeGuard (s : State) : Bool :=
     s.settleNudges < maxSwarmSettleNudges
 
 /-- Auditor gate precondition: the Go control flow reaches the auditor
-(L896) only after the finalize gates (L854-864) passed: units ≠ [],
-no pending/running, no failed-unresolved (µPi L861-863 hardening). -/
+(swarm.go L896) only after the finalize gates (L854-864) passed: units ≠ [],
+no pending/running, no failed-unresolved (µPi swarm.go L861-863 hardening). -/
 def auditorGateReached (s : State) : Bool :=
   !s.units.isEmpty && pendingUnitCount s == 0 && runningUnitCount s == 0 &&
     !anyFailed s
@@ -419,8 +419,8 @@ verdict may be re-recorded (Go re-runs the auditor on every collect call). -/
 def recordAuditorVerdictGuard (s : State) : Bool :=
   swarmActive s && auditorGateReached s
 
-/-- Synthesize guard: finalize gates (L854-864) + auditor verdict Pass present
-(L896-931; the verdict is recorded by the predecessor event — Go runs the
+/-- Synthesize guard: finalize gates (swarm.go L854-864) + auditor verdict Pass present
+(swarm.go L896-931; the verdict is recorded by the predecessor event — Go runs the
 audit inline on every collect). N29: every unit-mutating effect clears
 `auditorPassed`, so this guard can only be satisfied by a verdict recorded
 AFTER the last unit mutation — no stale verdict can authorize synthesis. -/
@@ -433,8 +433,8 @@ def stopSwarmGuard (s : State) : Bool := swarmActive s
 
 /-! ## Effect functions (deterministic state updates) -/
 
-/-- startSwarm (L239-258): fresh board (units cleared — Go replaces the whole
-swarmState; a previous run's stopSwarm L230 already killed its workers), mode
+/-- startSwarm (swarm.go L239-258): fresh board (units cleared — Go replaces the whole
+swarmState; a previous run's stopSwarm swarm.go L230 already killed its workers), mode
 flags set. teamworkActive := false is forced by the guard; written explicitly
 to mirror deactivateOtherModes. -/
 def startSwarmEffect (s : State) (objective : String) (mc mr : Nat) : State :=
@@ -447,18 +447,18 @@ def startSwarmEffect (s : State) (objective : String) (mc mr : Nat) : State :=
   , auditorPassed := none
   , synthesized := false }
 
-/-- swarm_dispatch registration (L762-764): append Pending units; the
-settleNudges reset mirrors L764 (`notified` is elided plumbing). N29:
+/-- swarm_dispatch registration (swarm.go L762-764): append Pending units; the
+settleNudges reset mirrors that spot (`notified` is elided plumbing). N29:
 registering new units invalidates any recorded auditor verdict (Go re-runs
-the auditor inline on every collect, L896). -/
+the auditor inline on every collect, swarm.go L896). -/
 def dispatchUnitsEffect (s : State) (ids : List String) : State :=
   let newUnits := ids.map (fun id =>
     ({ id := id, status := .Pending, workerId := none, retries := 0 } : SwarmUnit))
   { appendUnits s newUnits with settleNudges := 0, auditorPassed := none }
 
-/-- Dispatch one unit (tick step 2, L550-560): unit Pending -> Running with
+/-- Dispatch one unit (tick step 2, swarm.go L550-560): unit Pending -> Running with
 the fresh worker; the worker agent is spawned via the Teamwork effect
-(spawnAgent, role Worker, parent none — SilentParent, L535). N29: a unit
+(spawnAgent, role Worker, parent none — SilentParent, swarm.go L535). N29: a unit
 mutation clears the recorded auditor verdict. -/
 def dispatchUnitEffect (s : State) (unitId : String) (workerId : String) : State :=
   let s1 := setUnit s unitId
@@ -466,17 +466,17 @@ def dispatchUnitEffect (s : State) (unitId : String) (workerId : String) : State
   { mapTeamwork s1 (fun st => Teamwork.Model.spawnAgent st workerId Teamwork.Model.Role.Worker none)
     with auditorPassed := none }
 
-/-- Done reconcile (L462-495): unit -> Done, worker instance killed (L493).
+/-- Done reconcile (swarm.go L462-495): unit -> Done, worker instance killed (L493).
 N29: a unit mutation clears the recorded auditor verdict. -/
 def unitDoneEffect (s : State) (unitId : String) (workerId : String) : State :=
   { mapTeamwork (setUnit s unitId (fun u => { u with status := .Done }))
       (fun st => Teamwork.Model.killAgent st workerId)
     with auditorPassed := none }
 
-/-- failOrRetryUnit, retry branch (L426-435): unit requeued Pending, Retries++,
-WorkerID cleared; worker killed first (error path L473; the failed/timedout
-path L496-502 finds an already-dead job — the kill is a no-op there, modeled
-uniformly). The backoff timestamp (L432) is elided TIME. N29: a unit mutation
+/-- failOrRetryUnit, retry branch (swarm.go L426-435): unit requeued Pending, Retries++,
+WorkerID cleared; worker killed first (error path swarm.go L473; the failed/timedout
+path swarm.go L496-502 finds an already-dead job — the kill is a no-op there, modeled
+uniformly). The backoff timestamp (swarm.go L432) is elided TIME. N29: a unit mutation
 clears the recorded auditor verdict. -/
 def unitAutoRetryEffect (s : State) (unitId : String) (workerId : String) : State :=
   { mapTeamwork (setUnit s unitId
@@ -484,7 +484,7 @@ def unitAutoRetryEffect (s : State) (unitId : String) (workerId : String) : Stat
       (fun st => Teamwork.Model.killAgent st workerId)
     with auditorPassed := none }
 
-/-- failOrRetryUnit, exhausted branch (L436-445): unit -> Failed permanently,
+/-- failOrRetryUnit, exhausted branch (swarm.go L436-445): unit -> Failed permanently,
 WorkerID cleared, worker killed. N29: a unit mutation clears the recorded
 auditor verdict. -/
 def unitFailEffect (s : State) (unitId : String) (workerId : String) : State :=
@@ -493,16 +493,16 @@ def unitFailEffect (s : State) (unitId : String) (workerId : String) : State :=
       (fun st => Teamwork.Model.killAgent st workerId)
     with auditorPassed := none }
 
-/-- Worker vanished from hub (L451-458): unit -> Failed DIRECTLY (no retry
+/-- Worker vanished from hub (swarm.go L451-458): unit -> Failed DIRECTLY (no retry
 path), WorkerID retained for the trail, agent record untouched (the hub
 deletion leaves no board trace — deviation note 6). N29: a unit mutation
 clears the recorded auditor verdict. -/
 def unitVanishEffect (s : State) (unitId : String) : State :=
   { setUnit s unitId (fun u => { u with status := .Failed }) with auditorPassed := none }
 
-/-- retrySwarmUnits requeue (L1064-1077): SAME unit id requeued in place
+/-- retrySwarmUnits requeue (swarm.go L1064-1077): SAME unit id requeued in place
 (Pending, Retries = 0, WorkerID/Error cleared); reactivation if the board was
-inactive (L1079-1083). N29: a unit mutation clears the recorded auditor
+inactive (swarm.go L1079-1083). N29: a unit mutation clears the recorded auditor
 verdict. -/
 def retryUnitEffect (s : State) (unitId : String) : State :=
   let s1 := setUnit s unitId
@@ -510,7 +510,7 @@ def retryUnitEffect (s : State) (unitId : String) : State :=
   let s2 := if swarmActive s1 then s1 else setSwarmActive s1 true
   { s2 with auditorPassed := none }
 
-/-- Settle-nudge counter bump (L101-104; the injected continuation message is
+/-- Settle-nudge counter bump (swarm.go L101-104; the injected continuation message is
 plumbing). -/
 def settleNudgeEffect (s : State) : State :=
   { s with settleNudges := s.settleNudges + 1 }
@@ -518,13 +518,13 @@ def settleNudgeEffect (s : State) : State :=
 def recordAuditorVerdictEffect (s : State) (v : AuditorVerdict) : State :=
   { s with auditorPassed := some v }
 
-/-- Finalize (L932-951): synthesis recorded, board deactivated
-(L944 board.Active = false, L948 activeMode = ""). Running units: none exist
+/-- Finalize (swarm.go L932-951): synthesis recorded, board deactivated
+(swarm.go L944 board.Active = false, L948 activeMode = ""). Running units: none exist
 (guard), so no worker kills are needed. -/
 def synthesizeEffect (s : State) : State :=
   setSwarmActive { s with synthesized := true } false
 
-/-- stopSwarm (L283-315): kill every running unit's worker (L285-307), clear
+/-- stopSwarm (swarm.go L283-315): kill every running unit's worker (L285-307), clear
 the mode flags. FAITHFUL QUIRK: unit statuses unchanged (running units stay
 "running" on the inactive board). -/
 def stopSwarmEffect (s : State) : State :=
@@ -555,7 +555,7 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
       (dispatchUnitsGuard s ids = true) ∧ s' = dispatchUnitsEffect s ids
   | .SchedulerTick =>
       -- Tick step 2 nondeterminism: nothing eligible (cap reached / no
-      -- pending / backoff window — L510/L514/L520) => state unchanged; or one
+      -- pending / backoff window — swarm.go L510/L514/L520) => state unchanged; or one
       -- ELIGIBLE pending unit is dispatched (the dispatch branch carries the
       -- full dispatchUnitGuard, so the tick can never bypass the cap or the
       -- pending/fresh-worker requirements).
@@ -571,7 +571,7 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
         match outcome with
         | .Done => s' = unitDoneEffect s unitId workerId
         | .WorkerError =>
-            -- failOrRetryUnit (L425-446): the branch is decided by the unit's
+            -- failOrRetryUnit (swarm.go L425-446): the branch is decided by the unit's
             -- retry counter (deterministic given s, encoded as T2-style
             -- guarded disjuncts).
             ((unitRetriesUnderCap s unitId = true ∧
@@ -637,7 +637,7 @@ def boardSummary (s : State) : String :=
 #eval s!"swarm happy path: {boardSummary demoS4} -> done,done -> {boardSummary demoS8}"
 
 /- Concurrency cap: with 2 units running and maxConcurrency = 2, a third
-   dispatch is blocked by the L510 cap (and no third unit exists anyway). -/
+   dispatch is blocked by the swarm.go L510 cap (and no third unit exists anyway). -/
 #eval s!"cap guard at 2/2 running = {dispatchUnitGuard demoS4 "u1" "w3"} (false = blocked: u1 not pending)"
 def capS : State := dispatchUnitsEffect demoS1 ["u1", "u2", "u3"]
 def capS1 : State := dispatchUnitEffect capS "u1" "w1"
@@ -651,9 +651,9 @@ effect as DispatchUnit. -/
 example : step demoS2 .SchedulerTick demoS2 := ⟨by decide, Or.inl rfl⟩
 example : step demoS2 .SchedulerTick demoS3 := ⟨by decide, Or.inr ⟨"u1", "w1", by decide, rfl⟩⟩
 
-/-- Auto-retry path (failOrRetryUnit L426-435): retries 0 < maxRetries 1, so a
+/-- Auto-retry path (failOrRetryUnit swarm.go L426-435): retries 0 < maxRetries 1, so a
 WorkerError requeues the SAME unit Pending with retries = 1 and kills the
-worker; a second WorkerError exhausts the budget (L436-445) and fails it
+worker; a second WorkerError exhausts the budget (swarm.go L436-445) and fails it
 permanently. -/
 def retryS1 : State := dispatchUnitEffect demoS2 "u1" "w1"
 def retryS2 : State := unitAutoRetryEffect retryS1 "u1" "w1"
@@ -665,8 +665,8 @@ example : step retryS3 (.UnitFinish "u1" "w9" .WorkerError) retryS4 :=
   ⟨by decide, Or.inr ⟨by decide, rfl⟩⟩
 #eval s!"auto-retry: after error#1 {unitStatusOf retryS2 "u1"} retries={match findUnit retryS2 "u1" with | some u => u.retries | none => 9}; after error#2 {unitStatusOf retryS4 "u1"}"
 
-/-- Vanished worker (L451-458): direct Failed, no retry path. Then the manual
-`/swarm retry-failed` requeues the SAME id in place (L1064-1077). -/
+/-- Vanished worker (swarm.go L451-458; requeue anchor L1064-1077): direct Failed, no retry.
+Then the manual `/swarm retry-failed` requeues the SAME id in place. -/
 def vanishBase : State := dispatchUnitEffect demoS2 "u1" "w1"
 def vanishS1 : State := unitVanishEffect vanishBase "u1"
 example : step vanishBase (.UnitFinish "u1" "w1" .WorkerVanished) vanishS1 :=
@@ -676,7 +676,7 @@ example : step vanishS1 (.RetryUnit "u1") vanishS2 :=
   ⟨by decide, rfl⟩
 #eval s!"manual retry: {unitStatusOf vanishS1 "u1"} -> {unitStatusOf vanishS2 "u1"} (same id, retries reset, no duplicate)"
 
-/-- Settle-nudge budget (L79/L95): nudges fire only while drained and are
+/-- Settle-nudge budget (swarm.go L79/L95): nudges fire only while drained and are
 capped at 3. -/
 def nudgeS1 : State := unitDoneEffect demoS4 "u1" "w1"
 def nudgeS2 : State := unitDoneEffect nudgeS1 "u2" "w2"
@@ -689,7 +689,7 @@ example : step nudgeS4 .SettleNudge nudgeS5 := ⟨by decide, rfl⟩
 example : ¬ step nudgeS5 .SettleNudge (settleNudgeEffect nudgeS5) :=
   fun h => absurd h.1 (by decide)
 
-/-- Auditor gate: a Fail verdict blocks synthesis (L926-929 rejection keeps
+/-- Auditor gate: a Fail verdict blocks synthesis (swarm.go L926-929 rejection keeps
 the board active); only a recorded Pass finalizes. -/
 def audS1 : State := recordAuditorVerdictEffect demoS6 .Fail
 example : step demoS6 (.RecordAuditorVerdict .Fail) audS1 :=
@@ -725,7 +725,7 @@ example : step staleS4 (.RecordAuditorVerdict .Pass) staleS5 := ⟨by decide, rf
 example : step staleS5 .SynthesizeSwarm (synthesizeEffect staleS5) := ⟨by decide, rfl⟩
 #eval s!"fresh verdict after mutation: synth guard = {synthesizeGuard staleS5} (true = accepted after re-audit); stale-guard check = {synthesizeGuard staleS4}"
 
-/-- Failed-unresolved block (µPi L861-863 hardening): synthesis is rejected
+/-- Failed-unresolved block (µPi swarm.go L861-863 hardening): synthesis is rejected
 while a unit is Failed even when nothing is pending/running. -/
 def failS1 : State := unitFailEffect demoS3 "u1" "w1"
 #eval s!"finalize with 1 failed unit: guard={synthesizeGuard failS1} pending={pendingUnitCount failS1} running={runningUnitCount failS1} failed={failedUnitCount failS1} (false = blocked by L861-863)"
@@ -751,7 +751,7 @@ example : ¬ step twActive (.StartSwarm "obj" 2 1) (startSwarmEffect twActive "o
   fun h => absurd h.1 (by decide)
 
 /-- StopSwarm: deactivate + kill running workers; FAITHFUL QUIRK — the running
-units stay "running" on the inactive board (Go L283-315 never rewrites unit
+units stay "running" on the inactive board (swarm.go L283-315 never rewrites unit
 status). -/
 def stopS1 : State := stopSwarmEffect demoS4
 example : step demoS4 .StopSwarm stopS1 := ⟨by decide, rfl⟩

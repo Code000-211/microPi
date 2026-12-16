@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Three cite formats are recognized in the spec sources:
+// Four cite forms are recognized in the spec sources:
 //
 //  1. L-form:       file.go Lnnn(-Lmmm)? — an optional closing backtick may
 //     sit between the file name and Lnnn.
@@ -21,14 +21,34 @@ import (
 //  3. colon-form:   file.go:NNN(-NNN)? — line numbers attached with a colon;
 //     "NNN/MMM" continuations extend the range. The span carries no
 //     identifier; candidates come from the surrounding cell/line context.
+//  4. prose form (gate iter-3 fix): any remaining Lnnn(-Lmmm)? token in a
+//     scope — `file.go` + intervening prose + Lnnn, and fileless
+//     continuations — is a first-class cite. It binds to the last .go file
+//     mentioned at or before the token in the scope; failing that, to the
+//     file inherited into the scope (a table row's earlier cells, the prose
+//     section's earlier lines since the last heading/blank line, or the
+//     enclosing Lean comment block). Approximation markers (~Lnnn, L~nnn)
+//     are scanned like exact cites: the ±10 tolerance already covers them.
 //
-// The approximate "~Lnnn" form deliberately does not match: approximate cites
-// carry no exact anchor to verify.
+// Safety net (gate iter-3 fix): every Lnnn token in a scope must be consumed
+// by one of the four forms. A token with no anchorable file anywhere in its
+// scope and carry is an uncovered failure, not a silent skip — an unseen
+// cite shape can therefore never pass without being named.
 var citeRe = regexp.MustCompile(`([\w/]+\.go)` + "`" + `?\s+L(\d+)(?:\s*-\s*L?(\d+))?`)
 
 var embeddedRe = regexp.MustCompile("`?([\\w/]+\\.go)\\s+([A-Za-z_][A-Za-z0-9_]*)`?\\s+L(\\d+)(?:\\s*-\\s*L?(\\d+))?")
 
 var colonRe = regexp.MustCompile(`([\w/]+\.go):(\d+)((?:\s*[-/]\s*L?\d+)*)`)
+
+// lTokenRe matches every raw Lnnn line-anchor token, with optional
+// approximation markers before or after the L, optionally as a range.
+// The token boundary is checked against the preceding byte (a token glued
+// to a letter, as in "TTL1460", is not a cite).
+var lTokenRe = regexp.MustCompile(`(~)?L(~)?(\d+)(?:\s*-\s*L?~?(\d+))?`)
+
+// goFileRe matches any Go file mention (path or bare basename) used for
+// prose-form file binding and scope carry.
+var goFileRe = regexp.MustCompile(`[\w/]+\.go`)
 
 // backtickRe isolates backticked spans used for identifier context.
 var backtickRe = regexp.MustCompile("`([^`]*)`")
@@ -63,17 +83,29 @@ var keywordStoplist = map[string]bool{
 // markdownSources are the spec documents scanned outside the Lean tree.
 var markdownSources = []string{"formal/Correspondence.md", "formal/BugLedger.md"}
 
+// uncoveredRef is an Lnnn token in a scanned scope that no cite form
+// consumed and that has no anchorable .go file in its scope or inherited
+// carry. Such tokens fail the run by name (gate iter-3 safety net).
+type uncoveredRef struct {
+	src  string
+	line int
+	text string // the token with a little surrounding context
+}
+
 // collect gathers every cite from the markdown spec documents and the Lean
 // comment tree, with identifier candidates associated to the cite they
-// anchor.
-func collect(root string) ([]cite, error) {
+// anchor, plus the uncovered Lnnn tokens that fail the run.
+func collect(root string) ([]cite, []uncoveredRef, error) {
 	var cites []cite
+	var uncovered []uncoveredRef
 	for _, rel := range markdownSources {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		cites = append(cites, scanMarkdown(rel, string(data))...)
+		mc, mu := scanMarkdown(rel, string(data))
+		cites = append(cites, mc...)
+		uncovered = append(uncovered, mu...)
 	}
 
 	var leanFiles []string
@@ -91,17 +123,19 @@ func collect(root string) ([]cite, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sort.Strings(leanFiles)
 	for _, rel := range leanFiles {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		cites = append(cites, scanLean(rel, string(data))...)
+		lc, lu := scanLean(rel, string(data))
+		cites = append(cites, lc...)
+		uncovered = append(uncovered, lu...)
 	}
-	return cites, nil
+	return cites, uncovered, nil
 }
 
 // scanMarkdown extracts cites from a spec markdown document. Each table cell
@@ -110,10 +144,16 @@ func collect(root string) ([]cite, error) {
 // purpose — the matrix's theorem and test columns carry Lean and test
 // identifiers that are not Go anchors, and row-scope association would demand
 // them to appear inside Go windows, which is impossible by construction.
-// Fenced code blocks are skipped.
-func scanMarkdown(rel, src string) []cite {
+// File binding for the prose form is scoped more widely than identifiers:
+// a fileless Lnnn inherits the last .go mention of its table row (across
+// cells), or of the prose section it sits in — prose lines since the last
+// heading or blank line, so a "### path.go" section header anchors the
+// anchor-inventory bullets below it. Fenced code blocks are skipped.
+func scanMarkdown(rel, src string) ([]cite, []uncoveredRef) {
 	var cites []cite
+	var uncovered []uncoveredRef
 	inFence := false
+	carry := ""
 	for i, line := range strings.Split(src, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
@@ -125,31 +165,68 @@ func scanMarkdown(rel, src string) []cite {
 		}
 		lineNo := i + 1
 		if strings.HasPrefix(trimmed, "|") {
+			rowCarry := ""
 			for _, cell := range strings.Split(line, "|") {
-				cites = append(cites, extract(rel, lineNo, cell)...)
+				cs, us := extract(rel, lineNo, cell, rowCarry)
+				cites = append(cites, cs...)
+				uncovered = append(uncovered, us...)
+				if f := lastGoFileMention(cell); f != "" {
+					rowCarry = f
+				}
 			}
 			continue
 		}
-		cites = append(cites, extract(rel, lineNo, line)...)
+		if strings.HasPrefix(trimmed, "#") {
+			carry = ""
+		}
+		cs, us := extract(rel, lineNo, line, carry)
+		cites = append(cites, cs...)
+		uncovered = append(uncovered, us...)
+		if f := lastGoFileMention(line); f != "" {
+			carry = f
+		}
+		if trimmed == "" {
+			carry = ""
+		}
 	}
-	return cites
+	return cites, uncovered
+}
+
+// lastGoFileMention returns the last .go file mention in s, or "".
+func lastGoFileMention(s string) string {
+	ms := goFileRe.FindAllStringIndex(s, -1)
+	if len(ms) == 0 {
+		return ""
+	}
+	last := ms[len(ms)-1]
+	return s[last[0]:last[1]]
 }
 
 // scanLean extracts cites from the comments of a Lean file. Code outside
 // comments is ignored; `--` line comments and nested `/- -/` block comments
 // (including `/--` doc comments) are both captured. Identifier scope is the
-// physical line of the comment text.
-func scanLean(rel, src string) []cite {
+// physical line of the comment text; prose-form file binding additionally
+// inherits across a contiguous run of comment lines (a doc comment block is
+// the Lean analogue of a table row), resetting at any code line.
+func scanLean(rel, src string) ([]cite, []uncoveredRef) {
 	var cites []cite
+	var uncovered []uncoveredRef
 	depth := 0
+	carry := ""
 	for i, line := range strings.Split(src, "\n") {
 		frag := leanCommentFragment(line, &depth)
 		if frag == "" {
+			carry = ""
 			continue
 		}
-		cites = append(cites, extract(rel, i+1, frag)...)
+		cs, us := extract(rel, i+1, frag, carry)
+		cites = append(cites, cs...)
+		uncovered = append(uncovered, us...)
+		if f := lastGoFileMention(frag); f != "" {
+			carry = f
+		}
 	}
-	return cites
+	return cites, uncovered
 }
 
 // leanCommentFragment returns the comment portion of one Lean source line,
@@ -187,8 +264,12 @@ func leanCommentFragment(line string, depth *int) string {
 
 // extract pulls every cite out of one scope (a markdown cell, a prose line, or
 // a Lean comment line) and associates each backticked identifier candidate
-// with the cite it anchors. Association is positional: an identifier belongs
-// to its nearest cite in the scope (distance measured over the scope text; an
+// with the cite it anchors. carryFile is the .go file inherited into the
+// scope by the enclosing row/section/comment-block scope. It returns the
+// scope's cites plus any uncovered Lnnn tokens (no recognized form and no
+// anchorable file), which the run fails by name. Association is positional:
+// an identifier belongs to its nearest cite in the scope (distance measured
+// over the scope text; an
 // identifier inside a cite's own span — the embedded form — ties to it at
 // distance zero). This replaces the old scheme where every cite in a cell
 // shared the cell's whole identifier set and any-match let a cite pass via an
@@ -201,7 +282,7 @@ func leanCommentFragment(line string, depth *int) string {
 // Identifiers in a scope that holds no cite are ignored: with no anchor there
 // is nothing to verify them against (this is what keeps Lean-theorem names in
 // cite-free matrix columns out of the candidate set).
-func extract(rel string, lineNo int, scope string) []cite {
+func extract(rel string, lineNo int, scope, carryFile string) ([]cite, []uncoveredRef) {
 	type rawCite struct {
 		start, end int // byte span of the cite text within the scope
 		text       string
@@ -272,8 +353,64 @@ func extract(rel string, lineNo int, scope string) []cite {
 		}
 		return rawCite{start: m[0], end: m[1], text: scope[m[0]:m[1]], path: str(m, 1), lo: lo, hi: hi}
 	})
+	// Prose form + uncovered detector: every remaining Lnnn token is either a
+	// prose cite bound to a .go file or a hard failure.
+	var mentions []string
+	mentionEnds := []int{}
+	for _, m := range goFileRe.FindAllStringIndex(scope, -1) {
+		mentions = append(mentions, scope[m[0]:m[1]])
+		mentionEnds = append(mentionEnds, m[1])
+	}
+	var uncovered []uncoveredRef
+	for _, m := range lTokenRe.FindAllStringSubmatchIndex(scope, -1) {
+		s, e := m[0], m[1]
+		if s > 0 && isIdentByte(scope[s-1]) {
+			continue // glued to a preceding letter/digit ("TTL1460"): not a cite
+		}
+		consumed := false
+		for _, r := range raws {
+			if s < r.end && r.start < e {
+				consumed = true
+				break
+			}
+		}
+		if consumed {
+			continue
+		}
+		lo := atoi(str(m, 3))
+		hi := lo
+		if t := str(m, 4); t != "" {
+			hi = atoi(t)
+			if hi < lo {
+				lo, hi = hi, lo
+			}
+		}
+		path := carryFile
+		for i, end := range mentionEnds {
+			if end <= s {
+				path = mentions[i]
+			}
+		}
+		if path == "" {
+			cs := s - 24
+			if cs < 0 {
+				cs = 0
+			}
+			ce := e + 24
+			if ce > len(scope) {
+				ce = len(scope)
+			}
+			uncovered = append(uncovered, uncoveredRef{
+				src:  rel,
+				line: lineNo,
+				text: strings.TrimSpace(scope[cs:ce]),
+			})
+			continue
+		}
+		raws = append(raws, rawCite{start: s, end: e, text: scope[s:e], path: path, lo: lo, hi: hi})
+	}
 	if len(raws) == 0 {
-		return nil
+		return nil, uncovered
 	}
 	for _, id := range identTokensIn(scope) {
 		best, bestDist := -1, 0
@@ -298,7 +435,7 @@ func extract(rel string, lineNo int, scope string) []cite {
 			idents: r.idents,
 		})
 	}
-	return cites
+	return cites, uncovered
 }
 
 // spanDist is the text distance between an identifier token and a cite span:

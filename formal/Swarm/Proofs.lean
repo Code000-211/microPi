@@ -32,7 +32,7 @@ namespace Swarm
 
 /-- The swarm safety invariant: unit ids stay pairwise distinct and the number
 of running units never exceeds `maxConcurrency`. This is exactly the pair of
-properties the guards enforce (dispatch duplicate rejection L710-733 and the
+properties the guards enforce (dispatch duplicate rejection swarm.go L710-733 and the
 L510 concurrency cap), and it is preserved by every transition. -/
 def SwarmInv (s : State) : Prop :=
   noDupUnitIds s = true ∧ runningUnitCount s ≤ s.maxConcurrency
@@ -94,7 +94,7 @@ private theorem inv_setUnit (s s' : State) (uid : String) (f : SwarmUnit → Swa
 
 /-- `dispatchUnitEffect` preserves `SwarmInv`: the id list is unchanged
 (id-preserving setUnit) and the running count grows by at most one, which the
-L510 cap bound absorbs. -/
+swarm.go L510 cap bound absorbs. -/
 private theorem inv_dispatch (s s' : State) (uid wid : String)
     (hguard : dispatchUnitGuard s uid wid = true)
     (hunits : s'.units = (setUnit s uid
@@ -414,9 +414,9 @@ theorem SwarmInv_reachable : ∀ {a b : State}, StepStar a b → SwarmInv a → 
 /-! ## The six protocol theorems -/
 
 /-- **SwarmBoundedConcurrency.** From the initial board, every reachable state
-satisfies `runningUnitCount ≤ maxConcurrency`. This is the L510 cap
-(`runningCount >= maxConcurrent` blocks dispatch), lifted from the guard to all
-reachable states by the invariant. -/
+satisfies `runningUnitCount ≤ maxConcurrency`. This is the cap
+guard (`runningCount >= maxConcurrent` blocks dispatch at swarm.go L510), lifted
+from the guard to all reachable states by the invariant. -/
 theorem SwarmBoundedConcurrency (s : State) (h : StepStar swarmInitialState s) :
     runningUnitCount s ≤ s.maxConcurrency :=
   (SwarmInv_reachable h SwarmInv_initial).2
@@ -521,7 +521,7 @@ theorem SwarmAuditorBeforeSynthesis (s s' : State) (h : Swarm.step s .Synthesize
 /-- **SwarmModeExclusivity.** No swarm transition can activate teamwork: if
 `teamworkActive` is false before a guarded swarm step, it is false after. This
 is the swarm-side mirror of T2's `startTeamworkGuard = !teamworkActive`
-(Teamwork/Model/Transition.lean L308) and of Go's `deactivateOtherModes`
+(Teamwork/Model/Transition.lean:308) and of Go's `deactivateOtherModes`
 (state.go L337-356): the two mode flags are never simultaneously active. -/
 theorem SwarmModeExclusivity (s s' : State) (e : Event)
     (h : Swarm.step s e s') (hmutual : s.orchestrator.teamworkActive = false) :

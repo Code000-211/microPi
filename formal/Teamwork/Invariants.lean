@@ -20,9 +20,9 @@ SCOPING RULES (binding, from board notes N18/N20 and the Transition.lean header)
 
 2. Merge-unanimity (`mergeGuard`) and victory-coverage (`victoryGuard`) are SPEC
    HARDENINGS beyond Go's code-level guarantees (board N11; `skip_verify`, teamwork.go
-   L728; coverage enforced only in the auditor's prompt). `GateUnanimity` and
-   `RequirementsCovered` below describe the MODEL's guards and ledger well-formedness,
-   NOT guarantees of the Go implementation; T6's correspondence matrix must mark them.
+   L728; coverage enforced only in the auditor's prompt — the model-side
+   `GateUnanimity` and `RequirementsCovered` below describe the MODEL's guards and ledger
+   well-formedness, NOT guarantees of the Go implementation; T6's correspondence matrix marks them.
 
 3. Some naive statements are falsified inside the guarded set (even by non-race events).
    Where that happens the invariant is stated in a relativized/guarded form and the
@@ -183,7 +183,7 @@ OR an explicit witness event). The Go-reachable Done-marking paths are TWO:
 These two are Go-faithful quirks (BugLedger material). The third witness disjunct,
 `TaskCreate` of an already-Done task with unsatisfied dependencies
 (`taskCreateGuard` checks only active ∧ fresh id), is a MODEL-ONLY allowance: Go's
-`team_task_create` hardcodes Status "pending" (teamwork.go ~L601), so that tool never
+`team_task_create` hardcodes Status "pending" (teamwork.go L553, hardcoded at L601), so that tool never
 creates an already-Done task; only the /teamwork seed path (L144-155) can carry Done,
 and seeded tasks are dep-free (PlanStepSnapshot has no DependsOn —
 desktop_facade.go:200-204). The disjunct is kept for event-space completeness (a

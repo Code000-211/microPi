@@ -62,6 +62,9 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
           sh /tmp/elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          # $GITHUB_PATH only affects later steps; export it now so the
+          # elan invocation below finds the tool elan-init just installed.
+          export PATH="$HOME/.elan/bin:$PATH"
           elan toolchain install "$(cat formal/lean-toolchain)"
       - name: Regenerate spec manifest, fail on drift
         working-directory: formal

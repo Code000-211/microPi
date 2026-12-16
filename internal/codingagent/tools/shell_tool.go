@@ -56,6 +56,9 @@ type shellToolConfig struct {
 	// spawnHook adjusts the command, working directory and environment before the shell runs (upstream options.spawnHook).
 	spawnHook      BashSpawnHook
 	backgroundJobs *jobs.Manager
+	// ownerAgentID is the hub agent ID of the agent this tool belongs to: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: moveToBackground records it as JobSpec.ParentID so wait can scope jobs per agent ('Hardened wait' D1).
+	ownerAgentID string
 	// autoBackgroundSeconds is microPi's autoBackgroundSeconds: after how long a command goes on in the background
 	// when backgroundJobs is set; 0 only when the call asks.
 	autoBackgroundSeconds float64
@@ -644,6 +647,8 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 		OutputFile: file,
 		Output:     func() string { return output.Snapshot(false).Content },
 		Kill:       p.kill,
+		// µPi: a job spawned by a subagent belongs to that agent ('Hardened wait' D1); root sessions keep "".
+		ParentID: p.cfg.ownerAgentID,
 	}, time.Now())
 	go func() {
 		done := <-p.done

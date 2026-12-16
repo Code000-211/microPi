@@ -37,6 +37,10 @@ type waitIdleState struct {
 type WaitTool struct {
 	BackgroundJobs *jobs.Manager
 
+	// AgentID is the hub agent ID of the session this tool belongs to: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: S3 of 'Hardened wait' computes the per-call wait scope from it; plumbing only for now.
+	AgentID string
+
 	mu   sync.Mutex
 	idle *waitIdleState
 }

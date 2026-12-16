@@ -860,9 +860,11 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		CustomTools:          customTools,
 		BackgroundJobs:       m.hub,
 		SharedBackgroundJobs: true,
-		Remote:               remoteMgr,
-		SharedRemote:         remoteMgr != nil,
-		SkipDocsearchWarm:    workspaceMode == "worktree" || remoteActive,
+		// µPi: the subagent acts as its own hub identity; its background jobs and wait scopes carry it ('Hardened wait' D1).
+		HubAgentID:        inst.id,
+		Remote:            remoteMgr,
+		SharedRemote:      remoteMgr != nil,
+		SkipDocsearchWarm: workspaceMode == "worktree" || remoteActive,
 	}
 	if spec.Fork {
 		// µPi: preserve parent's exact tool declarations and SystemPrompt when forking; restricted

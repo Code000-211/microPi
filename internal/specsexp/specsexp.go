@@ -311,7 +311,7 @@ func (p *parser) parseInt() (Term, error) {
 		return nil, p.errorAt(start, "leading zero in integer")
 	}
 	if !p.eof() {
-		if c := p.peek(); isLetter(c) || isDigit(c) || c == '_' {
+		if c := p.peek(); isLetter(c) || isDigit(c) || c == '_' || c == '-' {
 			return nil, p.errorAt(p.pos, "invalid character after integer")
 		}
 	}

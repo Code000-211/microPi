@@ -221,6 +221,12 @@ func TestParseErrors(t *testing.T) {
 		{name: "plus sign", in: `+`, msg: `unexpected character '+'`},
 		{name: "lone minus", in: `(- )`, msg: `expected digits in integer`, offset: 2},
 		{name: "digits then letters", in: `12ab`, msg: `invalid character after integer`, offset: 2},
+		// Digits-then-hyphen must be an error, not two adjacent integers:
+		// keeps parity with the Lean parser (formal/Sexp.lean), which rejects it.
+		{name: "digits then hyphen in list", in: `(1-2)`, msg: `invalid character after integer`, offset: 2},
+		{name: "digits then hyphen in list 5-3", in: `(5-3)`, msg: `invalid character after integer`, offset: 2},
+		{name: "digits then hyphen top level", in: `2-3`, msg: `invalid character after integer`, offset: 1},
+		{name: "digits then hyphen from zero", in: `0-1`, msg: `invalid character after integer`, offset: 1},
 		{name: "unterminated string", in: `"abc`, msg: `unterminated string`, offset: 0, line: 1},
 		{name: "unterminated string on line 2", in: "(a\n\"abc)\n", msg: `unterminated string`, line: 2},
 		{name: "unterminated list", in: `(a b`, msg: `unexpected EOF: unterminated list`, offset: 4},

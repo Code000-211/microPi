@@ -1873,6 +1873,16 @@ func (e *Extension) McpServersChange(ctx EventContext) {
 // background work.
 func (e *Extension) SessionShutdown() { e.sessionShutdown(context.Background()) } //portlint:allow ctxbackground Pi's session_shutdown handler takes no signal (extensions/mcp/index.ts:1252)
 
+// mcpShutdownTimeoutNs overrides the default 5s MCP shutdown timeout in tests.
+var mcpShutdownTimeoutNs atomic.Int64
+
+func mcpShutdownDuration() time.Duration {
+	if ns := mcpShutdownTimeoutNs.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return 5 * time.Second
+}
+
 // sessionShutdown is SessionShutdown for a dispatch that hears when the handler stops running synchronously. Pi's
 // handler awaits Promise.all over the background actions and the connections it closes (index.ts:1249-1255): with any of
 // them pending its event loop turns there, and with none it settles within microtasks.
@@ -1891,12 +1901,24 @@ func (e *Extension) sessionShutdown(ctx context.Context) {
 	if len(closing) > 0 || e.background.running() {
 		handleryield.Report(ctx)
 	}
-	var wg sync.WaitGroup
-	for _, connection := range closing {
-		wg.Go(connection.Close)
+	// µPi: bound shutdown wait so a hung MCP server close or background task cannot deadlock /new.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for _, connection := range closing {
+			wg.Go(connection.Close)
+		}
+		wg.Wait()
+		e.background.Wait()
+	}()
+	timer := time.NewTimer(mcpShutdownDuration())
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
 	}
-	wg.Wait()
-	e.background.Wait()
 }
 
 // lane returns the call lane of a server. The caller holds toolMu.

@@ -364,3 +364,139 @@ func TestIsSafeReadOnlyBash(t *testing.T) {
 		}
 	}
 }
+
+// µPi: guards against an idle parent/orchestrator expiring to StatusDone via idleTTL while a slow
+// descendant subagent is still active, which would orphan the child and drop its completion report.
+func TestIdleParentWaitsForActiveDescendants(t *testing.T) {
+	cwd := t.TempDir()
+	agentDir := t.TempDir()
+	sess, _ := newTestRootSession(t, cwd, agentDir)
+	mgr := ForSession(sess)
+	if mgr == nil {
+		t.Fatal("ForSession returned nil manager")
+	}
+	mgr.idleTTL = 80 * time.Millisecond
+
+	orch, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "orchestrator",
+		Role:     "Team Orchestrator",
+		Prompt:   "Wait for worker",
+	})
+	if err != nil {
+		t.Fatalf("Invoke orchestrator: %v", err)
+	}
+
+	// Register an active child descendant before the orchestrator's idleTTL expires.
+	child := &subagentInstance{
+		id:       "sub-slow-child",
+		parentID: orch.ID,
+		running:  true,
+		closed:   false,
+	}
+	mgr.mu.Lock()
+	mgr.instances[child.id] = child
+	mgr.mu.Unlock()
+
+	if !mgr.HasActiveDescendants(orch.ID) {
+		t.Fatal("expected HasActiveDescendants(orch) = true while child is active")
+	}
+
+	// Sleep longer than 3x idleTTL; orchestrator MUST stay alive (not StatusDone).
+	time.Sleep(260 * time.Millisecond)
+
+	job, ok := sess.BackgroundJobs().Get(orch.ID)
+	if !ok {
+		t.Fatalf("orchestrator job %q missing", orch.ID)
+	}
+	if job.Status.IsTerminal() {
+		t.Fatalf("orchestrator transitioned to terminal status %q while child descendant was still active", job.Status)
+	}
+
+	// Child finishes and sends its report to the orchestrator; orchestrator must still accept it.
+	if _, err := mgr.SendMessage(child.id, orch.ID, "worker completed task T1"); err != nil {
+		t.Fatalf("SendMessage from child to orchestrator failed: %v", err)
+	}
+
+	// Mark child closed and remove it; orchestrator should now cleanly transition to StatusDone after idleTTL.
+	child.mu.Lock()
+	child.running = false
+	child.closed = true
+	child.mu.Unlock()
+	mgr.mu.Lock()
+	delete(mgr.instances, child.id)
+	mgr.mu.Unlock()
+
+	if mgr.HasActiveDescendants(orch.ID) {
+		t.Fatal("expected HasActiveDescendants(orch) = false after child closed")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := sess.BackgroundJobs().Get(orch.ID)
+		if j.Status == jobs.StatusDone {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	j, _ := sess.BackgroundJobs().Get(orch.ID)
+	t.Fatalf("expected orchestrator to reach StatusDone after all descendants closed, got %q", j.Status)
+}
+
+// µPi: guards formal BugLedger fixes (d), (f), and (h):
+// - (d) workspace="worktree" fails closed outside a git repo instead of silently degrading to inherit
+// - (f) Invoke rejects spawning a child under a closed/missing parent
+// - (h) tryCloseOnIdle refuses to close while an inbox message is queued, and atomically closes+removes when empty
+func TestBugLedgerAtomicIdleCloseAndWorktreeFailClosed(t *testing.T) {
+	cwd := t.TempDir() // intentionally NOT a git repo
+	agentDir := t.TempDir()
+	sess, _ := newTestRootSession(t, cwd, agentDir)
+	mgr := ForSession(sess)
+	if mgr == nil {
+		t.Fatal("ForSession returned nil manager")
+	}
+
+	// (d) workspace="worktree" outside a git repo must fail closed.
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName:  "implementer",
+		Role:      "Worktree Worker",
+		Prompt:    "edit file",
+		Workspace: "worktree",
+	}); err == nil || !strings.Contains(err.Error(), "not a git repo") {
+		t.Fatalf("expected fail-closed non-git error for workspace=worktree, got %v", err)
+	}
+
+	// (f) Spawning under a non-existent/closed parent must fail cleanly.
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "research",
+		Role:     "Orphan Child",
+		Prompt:   "hi",
+		ParentID: "sub-already-dead",
+	}); err == nil || !strings.Contains(err.Error(), "no longer active") {
+		t.Fatalf("expected closed-parent rejection error, got %v", err)
+	}
+
+	// (h) tryCloseOnIdle refuses to close when inbox has a queued message, then closes atomically once drained.
+	inst := &subagentInstance{
+		id:    "sub-boundary",
+		mgr:   mgr,
+		inbox: make(chan jobs.HubMessage, 4),
+	}
+	mgr.mu.Lock()
+	mgr.instances[inst.id] = inst
+	mgr.mu.Unlock()
+
+	if err := inst.deliver(jobs.HubMessage{From: "child1", To: inst.id, Body: "done"}); err != nil {
+		t.Fatalf("deliver failed: %v", err)
+	}
+	if mgr.tryCloseOnIdle(inst) {
+		t.Fatal("tryCloseOnIdle must return false while inbox has a queued message")
+	}
+	<-inst.inbox
+	if !mgr.tryCloseOnIdle(inst) {
+		t.Fatal("tryCloseOnIdle should return true once inbox is empty and no descendants exist")
+	}
+	// After tryCloseOnIdle succeeded, further deliver calls must fail closed.
+	if err := inst.deliver(jobs.HubMessage{From: "child1", To: inst.id, Body: "late"}); err == nil {
+		t.Fatal("expected deliver to fail closed after tryCloseOnIdle")
+	}
+}

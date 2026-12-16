@@ -34,6 +34,18 @@ func (c *Controller) ensureTeamworkChildToolsRegistered() {
 	}
 	c.teamworkToolsOnce.Do(func() {
 		mgr.RegisterExtraChildToolProvider(func(agentID, role, agentType string) []extension.ToolDefinition {
+			author := strings.TrimSpace(role)
+			if author == "" {
+				author = agentID
+			}
+			// µPi: expose shared agent communication board tools and bash_chain to both /teamwork and /swarm child workers.
+			if c.isSwarmActive() {
+				return []extension.ToolDefinition{
+					c.makeBoardPostTool(author),
+					c.makeBoardReadTool(),
+					c.makeBashChainTool(),
+				}
+			}
 			if !c.isTeamworkActive() {
 				return nil
 			}
@@ -49,12 +61,17 @@ func (c *Controller) ensureTeamworkChildToolsRegistered() {
 					c.makeTeamTaskListTool(),
 					c.makeTeamGateRecordTool(agentID),
 					c.makeTeamMergeWorktreeTool(),
+					c.makeBoardPostTool("orchestrator"),
+					c.makeBoardReadTool(),
 				}
 			default:
 				return []extension.ToolDefinition{
 					c.makeTeamTaskListTool(),
 					c.makeTeamTaskUpdateTool(agentID),
 					c.makeTeamGateRecordTool(agentID),
+					c.makeBoardPostTool(author),
+					c.makeBoardReadTool(),
+					c.makeBashChainTool(),
 				}
 			}
 		})
@@ -82,6 +99,10 @@ func (c *Controller) checkTeamworkSentinelToolCall(toolName string, input map[st
 		if !subagents.IsSafeReadOnlyBash(cmd) {
 			return true, fmt.Sprintf("Sentinel cannot run mutating bash (%q blocked in /teamwork). Delegate execution to the Orchestrator.", cmd)
 		}
+	case "bash_chain":
+		if block, reason := checkBashChainReadOnly(input); block {
+			return true, reason
+		}
 	}
 	return false, ""
 }
@@ -97,11 +118,15 @@ func (c *Controller) teamworkContextMessage() string {
 	if c.teamwork.skipInterview {
 		skipLine = "\nInterview mode: [skip-interview] is active — do NOT call ask_question; proceed directly."
 	}
-	return fmt.Sprintf("%s\n\nObjective: %s%s\nOrchestrator ID: %s\nTask Board Artifact: %s\nRun Dir: %s\nTasks (%d):\n%s",
-		sentinelPrompt, tw.Objective, skipLine, tw.OrchestratorID, tw.ArtifactPath, c.teamworkRunDir(), len(tw.Tasks), formatTeamTasks(tw.Tasks))
+	origObj := tw.OriginalObjective
+	if origObj == "" {
+		origObj = tw.Objective
+	}
+	return fmt.Sprintf("%s\n\nOriginal Objective (immutable): %s%s\nOrchestrator ID: %s\nTask Board Artifact: %s\nRun Dir: %s\nTasks (%d):\n%s",
+		sentinelPrompt, origObj, skipLine, tw.OrchestratorID, tw.ArtifactPath, c.teamworkRunDir(), len(tw.Tasks), formatTeamTasks(tw.Tasks))
 }
 
-func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSteps []coding.PlanStepSnapshot) error {
+func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSteps []coding.PlanStepSnapshot, planPath string) error {
 	if c.sess == nil {
 		return errors.New("teamwork requires an active session")
 	}
@@ -129,21 +154,23 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 		})
 	}
 
+	trimmedObj := strings.TrimSpace(objective)
 	c.mu.Lock()
 	c.activeMode = "teamwork"
 	c.teamwork = &teamworkState{
 		snap: coding.TeamworkSnapshot{
-			Active:       true,
-			Objective:    strings.TrimSpace(objective),
-			HeartbeatSec: cfg.HeartbeatSec,
-			StallSec:     cfg.StallSec,
-			Tasks:        tasks,
+			Active:            true,
+			OriginalObjective: trimmedObj,
+			Objective:         trimmedObj,
+			HeartbeatSec:      cfg.HeartbeatSec,
+			StallSec:          cfg.StallSec,
+			Tasks:             tasks,
 		},
 		gates:        &TeamworkGateLedger{},
 		nextTaskNum:  maxTaskNum(tasks),
 		lastProgress: time.Now(),
 	}
-	c.writeOriginalRequestLocked(objective)
+	c.writeOriginalRequestLocked(trimmedObj)
 	c.persistTeamworkLocked()
 	c.persistTeamworkGatesLocked()
 	boardPath := c.teamwork.snap.ArtifactPath
@@ -151,7 +178,7 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 	c.mu.Unlock()
 	c.syncActiveWorkflowTools()
 
-	orchPrompt := buildOrchestratorPrompt(objective, boardPath, runDir, tasks, cfg, false)
+	orchPrompt := buildOrchestratorPrompt(trimmedObj, boardPath, runDir, planPath, tasks, cfg, false)
 	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 		TypeName: "orchestrator",
 		Role:     "Team Orchestrator",
@@ -177,28 +204,66 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 	return nil
 }
 
-func buildOrchestratorPrompt(objective, boardPath, runDir string, tasks []coding.TeamTaskSnapshot, cfg TeamworkConfig, restarted bool) string {
+func buildOrchestratorPrompt(objective, boardPath, runDir, planPath string, tasks []coding.TeamTaskSnapshot, cfg TeamworkConfig, restarted bool) string {
 	var b strings.Builder
 	if restarted {
 		b.WriteString("You are a restarted Team Orchestrator taking over an in-progress /teamwork session.\n")
 	} else {
 		b.WriteString("You are the Team Orchestrator in a 4-phase gated /teamwork session.\n")
 	}
-	fmt.Fprintf(&b, "Objective: %s\n", objective)
+	fmt.Fprintf(&b, "Original Objective (immutable — deliver EVERY requirement, do NOT shrink scope): %s\n", objective)
 	fmt.Fprintf(&b, "Shared Task Board Artifact: %s\n", boardPath)
 	if runDir != "" {
 		fmt.Fprintf(&b, "Run Directory (ORIGINAL_REQUEST.md, PROJECT.md, GATE_STATUS.md): %s\n", runDir)
+	}
+	if strings.TrimSpace(planPath) != "" {
+		fmt.Fprintf(&b, "Approved Plan Artifact (read this first instead of re-exploring from scratch): %s\n", strings.TrimSpace(planPath))
 	}
 	fmt.Fprintf(&b, "Max parallel workers guideline: %d\n", cfg.MaxWorkers)
 	if len(tasks) > 0 {
 		b.WriteString("Existing tasks on board:\n" + formatTeamTasks(tasks) + "\n")
 	}
 	b.WriteString(`4-Phase Protocol:
-- Phase 0 (Survey & Plan): Spawn parallel read-only research explorers to inspect the codebase, then decompose work into milestones with exclusive file ownership per wave using team_task_create.
-- Phase 1 (Implementation Waves): Spawn parallel implementer workers (workspace: "worktree" for isolated edits; use a fresh worker on retry iterations).
+- Phase 0 (Survey & Plan): If no approved plan exists, spawn parallel read-only research explorers to inspect the codebase, then decompose work into small vertical slices with exclusive file ownership per wave using team_task_create.
+- Phase 1 (Implementation Waves): Spawn parallel implementer workers (workspace: "worktree" for isolated edits; use a fresh worker on retry iterations). Encourage workers to share findings, contracts, and warnings via board_post / board_read.
 - Phase 2 (Adversarial Verification Gate): For each milestone, run independent verifier (role="reviewer"), challenger (role="challenger"), and auditor (role="auditor") subagents and record every verdict via team_gate_record. Only integrate via team_merge_worktree after unanimous 3-role gate PASS.
-- Phase 3 (Handoff to Sentinel): Report concise milestone updates and the final verified completion claim back to the Sentinel via send_message(recipient: "root", ...) so the Sentinel can run the independent Victory Audit.`)
+- Phase 3 (Handoff to Sentinel): Ensure every task on the board is marked "done", then report concise milestone updates and the final verified completion claim back to the Sentinel via send_message(recipient: "root", ...) so the Sentinel can run the independent Victory Audit.`)
 	return b.String()
+}
+
+// nudgeTeamworkOrchestrator sends an explicit wake-up message to an active idle/stalled orchestrator.
+// µPi: prevents orchestrators from sitting idle with open tasks and backs the Desktop "Nudge" button.
+func (c *Controller) nudgeTeamworkOrchestrator(customMsg string) error {
+	if c.sess == nil {
+		return errors.New("no active session")
+	}
+	mgr := subagents.ForSession(c.sess)
+	if mgr == nil {
+		return errors.New("subagent hub is unavailable")
+	}
+	c.mu.Lock()
+	if c.activeMode != "teamwork" || c.teamwork == nil || !c.teamwork.snap.Active {
+		c.mu.Unlock()
+		return errors.New("no active /teamwork session")
+	}
+	orchID := c.teamwork.snap.OrchestratorID
+	tasks := append([]coding.TeamTaskSnapshot(nil), c.teamwork.snap.Tasks...)
+	now := time.Now()
+	c.teamwork.idleNudgedAt = now
+	c.mu.Unlock()
+
+	if orchID == "" {
+		return errors.New("teamwork orchestrator has not been launched yet")
+	}
+	msg := strings.TrimSpace(customMsg)
+	if msg == "" {
+		msg = fmt.Sprintf("Sentinel wake-up nudge: no worker subagents are currently running, and open tasks remain on the board.\nTasks:\n%s\nInspect worker results / shared board (board_read), dispatch the next wave or verification gate, or hand off to root if all tasks are verified and done.", formatTeamTasks(tasks))
+	}
+	if _, err := mgr.SendMessage("root", orchID, msg); err != nil {
+		return err
+	}
+	c.notify()
+	return nil
 }
 
 func (c *Controller) startTeamworkWatchdog() {
@@ -255,8 +320,17 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	if stallSec <= 0 {
 		stallSec = DefaultTeamworkStallSec
 	}
+	heartbeatSec := c.teamwork.snap.HeartbeatSec
+	if heartbeatSec <= 0 {
+		heartbeatSec = DefaultTeamworkHeartbeatSec
+	}
 	lastProgress := c.teamwork.lastProgress
-	objective := c.teamwork.snap.Objective
+	idleNudgedAt := c.teamwork.idleNudgedAt
+	victoryConfirmed := c.teamwork.victoryConfirmed
+	objective := c.teamwork.snap.OriginalObjective
+	if objective == "" {
+		objective = c.teamwork.snap.Objective
+	}
 	boardPath := c.teamwork.snap.ArtifactPath
 	tasks := append([]coding.TeamTaskSnapshot(nil), c.teamwork.snap.Tasks...)
 	hasOpenTasks := len(tasks) == 0
@@ -273,8 +347,9 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	c.teamwork.snap.LastHeartbeat = &now
 	c.mu.Unlock()
 
-	// All tasks finished -> stop watchdog cleanly instead of polling forever.
-	if len(tasks) > 0 && !hasOpenTasks {
+	// µPi: only terminate the watchdog once Victory Audit has confirmed completion
+	// (not merely when tasks are marked done before Sentinel handoff).
+	if victoryConfirmed {
 		c.mu.Lock()
 		if c.teamwork != nil {
 			c.teamwork.watchdogStop = nil
@@ -285,8 +360,13 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		return true
 	}
 
-	// Do not restart while waiting on a user-blocked task or active worker descendants.
-	if hasBlockedTasks || mgr.HasRunningDescendants(orchID) {
+	// µPi: inspect orchestrator status BEFORE deferring for running descendants so a crashed/terminal
+	// orchestrator is never ignored while workers are still running.
+	job, found := c.sess.BackgroundJobs().Get(orchID)
+	orchAlive := found && !job.Status.IsTerminal()
+
+	// Do not nudge or restart a live orchestrator while waiting on a user-blocked task or active worker descendants.
+	if orchAlive && (hasBlockedTasks || mgr.HasRunningDescendants(orchID)) {
 		c.mu.Lock()
 		if c.teamwork != nil {
 			c.teamwork.lastProgress = now
@@ -296,7 +376,6 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		return false
 	}
 
-	job, found := c.sess.BackgroundJobs().Get(orchID)
 	msgs := c.sess.BackgroundJobs().Messages(orchID)
 	latestMsgID := ""
 	if len(msgs) > 0 {
@@ -311,8 +390,22 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	}
 	c.mu.Unlock()
 
+	// µPi: when the Orchestrator sits idle with zero running workers, send a gentle one-time wake-up
+	// nudge after one heartbeat interval instead of waiting StallSec (300s) to kill/restart it.
+	if orchAlive && job.Status == jobs.StatusIdle &&
+		time.Since(lastProgress) >= time.Duration(heartbeatSec)*time.Second &&
+		time.Since(lastProgress) < time.Duration(stallSec)*time.Second &&
+		!idleNudgedAt.After(lastProgress) {
+		if hasOpenTasks {
+			_ = c.nudgeTeamworkOrchestrator("")
+		} else {
+			_ = c.nudgeTeamworkOrchestrator("Sentinel wake-up nudge: all tasks on the board are marked done, but Victory Audit has not been completed yet. Send your final verified completion summary to Sentinel via send_message(recipient: \"root\", ...) so team_victory_audit can run.")
+		}
+		return false
+	}
+
 	stalled := false
-	if !found || job.Status.IsTerminal() {
+	if !orchAlive {
 		stalled = true
 	} else if job.Status == jobs.StatusIdle && time.Since(lastProgress) >= time.Duration(stallSec)*time.Second {
 		stalled = true
@@ -345,17 +438,30 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		return true
 	}
 
-	// Orchestrator stalled or terminated prematurely — restart cleanly pointing at persisted board.
-	if found && !job.Status.IsTerminal() {
+	// Orchestrator stalled or terminated prematurely — kill old tree (including any surviving descendants
+	// even if orchID itself is already terminal, BugLedger g-2a), count the restart attempt BEFORE Invoke
+	// so repeated Invoke failures cannot bypass maxTeamworkRestarts (BugLedger e/g-2b), and clear the dead ID (g-2c).
+	if orchID != "" {
 		mgr.Kill(orchID)
 	}
+	c.mu.Lock()
+	if c.teamwork != nil {
+		c.teamwork.snap.Restarts++
+		if c.teamwork.snap.OrchestratorID == orchID {
+			c.teamwork.snap.OrchestratorID = ""
+		}
+		c.persistTeamworkLocked()
+	}
+	c.mu.Unlock()
+
 	cfg := c.config().Teamwork
 	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 		TypeName: "orchestrator",
 		Role:     "Team Orchestrator (restarted)",
-		Prompt:   buildOrchestratorPrompt(objective, boardPath, c.teamworkRunDir(), tasks, cfg, true),
+		Prompt:   buildOrchestratorPrompt(objective, boardPath, c.teamworkRunDir(), "", tasks, cfg, true),
 	})
 	if err != nil {
+		c.notify()
 		return false
 	}
 
@@ -363,8 +469,8 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	stillActive := !c.disposed && c.activeMode == "teamwork" && c.teamwork != nil && c.teamwork.snap.Active
 	if stillActive {
 		c.teamwork.snap.OrchestratorID = res.ID
-		c.teamwork.snap.Restarts++
 		c.teamwork.lastProgress = time.Now()
+		c.teamwork.idleNudgedAt = time.Time{}
 		c.persistTeamworkLocked()
 	}
 	ui := c.lastUI
@@ -558,6 +664,21 @@ func (c *Controller) makeTeamTaskUpdateTool(callerID string) extension.ToolDefin
 			for i := range c.teamwork.snap.Tasks {
 				if strings.EqualFold(c.teamwork.snap.Tasks[i].ID, strings.TrimSpace(input.ID)) {
 					t := &c.teamwork.snap.Tasks[i]
+					// µPi: guard against marking a task done while its dependencies are still unfinished.
+					if input.Status == "done" && len(t.DependsOn) > 0 {
+						var unfinished []string
+						for _, depID := range t.DependsOn {
+							for _, other := range c.teamwork.snap.Tasks {
+								if strings.EqualFold(other.ID, strings.TrimSpace(depID)) && other.Status != "done" {
+									unfinished = append(unfinished, fmt.Sprintf("%s (%s)", other.ID, other.Status))
+								}
+							}
+						}
+						if len(unfinished) > 0 {
+							c.mu.Unlock()
+							return extension.AgentToolResult{}, fmt.Errorf("cannot mark task %s done while dependencies are unfinished: %s", t.ID, strings.Join(unfinished, ", "))
+						}
+					}
 					if input.Status != "" {
 						t.Status = input.Status
 					}
@@ -621,8 +742,9 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 			"properties": {
 				"subagent_id": { "type": "string", "description": "Subagent ID (e.g. sub2) owning the worktree." },
 				"task_id": { "type": "string", "description": "Optional task board ID (e.g. T1) to mark done on clean merge or blocked on conflict." },
+				"milestone": { "type": "string", "description": "Optional milestone ID (e.g. M1) whose passed 3-role gate authorizes skip_verify." },
 				"commit_message": { "type": "string", "description": "Commit message for the squash merge." },
-				"skip_verify": { "type": "boolean", "description": "Skip running verifier subagent before merging (only if already verified)." }
+				"skip_verify": { "type": "boolean", "description": "Skip running verifier subagent before merging (ONLY allowed after a unanimous passed 3-role gate in GATE_STATUS.md)." }
 			},
 			"required": ["subagent_id"]
 		}`),
@@ -631,6 +753,7 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 			var input struct {
 				SubagentID    string `json:"subagent_id"`
 				TaskID        string `json:"task_id"`
+				Milestone     string `json:"milestone"`
 				CommitMessage string `json:"commit_message"`
 				SkipVerify    bool   `json:"skip_verify"`
 			}
@@ -647,6 +770,21 @@ func (c *Controller) makeTeamMergeWorktreeTool() extension.ToolDefinition {
 			wtPath, branch, ok := mgr.WorktreeInfo(input.SubagentID)
 			if !ok {
 				return extension.AgentToolResult{}, fmt.Errorf("subagent %q does not have an active worktree", input.SubagentID)
+			}
+
+			// µPi: Option A — skip_verify=true is only honored when a unanimous 3-role gate
+			// (reviewer APPROVE + challenger APPROVE + auditor CLEAN) has passed in GATE_STATUS.md.
+			if input.SkipVerify {
+				c.mu.Lock()
+				hasGate := c.teamwork != nil && c.teamwork.gates != nil && c.teamwork.gates.HasPassedGate(input.Milestone)
+				c.mu.Unlock()
+				if !hasGate {
+					c.updateTaskStatus(input.TaskID, "review", "Merge blocked: skip_verify requires a passed 3-role gate in GATE_STATUS.md")
+					return textResult(
+						"Merge blocked: skip_verify=true requires a unanimous passed 3-role gate (reviewer APPROVE + challenger APPROVE + auditor CLEAN) recorded via team_gate_record. Record the gate verdicts first or omit skip_verify so the merge verifier runs.",
+						map[string]any{"verified": false, "reason": "missing_passed_gate"},
+					), nil
+				}
 			}
 
 			// Optional verifier gate before merging (runs in worktree CWD and fails closed).
@@ -789,7 +927,7 @@ func registerTeamworkCommand(pi extension.API) {
 				}
 				return nil
 			}
-			if err := ctrl.startTeamwork(ctx, trimmed, nil); err != nil {
+			if err := ctrl.startTeamwork(ctx, trimmed, nil, ""); err != nil {
 				if ui != nil {
 					ui.Notify("Failed to start /teamwork: "+err.Error(), "error")
 				}

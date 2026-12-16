@@ -158,12 +158,14 @@ type Session struct {
 	backgroundJobs       *jobs.Manager
 	sharedBackgroundJobs bool
 	jobReporter          *jobs.JobReporter
+	jobReporterCancel    context.CancelFunc // µPi: cancels in-flight job report turns on Dispose/Close
 	backgroundChecks     *checks.BackgroundChecks
 	// µPi: M3↔M4 fileTracker reference for compaction/pruning residency invalidation and nested instruction reset.
 	fileTracker *filetracking.Tracker
 	// µPi: M2↔M4 interactive PTY session manager closed on Session.Close.
-	ptyManager *tools.PTYManager
-	remoteMgr  *remote.Manager
+	ptyManager   *tools.PTYManager
+	remoteMgr    *remote.Manager
+	sharedRemote bool // µPi: true for child subagent sessions sharing the root session's SSH manager
 	// µPi: remote state synchronization for dynamic /remote connect and disconnect.
 	// remoteToolsActive and remoteSavedLocalTools are guarded by loadout.applyMu -> toolRegistryMu.
 	// remotePromptActive and remoteSavedProjectSection are guarded by toolRegistryMu.
@@ -186,7 +188,7 @@ type Session struct {
 	workflowCtrl        WorkflowController
 	workflowDisposeDone chan struct{} // guarded by workflowCtrlMu; closed when in-flight Dispose completes
 	closeResourcesOnce  sync.Once
-	// cutOffResponses answers responses cut off at the output limit with nothing done (session_cut_off.go).
+	// cutOffResponses answers responses that did nothing: cut off at the output limit, or stopped with thinking only (session_cut_off.go).
 	cutOffResponses cutOffResponses
 	// extensionsBound is set by BindExtensions, with any bindings: a reload restarts the extensions only for a host that bound them (agent-session.ts _extensionsBound).
 	extensionsBound           atomic.Bool
@@ -373,6 +375,7 @@ type SessionOptions struct {
 	SkipDocsearchWarm bool
 	BackgroundChecks  *checks.BackgroundChecks
 	Remote            *remote.Manager
+	SharedRemote      bool
 	RemoteTarget      string
 
 	// Services is the dependency container (settings, resources, model runtime, working directory) NewAgentSession builds the Session against;
@@ -558,7 +561,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	if opts.Remote == nil {
 		opts.Remote = remote.NewManager(svcs.CWD())
 	}
-	initialRemote := opts.Remote.Active() || opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != ""
+	initialRemote := opts.Remote.Active() || (!opts.SharedRemote && (opts.RemoteTarget != "" || os.Getenv("PI_REMOTE") != ""))
 	var initialRemoteChecksPaused bool
 	var initialRemoteChecksDesiredSet bool
 	var initialRemoteChecksDesiredEnabled bool
@@ -967,17 +970,20 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		fileTracker:                opts.fileTracker,
 		ptyManager:                 registry.ptyManager,
 		remoteMgr:                  opts.Remote,
+		sharedRemote:               opts.SharedRemote,
 		remoteChecksPaused:         initialRemoteChecksPaused,
 		remoteChecksDesiredSet:     initialRemoteChecksDesiredSet,
 		remoteChecksDesiredEnabled: initialRemoteChecksDesiredEnabled,
 	}
-	remoteTarget := opts.RemoteTarget
-	if remoteTarget == "" {
-		remoteTarget = os.Getenv("PI_REMOTE")
-	}
-	if remoteTarget != "" {
-		if _, err := sess.remoteMgr.Connect(remoteTarget); err != nil {
-			return nil, err
+	if !opts.SharedRemote {
+		remoteTarget := opts.RemoteTarget
+		if remoteTarget == "" {
+			remoteTarget = os.Getenv("PI_REMOTE")
+		}
+		if remoteTarget != "" {
+			if _, err := sess.remoteMgr.Connect(remoteTarget); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if ownedBackgroundChecks == nil && sess.backgroundChecks != nil {
@@ -997,12 +1003,17 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	// new turn when the agent is idle), with the ended jobs' ids as its details.
 	// Child subagent sessions sharing the root hub skip registering a duplicate reporter.
 	if !opts.SharedBackgroundJobs {
+		jrCtx, jrCancel := context.WithCancel(context.Background())
+		sess.jobReporterCancel = jrCancel
 		sess.jobReporter = jobs.NewJobReporter(sess.backgroundJobs, func(ended []jobs.Job) {
+			if jrCtx.Err() != nil {
+				return
+			}
 			ids := make([]string, len(ended))
 			for i, job := range ended {
 				ids[i] = job.ID
 			}
-			_ = sess.SendCustomMessage(context.Background(), extension.CustomMessageRef{
+			_ = sess.SendCustomMessage(jrCtx, extension.CustomMessageRef{
 				CustomType: jobs.BackgroundJobMessageType,
 				Content:    jobs.FormatJobReport(ended),
 				Display:    true,
@@ -1881,6 +1892,9 @@ func (s *Session) Dispose() {
 	s.compactionAhead.Close()
 	s.AbortBranchSummary()
 	s.AbortBash()
+	if s.jobReporterCancel != nil {
+		s.jobReporterCancel()
+	}
 	s.RequestAbort()
 	s.closeCacheWarming()
 	_ = ai.CleanupSessionResources(s.ID())
@@ -2293,13 +2307,23 @@ func (s *Session) disposeWorkflowController() {
 	}
 }
 
+// compactionAheadCloseTimeout bounds how long Session.Close waits for a cancelled compaction-ahead
+// request so a stalled provider cannot hang /new or session close.
+var compactionAheadCloseTimeout = 5 * time.Second
+
 // Close invalidates the extension runner this Session owns and releases the Session's resources without deleting its persisted JSONL. A runner borrowed from its Runtime or Clone source stays active; Runtime.Close invalidates the Runtime runner. Further Send calls fail; repeated Close calls are safe.
 func (s *Session) Close() error {
 	// µPi: dispose workflow controller (e.g. /teamwork watchdog) before killing background jobs
 	// so a watchdog tick cannot observe a killed orchestrator and spawn a replacement.
 	s.disposeWorkflowController()
 	s.closeResourcesOnce.Do(func() {
+		// µPi: cancel in-flight job report turns before waiting on jobReporter.Dispose so Close cannot
+		// block on a SendCustomMessage(TriggerTurn: true) call.
+		if s.jobReporterCancel != nil {
+			s.jobReporterCancel()
+		}
 		if s.jobReporter != nil {
+			s.RequestAbort()
 			s.jobReporter.Dispose()
 		}
 		if s.backgroundJobs != nil && !s.sharedBackgroundJobs {
@@ -2311,7 +2335,7 @@ func (s *Session) Close() error {
 		if s.backgroundChecks != nil {
 			s.backgroundChecks.Dispose()
 		}
-		if s.remoteMgr != nil {
+		if s.remoteMgr != nil && !s.sharedRemote {
 			s.remoteMgr.Disconnect()
 		}
 	})
@@ -2320,7 +2344,10 @@ func (s *Session) Close() error {
 	s.AbortCompaction()
 	// The summary made ahead is work the Session owns: it is cancelled and drained, and a run still in flight starts no other (Close).
 	s.compactionAhead.Close()
-	s.compactionAhead.Wait(context.Background())
+	// µPi: bound teardown wait so a stalled compaction provider cannot hang /new or session close.
+	compactionWaitCtx, compactionWaitCancel := context.WithTimeout(context.Background(), compactionAheadCloseTimeout)
+	s.compactionAhead.Wait(compactionWaitCtx)
+	compactionWaitCancel()
 	s.AbortBranchSummary()
 	s.closeCacheWarming()
 	s.closeOnce.Do(func() {

@@ -102,13 +102,18 @@ func (m *InteractiveMode) handleClipboardImagePaste() {
 			if text == "" || ctx.Err() != nil {
 				return
 			}
-			m.runOnMain(ctx, func() {
-				if ctx.Err() == nil {
-					m.editor.InsertTextAtCursor(text)
-					m.requestRender()
-				}
-			})
-			return
+			// µPi: if clipboard text is a base64 data:image/... URI, save it as an image attachment.
+			if decoded, decodedMime, ok := decodeDataURIImage(text); ok {
+				bytes, mime = decoded, decodedMime
+			} else {
+				m.runOnMain(ctx, func() {
+					if ctx.Err() == nil {
+						m.editor.InsertTextAtCursor(text)
+						m.requestRender()
+					}
+				})
+				return
+			}
 		}
 		path, err := SaveClipboardImageToTempFile(bytes, mime)
 		if err != nil {

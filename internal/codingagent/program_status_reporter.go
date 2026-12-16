@@ -49,6 +49,17 @@ type ProgramStatusReporter struct {
 	// blocked holds the open dialogs by source, in the order they opened. The most recent one is reported.
 	blocked    []blockedDialog
 	lastReport *tui.ProgramStatus
+	// µPi: optional listener (used by native Herdr integration) notified on state changes.
+	onStatus func(tui.ProgramStatus)
+}
+
+// SetOnStatus registers an optional callback invoked whenever Report emits a new status.
+// µPi: used to forward lifecycle state changes to Herdr without duplicating state logic.
+func (r *ProgramStatusReporter) SetOnStatus(fn func(tui.ProgramStatus)) {
+	if r == nil {
+		return
+	}
+	r.onStatus = fn
 }
 
 // NewProgramStatusReporter returns a reporter that writes to getTerminal's terminal and names runs after getSessionName.
@@ -156,6 +167,9 @@ func (r *ProgramStatusReporter) Report() {
 	}
 	r.lastReport = &status
 	terminal.SetProgramStatus(status)
+	if r.onStatus != nil {
+		r.onStatus(status)
+	}
 }
 
 // pig additive (D91): PiG can replace the terminal mid-run, when a frontend session stops drawing; Pi's renderer keeps one terminal.
@@ -205,6 +219,19 @@ func (m *InteractiveMode) programStatusReporter() *ProgramStatusReporter {
 				return ""
 			},
 		)
+		// µPi: automatically report lifecycle state and resume command to Herdr when running in a Herdr pane.
+		if herdr := NewHerdrReporter(func() (string, string) {
+			if session := m.currentSession(); session != nil {
+				return session.ID(), session.Path()
+			}
+			return "", ""
+		}); herdr != nil {
+			m.programStatus.SetOnStatus(herdr.Report)
+			m.onStop(func() error {
+				herdr.Release()
+				return nil
+			})
+		}
 	}
 	return m.programStatus
 }

@@ -848,6 +848,10 @@ func (r *JobReporter) report() {
 	}
 }
 
+// jobReporterDisposeTimeout bounds how long Dispose waits for an in-flight report callback
+// so a stalled turn or provider cannot hang /new or session close.
+var jobReporterDisposeTimeout = 5 * time.Second
+
 // Dispose stops pending timers and unsubscribes from the manager.
 func (r *JobReporter) Dispose() {
 	r.mu.Lock()
@@ -860,5 +864,16 @@ func (r *JobReporter) Dispose() {
 	if r.unsubscribe != nil {
 		r.unsubscribe()
 	}
-	r.wg.Wait()
+	// µPi: bound wait so a hung send callback cannot block Session.Close / /new indefinitely.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.wg.Wait()
+	}()
+	timer := time.NewTimer(jobReporterDisposeTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }

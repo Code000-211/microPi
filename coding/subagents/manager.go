@@ -20,6 +20,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/remote"
 )
 
 const defaultIdleActorTTL = 10 * time.Minute
@@ -35,6 +36,8 @@ type InvokeSpec struct {
 	Model         string `json:"model,omitempty"`
 	ThinkingLevel string `json:"thinking_level,omitempty"`
 	Workspace     string `json:"workspace,omitempty"` // "inherit" (default) | "worktree"
+	// µPi: optional execution host ("inherit", "local", "auto", configured host name, or SSH target user@host[:/dir]).
+	Host string `json:"host,omitempty"`
 	// µPi: Item 10 — fork mode seeds the child with the parent's completed-turn prefix for KV-cache reuse.
 	Fork         bool   `json:"fork,omitempty"`
 	ParentID     string `json:"-"`
@@ -52,6 +55,7 @@ type InvokeResult struct {
 	TypeName       string `json:"typeName"`
 	Model          string `json:"model,omitempty"`
 	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	Host           string `json:"host,omitempty"`
 	Workspace      string `json:"workspace"`
 	WorktreePath   string `json:"worktreePath,omitempty"`
 	WorktreeBranch string `json:"worktreeBranch,omitempty"`
@@ -72,6 +76,7 @@ type SubagentInfo struct {
 	Type           string `json:"type"`
 	Model          string `json:"model,omitempty"`
 	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	Host           string `json:"host,omitempty"`
 	State          string `json:"state"`
 	StateDetail    string `json:"stateDetail,omitempty"`
 	WorktreePath   string `json:"worktreePath,omitempty"`
@@ -88,6 +93,8 @@ type Manager struct {
 	mu             sync.Mutex
 	instances      map[string]*subagentInstance
 	inFlight       int
+	hostInFlight   map[string]int
+	hostRemotes    map[string]*remote.Manager
 	customRoles    map[string]RoleSpec
 	extraProviders []ExtraChildToolProvider
 	idleTTL        time.Duration
@@ -103,6 +110,7 @@ type subagentInstance struct {
 	readOnly       bool
 	modelLabel     string
 	thinkingLevel  string
+	hostName       string
 	cwd            string
 	repoCWD        string
 	worktreePath   string
@@ -150,11 +158,13 @@ func ForSession(rootSess *coding.Session) *Manager {
 		return mgr
 	}
 	mgr := &Manager{
-		rootSess:    rootSess,
-		hub:         hub,
-		instances:   make(map[string]*subagentInstance),
-		customRoles: make(map[string]RoleSpec),
-		idleTTL:     defaultIdleActorTTL,
+		rootSess:     rootSess,
+		hub:          hub,
+		instances:    make(map[string]*subagentInstance),
+		hostInFlight: make(map[string]int),
+		hostRemotes:  make(map[string]*remote.Manager),
+		customRoles:  make(map[string]RoleSpec),
+		idleTTL:      defaultIdleActorTTL,
 	}
 	managers[hub] = mgr
 	return mgr
@@ -301,6 +311,65 @@ func (m *Manager) HasRunningDescendants(parentID string) bool {
 	return false
 }
 
+// HasActiveDescendants reports whether any descendant subagent of parentID is still alive (not closed).
+// µPi: prevents an idle parent/orchestrator from expiring to StatusDone while any child subagent is still active.
+func (m *Manager) HasActiveDescendants(parentID string) bool {
+	if m == nil || parentID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hasActiveDescendantsLocked(parentID)
+}
+
+func (m *Manager) hasActiveDescendantsLocked(parentID string) bool {
+	visited := map[string]bool{parentID: true}
+	queue := []string{parentID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for cid, inst := range m.instances {
+			if inst.parentID != cur || visited[cid] {
+				continue
+			}
+			visited[cid] = true
+			inst.mu.Lock()
+			alive := !inst.closed
+			inst.mu.Unlock()
+			if alive {
+				return true
+			}
+			queue = append(queue, cid)
+		}
+	}
+	return false
+}
+
+// tryCloseOnIdle atomically checks (under m.mu -> inst.mu) that inst has zero active descendants
+// and an empty inbox, and if so marks inst.closed=true and removes it from m.instances in the same
+// critical section. Prevents both spawn-vs-TTL orphans and message-at-boundary drops.
+// µPi: formal BugLedger fixes (f) and (h).
+func (m *Manager) tryCloseOnIdle(inst *subagentInstance) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hasActiveDescendantsLocked(inst.id) {
+		return false
+	}
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	if inst.closed {
+		delete(m.instances, inst.id)
+		return true
+	}
+	if len(inst.inbox) > 0 {
+		return false
+	}
+	inst.running = false
+	inst.closed = true
+	delete(m.instances, inst.id)
+	return true
+}
+
 // AvailableRoles lists all built-in, file-discovered, and custom roles.
 func (m *Manager) AvailableRoles() []RoleSpec {
 	merged := make(map[string]RoleSpec)
@@ -352,7 +421,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		return InvokeResult{}, fmt.Errorf("subagent depth limit reached (depth %d > maxDepth %d)", nextDepth, cfg.MaxDepth)
 	}
 
-	// Atomically check disposal and reserve a concurrency slot under m.mu to prevent TOCTOU races.
+	// Atomically check disposal, resolve host capacity, and reserve global + per-host concurrency slots under m.mu.
 	m.mu.Lock()
 	if m.disposed {
 		m.mu.Unlock()
@@ -370,7 +439,27 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		m.mu.Unlock()
 		return InvokeResult{}, fmt.Errorf("subagent concurrency limit reached (%d/%d running)", runningCount, cfg.MaxConcurrent)
 	}
+	chosenHost, hostErr := m.resolveHostLocked(cfg, spec.Host)
+	if hostErr != nil {
+		m.mu.Unlock()
+		return InvokeResult{}, hostErr
+	}
+	hostKey := strings.ToLower(strings.TrimSpace(chosenHost.name))
+	if hostKey == "" {
+		if rootRemote := m.rootSess.Remote(); rootRemote != nil {
+			if t, ok := rootRemote.Target(); ok {
+				hostKey = strings.ToLower(strings.TrimSpace(t.Host))
+			}
+		}
+		if hostKey == "" {
+			hostKey = "local"
+		}
+	}
 	m.inFlight++
+	if m.hostInFlight == nil {
+		m.hostInFlight = make(map[string]int)
+	}
+	m.hostInFlight[hostKey]++
 	extraProviders := append([]ExtraChildToolProvider(nil), m.extraProviders...)
 	m.mu.Unlock()
 
@@ -382,6 +471,10 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		slotReserved = false
 		m.mu.Lock()
 		m.inFlight--
+		m.hostInFlight[hostKey]--
+		if m.hostInFlight[hostKey] <= 0 {
+			delete(m.hostInFlight, hostKey)
+		}
 		m.mu.Unlock()
 	}
 	defer releaseSlot()
@@ -490,7 +583,29 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.id = handle.Job.ID
 	inst.handle = handle
 
-	if strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
+	var remoteMgr *remote.Manager
+	switch {
+	case chosenHost.target == "":
+		remoteMgr = m.rootSess.Remote()
+		if t, ok := remoteMgr.Target(); ok {
+			inst.hostName = t.Host
+		} else {
+			inst.hostName = "local"
+		}
+	case strings.EqualFold(chosenHost.target, "local"):
+		remoteMgr = nil
+		inst.hostName = chosenHost.name
+	default:
+		var connErr error
+		remoteMgr, connErr = m.getOrConnectRemote(ctx, chosenHost.target)
+		if connErr != nil {
+			m.cleanupFailedStart(inst, connErr)
+			return InvokeResult{}, connErr
+		}
+		inst.hostName = chosenHost.name
+	}
+	remoteTarget, remoteActive := remoteMgr.Target()
+	if !remoteActive && strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
 		wtBase := ""
 		if agentDir := rootSvcs.AgentDir(); agentDir != "" {
 			sessKey := sanitizeBranchSegment(m.rootSess.ID())
@@ -498,10 +613,13 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		}
 		p, br, wtErr := CreateWorktreeIn(ctx, m.rootSess.CWD(), wtBase, inst.id, roleLabel)
 		if wtErr != nil {
-			if !errors.Is(wtErr, ErrNotGitRepo) {
-				m.cleanupFailedStart(inst, wtErr)
-				return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
+			// µPi: fail closed when workspace=worktree is explicitly requested outside a git repo
+			// instead of silently degrading to shared-checkout edits (BugLedger finding d).
+			m.cleanupFailedStart(inst, wtErr)
+			if errors.Is(wtErr, ErrNotGitRepo) {
+				return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: workspace=worktree requires a git repository (CWD %q is not a git repo); use workspace=inherit or launch from inside the git repository", inst.id, m.rootSess.CWD())
 			}
+			return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
 		} else {
 			wtPath, wtBranch = p, br
 			childCWD = wtPath
@@ -691,6 +809,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		if wtBranch != "" {
 			fmt.Fprintf(&sysPrompt, "- Isolated git worktree branch: %s (path: %s)\n", wtBranch, wtPath)
 		}
+		if remoteActive {
+			fmt.Fprintf(&sysPrompt, "- Remote SSH target: %s:%s (file and shell tools execute on the remote host)\n", remoteTarget.Host, remoteTarget.Dir)
+		}
 		sysPrompt.WriteString("- Use send_message to communicate asynchronously with your parent or peers. Your final reply automatically reports back to your parent.\n")
 		resLoaderOpts = &coding.DefaultResourceLoaderOptions{
 			NoExtensions:             true,
@@ -739,7 +860,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		CustomTools:          customTools,
 		BackgroundJobs:       m.hub,
 		SharedBackgroundJobs: true,
-		SkipDocsearchWarm:    workspaceMode == "worktree",
+		Remote:               remoteMgr,
+		SharedRemote:         remoteMgr != nil,
+		SkipDocsearchWarm:    workspaceMode == "worktree" || remoteActive,
 	}
 	if spec.Fork {
 		// µPi: preserve parent's exact tool declarations and SystemPrompt when forking; restricted
@@ -786,21 +909,45 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	inst.svcs = childSvcs
 	inst.cancel = cancel
 
-	// Re-check disposed under m.mu before registering and launching runLoop so Dispose never leaks a child.
+	// Re-check disposed and parent liveness under m.mu before registering and launching runLoop
+	// so Dispose never leaks a child and a child can never slip under a terminal/closing parent (BugLedger f).
 	m.mu.Lock()
-	if m.disposed {
+	parentDead := false
+	if spec.ParentID != "" && !strings.EqualFold(spec.ParentID, jobs.RootAgentID) {
+		parent, ok := m.instances[spec.ParentID]
+		if !ok {
+			parentDead = true
+		} else {
+			parent.mu.Lock()
+			parentDead = parent.closed
+			parent.mu.Unlock()
+		}
+	}
+	if m.disposed || parentDead {
 		m.inFlight--
+		m.hostInFlight[hostKey]--
+		if m.hostInFlight[hostKey] <= 0 {
+			delete(m.hostInFlight, hostKey)
+		}
 		slotReserved = false
 		m.mu.Unlock()
 		cancel()
 		_ = created.Session.Close()
 		childSvcs.Close()
-		m.cleanupFailedStart(inst, errors.New("subagent manager is disposed"))
-		return InvokeResult{}, errors.New("subagent manager is disposed")
+		errMsg := "subagent manager is disposed"
+		if parentDead {
+			errMsg = fmt.Sprintf("parent subagent %s is no longer active", spec.ParentID)
+		}
+		m.cleanupFailedStart(inst, errors.New(errMsg))
+		return InvokeResult{}, errors.New(errMsg)
 	}
 	unsub := created.Session.Subscribe(inst.onAgentEvent)
 	m.instances[inst.id] = inst
 	m.inFlight--
+	m.hostInFlight[hostKey]--
+	if m.hostInFlight[hostKey] <= 0 {
+		delete(m.hostInFlight, hostKey)
+	}
 	slotReserved = false
 	m.mu.Unlock()
 
@@ -812,6 +959,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		TypeName:             roleSpec.Name,
 		Model:                inst.modelLabel,
 		ThinkingLevel:        inst.thinkingLevel,
+		Host:                 inst.hostName,
 		Workspace:            workspaceMode,
 		WorktreePath:         wtPath,
 		WorktreeBranch:       wtBranch,
@@ -892,6 +1040,10 @@ func (m *Manager) List() []SubagentInfo {
 	subs := m.hub.Subagents()
 	out := make([]SubagentInfo, 0, len(subs))
 	for _, j := range subs {
+		var hostName string
+		if inst := m.lookup(j.ID); inst != nil {
+			hostName = inst.hostName
+		}
 		out = append(out, SubagentInfo{
 			ID:             j.ID,
 			ParentID:       j.ParentID,
@@ -899,6 +1051,7 @@ func (m *Manager) List() []SubagentInfo {
 			Type:           j.AgentType,
 			Model:          j.Model,
 			ThinkingLevel:  j.ThinkingLevel,
+			Host:           hostName,
 			State:          string(j.Status),
 			StateDetail:    j.StateDetail,
 			WorktreePath:   j.WorktreePath,
@@ -1017,6 +1170,11 @@ func (m *Manager) Dispose() {
 	for _, inst := range m.instances {
 		all = append(all, inst)
 	}
+	remotes := make([]*remote.Manager, 0, len(m.hostRemotes))
+	for _, rm := range m.hostRemotes {
+		remotes = append(remotes, rm)
+	}
+	m.hostRemotes = nil
 	m.mu.Unlock()
 
 	for _, inst := range all {
@@ -1027,8 +1185,14 @@ func (m *Manager) Dispose() {
 		select {
 		case <-inst.done:
 		case <-deadline:
+			for _, rm := range remotes {
+				rm.Disconnect()
+			}
 			return
 		}
+	}
+	for _, rm := range remotes {
+		rm.Disconnect()
 	}
 }
 
@@ -1107,6 +1271,8 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 		Role: "message",
 		Text: fmt.Sprintf("from %s: %s", msg.From, msg.Body),
 	})
+	// µPi: hold inst.mu across closed check and non-blocking inbox send so tryCloseOnIdle
+	// can never close an instance after a message was admitted to its inbox (BugLedger h).
 	inst.mu.Lock()
 	if inst.closed {
 		inst.mu.Unlock()
@@ -1114,16 +1280,17 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 	}
 	isRunning := inst.running
 	sess := inst.sess
-	inst.mu.Unlock()
-
 	if isRunning && sess != nil && sess.IsStreaming() {
+		inst.mu.Unlock()
 		sess.QueueSteer(formatted, nil)
 		return nil
 	}
 	select {
 	case inst.inbox <- msg:
+		inst.mu.Unlock()
 		return nil
 	default:
+		inst.mu.Unlock()
 		return fmt.Errorf("subagent %s inbox is full", inst.id)
 	}
 }
@@ -1219,6 +1386,21 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		}
 		inst.mu.Unlock()
 
+		// µPi: drain and record any queued inbox messages on shutdown/kill so in-flight work items
+		// never vanish without a trace (BugLedger i/j).
+		for {
+			select {
+			case dropped := <-inst.inbox:
+				inst.appendTranscript(jobs.TranscriptEntry{
+					Role: "system",
+					Text: fmt.Sprintf("[dropped on shutdown] from %s: %s", dropped.From, dropped.Body),
+				})
+			default:
+				goto inboxDrained
+			}
+		}
+	inboxDrained:
+
 		if inst.sess != nil {
 			_ = inst.sess.Close()
 		}
@@ -1302,10 +1484,15 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			})
 		}
 
-		if notifyOnFinish && !inst.silentParent && (reply != "" || turnErr != "") {
+		// µPi: always notify parent on turn completion even when the worker ended with tool calls
+		// and empty final text so parent orchestrators never stall waiting for a silent worker.
+		if notifyOnFinish && !inst.silentParent {
 			reportBody := reply
-			if reportBody == "" {
+			if reportBody == "" && turnErr != "" {
 				reportBody = "Error: " + turnErr
+			}
+			if reportBody == "" {
+				reportBody = "(subagent finished turn with no text output)"
 			}
 			if inst.parentID == "" || inst.parentID == jobs.RootAgentID {
 				inst.handle.NotifyParent(reportBody)
@@ -1334,7 +1521,23 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		case <-ctx.Done():
 			return
 		case <-idleTimer.C:
-			return
+			// µPi: atomically verify zero active descendants and empty inbox before closing
+			// and removing from m.instances (BugLedger f & h).
+			if inst.mgr.tryCloseOnIdle(inst) {
+				return
+			}
+			// Either an active descendant exists or a message is already queued in inst.inbox.
+			select {
+			case msg := <-inst.inbox:
+				if ctx.Err() != nil {
+					return
+				}
+				formatted := hubMessageText(msg)
+				runPrompt(formatted, true)
+				idleTimer.Reset(idleTTL)
+			default:
+				idleTimer.Reset(idleTTL)
+			}
 		case msg := <-inst.inbox:
 			if ctx.Err() != nil {
 				return

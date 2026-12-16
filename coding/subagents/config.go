@@ -20,7 +20,16 @@ const (
 	DefaultMaxConcurrent = 6
 	// DefaultMaxDepth caps nested subagent depth (root=0 -> sentinel/orch=1 -> worker=2 -> helper=3).
 	DefaultMaxDepth = 3
+	// DefaultHostMaxConcurrent caps concurrently running subagents on a configured host when omitted.
+	DefaultHostMaxConcurrent = 2
 )
+
+// HostSpec defines a named execution host in settings.json under subagents.hosts.
+type HostSpec struct {
+	Name          string `json:"name"`
+	Target        string `json:"target"`                  // "local" or SSH target "user@host[:/dir]"
+	MaxConcurrent int    `json:"maxConcurrent,omitempty"` // defaults to DefaultHostMaxConcurrent
+}
 
 // RoleOverride customizes model and thinking level for a specific role in settings.json.
 type RoleOverride struct {
@@ -36,6 +45,8 @@ type Config struct {
 	CacheReuse *bool                   `json:"cacheReuse,omitempty"`
 	Tiers      map[string]string       `json:"tiers,omitempty"`
 	Roles      map[string]RoleOverride `json:"roles,omitempty"`
+	// µPi: optional pool of named execution hosts (local or SSH) with per-host concurrency limits.
+	Hosts []HostSpec `json:"hosts,omitempty"`
 }
 
 // CacheReuseEnabled reports whether subagent prompt-cache reuse is enabled in settings (defaults to true).
@@ -91,6 +102,28 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	}
 	for k, v := range parsed.Roles {
 		cfg.Roles[strings.ToLower(strings.TrimSpace(k))] = v
+	}
+	for _, h := range parsed.Hosts {
+		name := strings.TrimSpace(h.Name)
+		target := strings.TrimSpace(h.Target)
+		if name == "" && target == "" {
+			continue
+		}
+		if name == "" {
+			name = target
+		}
+		if target == "" {
+			target = name
+		}
+		maxConc := h.MaxConcurrent
+		if maxConc <= 0 {
+			maxConc = DefaultHostMaxConcurrent
+		}
+		cfg.Hosts = append(cfg.Hosts, HostSpec{
+			Name:          name,
+			Target:        target,
+			MaxConcurrent: maxConc,
+		})
 	}
 	return cfg
 }

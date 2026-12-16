@@ -12,7 +12,8 @@ const (
 	// DefaultGoalMaxRounds caps autonomous /goal continuation rounds before pausing.
 	DefaultGoalMaxRounds = 25
 	// DefaultTeamworkHeartbeatSec is the Sentinel watchdog check interval in seconds.
-	DefaultTeamworkHeartbeatSec = 45
+	// µPi: lowered from 45s to 15s so idle orchestrators are nudged promptly.
+	DefaultTeamworkHeartbeatSec = 15
 	// DefaultTeamworkStallSec is how long an orchestrator may stall without progress before restart.
 	DefaultTeamworkStallSec = 300
 	// DefaultTeamworkMaxWorkers caps parallel worker subagents suggested to the orchestrator.
@@ -58,8 +59,9 @@ func (t TeamworkConfig) AutoMergeEnabled() bool {
 // SwarmConfig configures /swarm flat fan-out/fan-in parallel worker pool limits.
 // µPi: clean-room /swarm workflow configuration.
 type SwarmConfig struct {
-	MaxConcurrent int  `json:"maxConcurrent,omitempty"`
-	MaxRetries    *int `json:"maxRetries,omitempty"`
+	MaxConcurrent   int   `json:"maxConcurrent,omitempty"`
+	MaxRetries      *int  `json:"maxRetries,omitempty"`
+	RunAuditorAgent *bool `json:"runAuditorAgent,omitempty"`
 }
 
 // EffectiveMaxRetries returns the configured retry count (default DefaultSwarmMaxRetries; explicit 0 disables retries).
@@ -71,6 +73,14 @@ func (s SwarmConfig) EffectiveMaxRetries() int {
 		return 0
 	}
 	return *s.MaxRetries
+}
+
+// AuditorEnabled reports whether an independent adversarial auditor runs on swarm_collect synthesis (default true).
+func (s SwarmConfig) AuditorEnabled() bool {
+	if s.RunAuditorAgent == nil {
+		return true
+	}
+	return *s.RunAuditorAgent
 }
 
 // DeepConfig configures /deep (Deep Reasoning) multi-pass options.
@@ -162,6 +172,9 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	if parsed.Swarm.MaxRetries != nil && *parsed.Swarm.MaxRetries >= 0 {
 		v := *parsed.Swarm.MaxRetries
 		cfg.Swarm.MaxRetries = &v
+	}
+	if parsed.Swarm.RunAuditorAgent != nil {
+		cfg.Swarm.RunAuditorAgent = parsed.Swarm.RunAuditorAgent
 	}
 	if parsed.Deep.CriticPass != nil {
 		cfg.Deep.CriticPass = parsed.Deep.CriticPass

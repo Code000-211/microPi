@@ -247,7 +247,7 @@ func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 // B2 (second-wave dispatch after Wave 1 drain does not wedge scheduler), and B3 (active swarm replacement).
 func TestSwarmErrorRetryBackoffAndSecondWave(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
-		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly"}}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly\nVERDICT: PASS"}}
 	}, newFakeAskUI(), nil)
 	ctx := sessionTestCtx(sess)
 	ctrl := forSession(sess, nil)
@@ -563,5 +563,305 @@ func TestSwarmSnapshotAndUIActions(t *testing.T) {
 	ctrl.Dispose()
 	if n := ctrl.retrySwarmUnits(""); n != 0 {
 		t.Fatalf("expected 0 requeued units on disposed controller, got %d", n)
+	}
+}
+
+// µPi: guards shared agent communication board (board_post, board_read, UI Action board_post)
+// across both /teamwork and /swarm, plus Snapshot exposure.
+func TestSharedAgentBoardTeamworkAndSwarm(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	// Start /swarm and post via tool + UI action.
+	ctrl.startSwarm("Parallel API refactor")
+	postTool := ctrl.makeBoardPostTool("worker-1")
+	readTool := ctrl.makeBoardReadTool()
+
+	if _, err := postTool.Execute(context.Background(), "bp1", json.RawMessage(`{"kind":"interface","topic":"Auth API","body":"Token header is X-MicroPi-Token"}`), nil); err != nil {
+		t.Fatalf("board_post failed: %v", err)
+	}
+	snap, err := ctrl.Action(context.Background(), "board_post", map[string]any{
+		"kind":  "user",
+		"topic": "Constraint",
+		"body":  "Keep backwards compatibility for v1 endpoints",
+	})
+	if err != nil {
+		t.Fatalf("Action(board_post) failed: %v", err)
+	}
+	if snap.Swarm == nil || len(snap.Swarm.BoardNotes) != 2 {
+		t.Fatalf("expected 2 swarm board notes, got %+v", snap.Swarm)
+	}
+	if snap.Swarm.OriginalObjective != "Parallel API refactor" {
+		t.Fatalf("Swarm.OriginalObjective = %q, want %q", snap.Swarm.OriginalObjective, "Parallel API refactor")
+	}
+
+	readRes, err := readTool.Execute(context.Background(), "br1", json.RawMessage(`{"kind":"interface"}`), nil)
+	if err != nil {
+		t.Fatalf("board_read failed: %v", err)
+	}
+	if len(readRes.Content) == 0 || !strings.Contains(readRes.Content[0].(ai.TextContent).Text, "X-MicroPi-Token") {
+		t.Fatalf("board_read did not return expected interface note: %+v", readRes.Content)
+	}
+}
+
+// µPi: guards /swarm hardening — swarm_collect rejects failed units and rejects synthesis when auditor returns FAIL.
+func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "Missing test coverage for edge case.\nVERDICT: FAIL"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+	ctrl.startSwarm("Complete full audit")
+
+	collectTool := swarmCollectTool(nil)
+
+	// Reject when a unit has status=failed.
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units = []SwarmUnit{
+		{ID: "U1", Title: "unit 1", Status: "done", Summary: "ok"},
+		{ID: "U2", Title: "unit 2", Status: "failed", Error: "timeout"},
+	}
+	ctrl.mu.Unlock()
+	if _, err := collectTool.Execute(ctx, "c-fail", json.RawMessage(`{"synthesis":"all done"}`), nil); err == nil {
+		t.Fatal("expected swarm_collect to reject synthesis while failed units exist")
+	}
+
+	// Mark U2 done, then verify adversarial auditor FAIL keeps swarm active.
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units[1].Status = "done"
+	ctrl.swarm.board.Units[1].Error = ""
+	ctrl.swarm.board.Units[1].Summary = "ok"
+	ctrl.mu.Unlock()
+
+	res, err := collectTool.Execute(ctx, "c-audit-fail", json.RawMessage(`{"synthesis":"all done"}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error from swarm_collect auditor rejection: %v", err)
+	}
+	details, _ := res.Details.(map[string]any)
+	if passed, _ := details["passed"].(bool); passed {
+		t.Fatalf("expected passed=false on auditor FAIL, got %+v", details)
+	}
+	if !ctrl.isSwarmActive() {
+		t.Fatal("swarm must remain active when independent auditor rejects synthesis")
+	}
+}
+
+// µPi: guards /teamwork hardening — team_victory_audit rejects open board tasks and watchdog nudges idle orchestrator.
+func TestTeamworkOpenTasksVictoryGuardAndIdleNudge(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: VICTORY CONFIRMED"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+
+	// Fake idle orchestrator job on the hub.
+	handle := sess.BackgroundJobs().Add(jobs.JobSpec{Kind: jobs.KindSubagent, Role: "Team Orchestrator"}, time.Now())
+	var orchID string
+	handle.Update(func(j *jobs.Job) {
+		orchID = j.ID
+		j.Status = jobs.StatusIdle
+	})
+
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap: coding.TeamworkSnapshot{
+			Active:            true,
+			OriginalObjective: "Build feature X end-to-end",
+			Objective:         "Build feature X end-to-end",
+			OrchestratorID:    orchID,
+			HeartbeatSec:      15,
+			StallSec:          300,
+			Tasks: []coding.TeamTaskSnapshot{
+				{ID: "T1", Title: "Core logic", Status: "done"},
+				{ID: "T2", Title: "Wire UI", Status: "in_progress"},
+			},
+		},
+		gates:        &TeamworkGateLedger{},
+		lastProgress: time.Now().Add(-20 * time.Second),
+	}
+	ctrl.mu.Unlock()
+
+	// 1. team_victory_audit must reject while T2 is still in_progress.
+	res, err := ctrl.makeTeamVictoryAuditTool().Execute(ctx, "va-open", json.RawMessage(`{"summary":"Done!"}`), nil)
+	if err != nil {
+		t.Fatalf("team_victory_audit returned error: %v", err)
+	}
+	details, _ := res.Details.(map[string]any)
+	if confirmed, _ := details["confirmed"].(bool); confirmed {
+		t.Fatalf("expected confirmed=false when open tasks exist, got %+v", details)
+	}
+	if reason, _ := details["reason"].(string); reason != "open_tasks" {
+		t.Fatalf("expected reason=open_tasks, got %+v", details)
+	}
+
+	// 2. watchdogTick must nudge the idle orchestrator (not kill/restart) after 15s < 300s.
+	if stop := ctrl.watchdogTick(ctx); stop {
+		t.Fatal("watchdogTick should not stop while open tasks remain")
+	}
+	ctrl.mu.Lock()
+	nudged := !ctrl.teamwork.idleNudgedAt.IsZero()
+	restarts := ctrl.teamwork.snap.Restarts
+	ctrl.mu.Unlock()
+	if !nudged {
+		t.Fatal("expected watchdogTick to record idleNudgedAt after nudging idle orchestrator")
+	}
+	if restarts != 0 {
+		t.Fatalf("expected 0 restarts after gentle nudge, got %d", restarts)
+	}
+
+	// 3. Plan prompt includes Lean principles and buildOrchestratorPrompt includes planPath.
+	if !strings.Contains(planReadOnlyPrompt, "Out of Scope / Waste") {
+		t.Fatal("planReadOnlyPrompt missing Lean Out of Scope / Waste guidance")
+	}
+	orchPrompt := buildOrchestratorPrompt("Obj", "/tmp/board.json", "/tmp/run", "/tmp/plan.md", nil, DefaultConfig().Teamwork, false)
+	if !strings.Contains(orchPrompt, "/tmp/plan.md") || !strings.Contains(orchPrompt, "board_post") {
+		t.Fatalf("buildOrchestratorPrompt missing planPath or board_post guidance:\n%s", orchPrompt)
+	}
+
+	// 4. team_task_update rejects marking a task done while its DependsOn task is not done.
+	ctrl.mu.Lock()
+	ctrl.teamwork.snap.Tasks = append(ctrl.teamwork.snap.Tasks, coding.TeamTaskSnapshot{
+		ID:        "T3",
+		Title:     "Integration test",
+		Status:    "in_progress",
+		DependsOn: []string{"T2"},
+	})
+	ctrl.mu.Unlock()
+	updTool := ctrl.makeTeamTaskUpdateTool("orch1")
+	if _, err := updTool.Execute(ctx, "u-dep", json.RawMessage(`{"id":"T3","status":"done"}`), nil); err == nil {
+		t.Fatal("expected team_task_update to reject marking T3 done while dependency T2 is in_progress")
+	}
+	if _, err := updTool.Execute(ctx, "u-t2", json.RawMessage(`{"id":"T2","status":"done"}`), nil); err != nil {
+		t.Fatalf("marking T2 done failed: %v", err)
+	}
+	if _, err := updTool.Execute(ctx, "u-t3", json.RawMessage(`{"id":"T3","status":"done"}`), nil); err != nil {
+		t.Fatalf("marking T3 done after T2 done failed: %v", err)
+	}
+
+	// 5. Even when all tasks are done, watchdogTick stays alive until victoryConfirmed.
+	ctrl.mu.Lock()
+	ctrl.teamwork.lastProgress = time.Now().Add(-20 * time.Second)
+	ctrl.teamwork.idleNudgedAt = time.Time{}
+	ctrl.mu.Unlock()
+	if stop := ctrl.watchdogTick(ctx); stop {
+		t.Fatal("watchdogTick must not exit before victoryConfirmed even when all tasks are done")
+	}
+
+	// Once team_victory_audit confirms victory, /teamwork concludes cleanly.
+	vaRes, err := ctrl.makeTeamVictoryAuditTool().Execute(ctx, "va-pass", json.RawMessage(`{"summary":"All tasks verified"}`), nil)
+	if err != nil {
+		t.Fatalf("team_victory_audit failed: %v", err)
+	}
+	vaDetails, _ := vaRes.Details.(map[string]any)
+	if ok, _ := vaDetails["confirmed"].(bool); !ok {
+		t.Fatalf("expected confirmed=true, got %+v", vaDetails)
+	}
+	if ctrl.isTeamworkActive() {
+		t.Fatal("expected /teamwork to conclude cleanly after VICTORY CONFIRMED")
+	}
+}
+
+// µPi: guards onSwarmBeforeSettle continuation nudge so /swarm coordinator cannot skip swarm_collect + auditor.
+func TestSwarmBeforeSettleContinuationGuard(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+	ctrl.startSwarm("Ship full feature")
+
+	// Units still running -> do NOT nudge yet.
+	completedEvt := &extension.AgentBeforeSettleEvent{Outcome: extension.AgentActivityCompleted}
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units = []SwarmUnit{{ID: "U1", Title: "work", Status: "running"}}
+	ctrl.mu.Unlock()
+	if _, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onSwarmBeforeSettle not to nudge while units are still running")
+	}
+
+	// All units done, synthesis not yet collected -> MUST nudge Continue: true (bounded by maxSwarmSettleNudges).
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units[0].Status = "done"
+	ctrl.mu.Unlock()
+	for i := 0; i < maxSwarmSettleNudges; i++ {
+		res, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt)
+		if !handled || res.Continue == nil || !*res.Continue {
+			t.Fatalf("nudge %d: expected Continue=true, got handled=%v res=%+v", i+1, handled, res)
+		}
+	}
+	// Cap reached -> stop nudging.
+	if _, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onSwarmBeforeSettle to stop after maxSwarmSettleNudges")
+	}
+}
+
+// µPi: guards formal BugLedger fixes (e)/(g-2b) (watchdog counts failed restart attempts toward maxTeamworkRestarts)
+// and Option A (HasPassedGate + team_merge_worktree skip_verify enforcement).
+func TestBugLedgerWatchdogRestartCapAndMergeSkipVerifyGate(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	// Force replacement Invoke to fail deterministically by disposing the subagent manager.
+	subagents.ForSession(sess).Dispose()
+
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap: coding.TeamworkSnapshot{
+			Active:         true,
+			Objective:      "Ship safely",
+			OrchestratorID: "orch-dead",
+			HeartbeatSec:   15,
+			StallSec:       300,
+			Tasks:          []coding.TeamTaskSnapshot{{ID: "T1", Title: "work", Status: "pending"}},
+		},
+		gates:        &TeamworkGateLedger{},
+		lastProgress: time.Now().Add(-10 * time.Minute),
+	}
+	ctrl.mu.Unlock()
+
+	// Each failed restart attempt must increment Restarts; after maxTeamworkRestarts attempts,
+	// the next tick must stop /teamwork instead of looping forever.
+	for attempt := 1; attempt <= maxTeamworkRestarts; attempt++ {
+		if stop := ctrl.watchdogTick(context.Background()); stop {
+			t.Fatalf("tick %d stopped prematurely before reaching cap", attempt)
+		}
+		snap := ctrl.Snapshot()
+		if snap.Teamwork.Restarts != attempt {
+			t.Fatalf("after failed Invoke attempt %d: Restarts = %d, want %d", attempt, snap.Teamwork.Restarts, attempt)
+		}
+		if snap.Teamwork.OrchestratorID != "" {
+			t.Fatalf("expected dead OrchestratorID cleared after kill/failed restart, got %q", snap.Teamwork.OrchestratorID)
+		}
+	}
+	if stop := ctrl.watchdogTick(context.Background()); !stop {
+		t.Fatal("expected watchdogTick to stop /teamwork once maxTeamworkRestarts failed attempts were reached")
+	}
+	if ctrl.isTeamworkActive() {
+		t.Fatal("expected /teamwork to be inactive after hitting restart cap")
+	}
+
+	// Option A: HasPassedGate must be false until all 3 roles pass unanimously.
+	ledger := &TeamworkGateLedger{}
+	if ledger.HasPassedGate("") || ledger.HasPassedGate("M1") {
+		t.Fatal("empty ledger must not report passed gate")
+	}
+	ledger.Verdicts = []TeamworkGateVerdict{
+		{Milestone: "M1", Iteration: 1, Role: "reviewer", Verdict: "APPROVE"},
+		{Milestone: "M1", Iteration: 1, Role: "challenger", Verdict: "APPROVE"},
+	}
+	if ledger.HasPassedGate("M1") {
+		t.Fatal("2/3 roles must not satisfy HasPassedGate")
+	}
+	ledger.Verdicts = append(ledger.Verdicts, TeamworkGateVerdict{Milestone: "M1", Iteration: 1, Role: "auditor", Verdict: "CLEAN"})
+	if !ledger.HasPassedGate("M1") || !ledger.HasPassedGate("") {
+		t.Fatal("unanimous 3-role gate must satisfy HasPassedGate")
+	}
+	if ledger.HasPassedGate("M2") {
+		t.Fatal("passed M1 gate must not satisfy M2")
 	}
 }

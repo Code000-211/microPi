@@ -62,13 +62,32 @@ func ReadClipboardImageContext(parent context.Context) ([]byte, string, error) {
 	var data []byte
 	var mime string
 	var err error
-	if clipboardGOOS == "linux" {
-		data, mime, err = readClipboardImageLinuxContext(parent)
+	// µPi: when MICROPI_CLIPBOARD_URL is explicitly configured (e.g. over SSH -R),
+	// fetch the image directly from the forwarded clipboard bridge.
+	if bridgeURL := strings.TrimSpace(clipboardEnv(EnvClipboardURL)); bridgeURL != "" {
+		data, mime, err = clipboardBridgeRead(parent, bridgeURL, clipboardEnv(EnvClipboardToken), clipboardBridgeExplicitWait)
+		if err != nil {
+			return nil, "", err
+		}
 	} else {
-		data, mime, err = readClipboardImageViaNativeClipboard(parent)
+		if clipboardGOOS == "linux" {
+			data, mime, err = readClipboardImageLinuxContext(parent)
+		} else {
+			data, mime, err = readClipboardImageViaNativeClipboard(parent)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		// µPi: in SSH sessions where local clipboard has no image, probe the default
+		// forwarded bridge port (ssh -R 4178:127.0.0.1:4178) with a fast timeout.
+		if len(data) == 0 && isSSHSessionEnv() {
+			if bData, bMime, bErr := clipboardBridgeRead(parent, "http://"+DefaultClipboardBridgeAddr, clipboardEnv(EnvClipboardToken), clipboardBridgeAutoWait); bErr == nil && len(bData) > 0 {
+				data, mime = bData, bMime
+			}
+		}
 	}
-	if err != nil || len(data) == 0 {
-		return nil, "", err
+	if len(data) == 0 {
+		return nil, "", nil
 	}
 	if !slices.Contains(SupportedImageMIMEs, baseMIME(mime)) {
 		// Clipboard conversion decodes raw pixels without the terminal image converter's EXIF orientation step.

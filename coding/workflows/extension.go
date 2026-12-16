@@ -116,7 +116,24 @@ func Factory() extension.ExtensionFactory {
 			if res, handled := ctrl.onGoalBeforeSettle(ctx, evt); handled {
 				return res, nil
 			}
+			if res, handled := ctrl.onSwarmBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
 			return extension.AgentBeforeSettleEventResult{}, nil
+		})
+
+		pi.OnAgentStart(func(ctx context.Context, _ extension.AgentStartEvent) error {
+			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
+				ctrl.startPigWidget(ctx)
+			}
+			return nil
+		})
+
+		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
+			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
+				ctrl.stopPigWidget()
+			}
+			return nil
 		})
 
 		pi.OnAgentSettled(func(ctx context.Context, evt extension.AgentSettledEvent) error {
@@ -179,6 +196,9 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(swarmDispatchTool(pi))
 		pi.RegisterTool(swarmStatusTool(pi))
 		pi.RegisterTool(swarmCollectTool(pi))
+		pi.RegisterTool(boardPostRootTool(pi))
+		pi.RegisterTool(boardReadRootTool(pi))
+		pi.RegisterTool(bashChainRootTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)

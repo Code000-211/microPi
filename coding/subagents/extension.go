@@ -90,6 +90,7 @@ func rootInvokeTool() extension.ToolDefinition {
 							"model": { "type": "string", "description": "Optional model override: inherit (default), tier (fast|balanced|strong), or provider/modelId." },
 							"thinking_level": { "type": "string", "description": "Optional thinking level override (off|minimal|low|medium|high|xhigh|max|inherit)." },
 							"workspace": { "type": "string", "enum": ["inherit", "worktree"], "description": "Workspace isolation: inherit (shared cwd, default) or worktree (isolated git worktree branch)." },
+							"host": { "type": "string", "description": "Optional execution host: inherit (default), local, auto (pick host with most free slots), a configured host name from subagents.hosts, or an SSH target (user@host:/dir)." },
 							"fork": { "type": "boolean", "description": "Optional: if true, fork the parent session's completed-turn prefix and system/tool prefix for warm KV-cache reuse (defaults type_name to 'self')." }
 						},
 						"required": ["role", "prompt"]
@@ -142,13 +143,20 @@ func rootManageTool() extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "manage_subagents",
 		Label:         "manage_subagents",
-		Description:   "Inspect or manage subagents on the hub: 'list' active/ended subagents, 'transcript' to read a subagent's recent transcript, 'kill' specific subagent IDs (and descendants), or 'kill_all'.",
-		PromptSnippet: "List, inspect transcripts, or stop subagents on the hub.",
+		Description:   "Inspect or manage subagents on the hub: 'list' active/ended subagents, 'hosts' to inspect available execution hosts and free slots, 'migrate' to compact an idle subagent and move it to another host/model in one action, 'transcript' to read a subagent's recent transcript, 'kill' specific subagent IDs (and descendants), or 'kill_all'.",
+		PromptSnippet: "List subagents, check free hosts, migrate a subagent to another host/model, inspect transcripts, or stop subagents.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"action": { "type": "string", "enum": ["list", "transcript", "kill", "kill_all"] },
-				"ids": { "type": "array", "items": { "type": "string" }, "description": "Subagent IDs for 'kill' or 'transcript'." }
+				"action": { "type": "string", "enum": ["list", "hosts", "migrate", "transcript", "kill", "kill_all"] },
+				"ids": { "type": "array", "items": { "type": "string" }, "description": "Subagent IDs for 'kill' or 'transcript'." },
+				"id": { "type": "string", "description": "Source subagent ID for 'migrate'." },
+				"host": { "type": "string", "description": "Target host for 'migrate' (inherit, local, auto, pool name, or user@host:/dir)." },
+				"model": { "type": "string", "description": "Target model override for 'migrate' (inherit, tier, or provider/modelId)." },
+				"thinking_level": { "type": "string", "description": "Target thinking level override for 'migrate'." },
+				"prompt": { "type": "string", "description": "Optional follow-up instruction for the migrated subagent." },
+				"compact_instructions": { "type": "string", "description": "Optional custom compaction focus for 'migrate'." },
+				"wait": { "type": "boolean", "description": "Optional: wait for the migrated subagent's first turn to settle." }
 			},
 			"required": ["action"]
 		}`),
@@ -158,7 +166,7 @@ func rootManageTool() extension.ToolDefinition {
 			if err != nil {
 				return extension.AgentToolResult{}, err
 			}
-			return mgr.executeManage(args)
+			return mgr.executeManage(ctx, args)
 		},
 	}
 }
@@ -214,8 +222,8 @@ func (m *Manager) makeInvokeTool(selfID string, selfDepth int) extension.ToolDef
 
 func (m *Manager) makeManageTool(_ string) extension.ToolDefinition {
 	def := rootManageTool()
-	def.Execute = func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-		return m.executeManage(args)
+	def.Execute = func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		return m.executeManage(ctx, args)
 	}
 	return def
 }
@@ -310,10 +318,17 @@ func (m *Manager) executeSendMessage(fromID string, args json.RawMessage) (exten
 	return textToolResult(fmt.Sprintf("Delivered hub message %s (%s -> %s).", msg.ID, msg.From, msg.To), msg), nil
 }
 
-func (m *Manager) executeManage(args json.RawMessage) (extension.AgentToolResult, error) {
+func (m *Manager) executeManage(ctx context.Context, args json.RawMessage) (extension.AgentToolResult, error) {
 	var input struct {
-		Action string   `json:"action"`
-		IDs    []string `json:"ids"`
+		Action              string   `json:"action"`
+		IDs                 []string `json:"ids"`
+		ID                  string   `json:"id"`
+		Host                string   `json:"host"`
+		Model               string   `json:"model"`
+		ThinkingLevel       string   `json:"thinking_level"`
+		Prompt              string   `json:"prompt"`
+		CompactInstructions string   `json:"compact_instructions"`
+		Wait                bool     `json:"wait"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return extension.AgentToolResult{}, fmt.Errorf("invalid manage_subagents arguments: %w", err)
@@ -322,6 +337,27 @@ func (m *Manager) executeManage(args json.RawMessage) (extension.AgentToolResult
 	case "list":
 		list := m.List()
 		return textToolResult(marshalToolJSON(list), map[string]any{"subagents": list}), nil
+	case "hosts":
+		hosts := m.Hosts()
+		return textToolResult(marshalToolJSON(hosts), map[string]any{"hosts": hosts}), nil
+	case "migrate":
+		targetID := strings.TrimSpace(input.ID)
+		if targetID == "" && len(input.IDs) > 0 {
+			targetID = strings.TrimSpace(input.IDs[0])
+		}
+		res, err := m.Migrate(ctx, MigrateSpec{
+			ID:                  targetID,
+			Host:                input.Host,
+			Model:               input.Model,
+			ThinkingLevel:       input.ThinkingLevel,
+			Prompt:              input.Prompt,
+			CompactInstructions: input.CompactInstructions,
+			Wait:                input.Wait,
+		})
+		if err != nil {
+			return extension.AgentToolResult{}, err
+		}
+		return textToolResult("Migrated subagent:\n"+marshalToolJSON(res), res), nil
 	case "transcript":
 		if len(input.IDs) == 0 {
 			return extension.AgentToolResult{}, errors.New("ids is required for transcript action")

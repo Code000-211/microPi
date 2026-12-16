@@ -40,6 +40,8 @@ const minExtensionDialogChatLines = 3
 // (#667).
 func (m *InteractiveMode) setExtensionDialogViewMode(on bool, dialogLines int) {
 	if !on {
+		// µPi: reset any transcript scroll offset accumulated while the dialog was open.
+		m.chatContainer.SetScrollOffset(0)
 		m.chatContainer.SetMaxLines(0)
 		// Closing the dialog that chose a navigation paints with the navigation (holdFrames).
 		if !m.frameHold {
@@ -50,6 +52,66 @@ func (m *InteractiveMode) setExtensionDialogViewMode(on bool, dialogLines int) {
 	available := m.tuiInst.Height() - dialogLines - extensionDialogReservedLines
 	m.chatContainer.SetMaxLines(max(available, minExtensionDialogChatLines))
 	m.tuiInst.Render()
+}
+
+// scrollExtensionDialogChat scrolls the capped chat transcript up (delta > 0)
+// or down (delta < 0) while an extension dialog is open so the user can read
+// the full response above a question before answering.
+// µPi: lets users scroll up during ask_question and other extension dialogs.
+func (m *InteractiveMode) scrollExtensionDialogChat(delta int) bool {
+	if m.chatContainer == nil || m.chatContainer.MaxLines() <= 0 {
+		return false
+	}
+	next := m.chatContainer.ScrollOffset() + delta
+	if next < 0 {
+		next = 0
+	}
+	m.chatContainer.SetScrollOffset(next)
+	if m.tuiInst != nil {
+		m.tuiInst.Render()
+	}
+	return true
+}
+
+// handleExtensionDialogChatScroll maps configurable viewport scroll keybindings
+// (PgUp/PgDn, half-page, line-up/down, top/bottom) to scrolling the capped chat
+// transcript above an open extension dialog.
+// µPi: lets users read the full response above ask_question before answering.
+func (m *InteractiveMode) handleExtensionDialogChatScroll(data string) bool {
+	if m.chatContainer == nil {
+		return false
+	}
+	page := m.chatContainer.MaxLines()
+	if page <= 0 {
+		return false
+	}
+	half := max(page/2, 1)
+	kb := tui.GetTUIKeybindings()
+	switch {
+	case kb.Matches(data, tui.KBAltScreenPageUp):
+		return m.scrollExtensionDialogChat(page)
+	case kb.Matches(data, tui.KBAltScreenPageDown):
+		return m.scrollExtensionDialogChat(-page)
+	case kb.Matches(data, tui.KBAltScreenHalfPageUp):
+		return m.scrollExtensionDialogChat(half)
+	case kb.Matches(data, tui.KBAltScreenHalfPageDown):
+		return m.scrollExtensionDialogChat(-half)
+	case kb.Matches(data, tui.KBAltScreenLineUp):
+		return m.scrollExtensionDialogChat(1)
+	case kb.Matches(data, tui.KBAltScreenLineDown):
+		return m.scrollExtensionDialogChat(-1)
+	case kb.Matches(data, tui.KBAltScreenBottom):
+		if m.chatContainer.ScrollOffset() == 0 {
+			return true
+		}
+		m.chatContainer.SetScrollOffset(0)
+		if m.tuiInst != nil {
+			m.tuiInst.Render()
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // onTerminalHeightChange keeps height-dependent state current across a resize.

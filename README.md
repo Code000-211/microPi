@@ -8,7 +8,7 @@
 
 <p align="center">
   <b>12–18× faster start</b> · <b>4–7× less CPU per turn</b> · <b>30–50% of Pi's memory</b> · fewer turns<br>
-  <sub>Harness cost against Pi 1.3.0 on Node, same scripted model. <a href="#benchmarks">How it was measured</a> · <a href="https://code000-211.github.io/microPi/"><b>Interactive Demo</b></a></sub>
+  <sub>Harness cost against Pi 1.3.0 on Node, same scripted model. <a href="#benchmarks">How it was measured</a> · <a href="https://code000-211.github.io/microPi/"><b>Interactive Demo</b></a> · <a href="#support">Support</a></sub>
 </p>
 
 ---
@@ -547,3 +547,7 @@ moving commands to the background, no sleep polling, the request-prefix test), [
 (background jobs, `wait`, the hub), Codex (`seek_sequence`) and Claude Code (nested instruction files). Built on
 [PiG](https://github.com/MichaelKinsy/PiG) and [Pi](https://github.com/earendil-works/pi); µPi 0.1 was built on
 [Pi-Bolt](https://github.com/opensec-git/Pi-Bolt). Harness costs measured with [Buffon](https://michaelkinsy.github.io/buffon/).
+
+## Support
+
+If µPi saves you time, you can support its development on [Patreon](https://www.patreon.com/c/Code000211) or [Buy Me a Coffee](https://buymeacoffee.com/code000).

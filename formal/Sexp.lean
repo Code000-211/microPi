@@ -143,6 +143,10 @@ private def parseInteger (cs : List Char) (p : Pos) :
     .error (errAt p "invalid integer literal")
   else if digits.length > 1 && digits.head! == '0' then
     .error (errAt p "leading zero in integer")
+  else if !int64InRange neg digits then
+    -- Go parity (board N18): `strconv.ParseInt(_, 10, 64)` rejects values
+    -- outside -2^63 .. 2^63-1, so the Lean parser must too.
+    .error (errAt p "integer out of range for int64")
   else
     let consumed := digits.length + (if neg then 1 else 0)
     let after := cs.drop consumed
@@ -158,6 +162,17 @@ where
   intVal (neg : Bool) (digits : List Char) : Int :=
     let mag := digits.foldl (fun acc d => acc * 10 + (d.toNat - '0'.toNat)) 0
     if neg then -Int.ofNat mag else Int.ofNat mag
+  -- int64 range check WITHOUT Nat overflow on 20+ digit inputs: reject when
+  -- the digit run is longer than 19; at exactly 19 digits compare the digit
+  -- strings lexicographically against the boundary (equal lengths make
+  -- lexicographic order identical to numeric order). 18 digits or fewer are
+  -- always in range.
+  int64InRange (neg : Bool) (digits : List Char) : Bool :=
+    if digits.length > 19 then false
+    else if digits.length < 19 then true
+    else
+      let bound := if neg then "9223372036854775808" else "9223372036854775807"
+      String.ofList digits ≤ bound
 
 /-- Parse an atom. The caller guarantees `cs` is non-empty and starts with a
 valid atom-start character (`"`, `:`, letter, `_`, `-`, or digit). -/

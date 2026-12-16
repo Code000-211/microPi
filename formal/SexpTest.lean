@@ -76,7 +76,14 @@ def roundtripCases : Array Case := #[
     expected := "(\n  s\n  :k\n  true\n  false\n  -42\n  0\n  7\n  \"hi\"\n  \"a\\\"b\\\\c\"\n  ()\n  _x\n  f1\n)\n" },
   { name := "comments-full"
     input := "; leading comment\n( a ; trailing comment\n  ; full-line comment\n  b ; another\n) ; after list"
-    expected := "(\n  a\n  b\n)\n" }
+    expected := "(\n  a\n  b\n)\n" },
+  -- int64 boundary accepts (Go parity, board N18)
+  { name := "int64-max"
+    input := "9223372036854775807"
+    expected := "9223372036854775807\n" },
+  { name := "int64-min"
+    input := "-9223372036854775808"
+    expected := "-9223372036854775808\n" }
 ]
 
 def errorCases : Array Case := #[
@@ -133,7 +140,17 @@ def errorCases : Array Case := #[
     expected := "parse error at line 1, column 2: expected identifier after ':'" },
   { name := "bad-char-line2"
     input := "(a\n  %x)"
-    expected := "parse error at line 2, column 3: unexpected character '%'" }
+    expected := "parse error at line 2, column 3: unexpected character '%'" },
+  -- int64 overflow rejects (Go parity, board N18)
+  { name := "int64-overflow-20-digits"
+    input := "99999999999999999999"
+    expected := "parse error at line 1, column 1: integer out of range for int64" },
+  { name := "int64-overflow-max-plus-one"
+    input := "9223372036854775808"
+    expected := "parse error at line 1, column 1: integer out of range for int64" },
+  { name := "int64-overflow-min-minus-one"
+    input := "-9223372036854775809"
+    expected := "parse error at line 1, column 1: integer out of range for int64" }
 ]
 
 private def showLines (s : String) : String := s.replace "\n" "\\n"

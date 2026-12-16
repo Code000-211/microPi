@@ -720,4 +720,79 @@ func TestTeamworkOpenTasksVictoryGuardAndIdleNudge(t *testing.T) {
 	if !strings.Contains(orchPrompt, "/tmp/plan.md") || !strings.Contains(orchPrompt, "board_post") {
 		t.Fatalf("buildOrchestratorPrompt missing planPath or board_post guidance:\n%s", orchPrompt)
 	}
+
+	// 4. team_task_update rejects marking a task done while its DependsOn task is not done.
+	ctrl.mu.Lock()
+	ctrl.teamwork.snap.Tasks = append(ctrl.teamwork.snap.Tasks, coding.TeamTaskSnapshot{
+		ID:        "T3",
+		Title:     "Integration test",
+		Status:    "in_progress",
+		DependsOn: []string{"T2"},
+	})
+	ctrl.mu.Unlock()
+	updTool := ctrl.makeTeamTaskUpdateTool("orch1")
+	if _, err := updTool.Execute(ctx, "u-dep", json.RawMessage(`{"id":"T3","status":"done"}`), nil); err == nil {
+		t.Fatal("expected team_task_update to reject marking T3 done while dependency T2 is in_progress")
+	}
+	if _, err := updTool.Execute(ctx, "u-t2", json.RawMessage(`{"id":"T2","status":"done"}`), nil); err != nil {
+		t.Fatalf("marking T2 done failed: %v", err)
+	}
+	if _, err := updTool.Execute(ctx, "u-t3", json.RawMessage(`{"id":"T3","status":"done"}`), nil); err != nil {
+		t.Fatalf("marking T3 done after T2 done failed: %v", err)
+	}
+
+	// 5. Even when all tasks are done, watchdogTick stays alive until victoryConfirmed.
+	ctrl.mu.Lock()
+	ctrl.teamwork.lastProgress = time.Now().Add(-20 * time.Second)
+	ctrl.teamwork.idleNudgedAt = time.Time{}
+	ctrl.mu.Unlock()
+	if stop := ctrl.watchdogTick(ctx); stop {
+		t.Fatal("watchdogTick must not exit before victoryConfirmed even when all tasks are done")
+	}
+
+	// Once team_victory_audit confirms victory, /teamwork concludes cleanly.
+	vaRes, err := ctrl.makeTeamVictoryAuditTool().Execute(ctx, "va-pass", json.RawMessage(`{"summary":"All tasks verified"}`), nil)
+	if err != nil {
+		t.Fatalf("team_victory_audit failed: %v", err)
+	}
+	vaDetails, _ := vaRes.Details.(map[string]any)
+	if ok, _ := vaDetails["confirmed"].(bool); !ok {
+		t.Fatalf("expected confirmed=true, got %+v", vaDetails)
+	}
+	if ctrl.isTeamworkActive() {
+		t.Fatal("expected /teamwork to conclude cleanly after VICTORY CONFIRMED")
+	}
+}
+
+// µPi: guards onSwarmBeforeSettle continuation nudge so /swarm coordinator cannot skip swarm_collect + auditor.
+func TestSwarmBeforeSettleContinuationGuard(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+	ctrl.startSwarm("Ship full feature")
+
+	// Units still running -> do NOT nudge yet.
+	completedEvt := &extension.AgentBeforeSettleEvent{Outcome: extension.AgentActivityCompleted}
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units = []SwarmUnit{{ID: "U1", Title: "work", Status: "running"}}
+	ctrl.mu.Unlock()
+	if _, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onSwarmBeforeSettle not to nudge while units are still running")
+	}
+
+	// All units done, synthesis not yet collected -> MUST nudge Continue: true (bounded by maxSwarmSettleNudges).
+	ctrl.mu.Lock()
+	ctrl.swarm.board.Units[0].Status = "done"
+	ctrl.mu.Unlock()
+	for i := 0; i < maxSwarmSettleNudges; i++ {
+		res, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt)
+		if !handled || res.Continue == nil || !*res.Continue {
+			t.Fatalf("nudge %d: expected Continue=true, got handled=%v res=%+v", i+1, handled, res)
+		}
+	}
+	// Cap reached -> stop nudging.
+	if _, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onSwarmBeforeSettle to stop after maxSwarmSettleNudges")
+	}
 }

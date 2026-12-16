@@ -311,6 +311,36 @@ func (m *Manager) HasRunningDescendants(parentID string) bool {
 	return false
 }
 
+// HasActiveDescendants reports whether any descendant subagent of parentID is still alive (not closed).
+// µPi: prevents an idle parent/orchestrator from expiring to StatusDone while any child subagent is still active.
+func (m *Manager) HasActiveDescendants(parentID string) bool {
+	if m == nil || parentID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	visited := map[string]bool{parentID: true}
+	queue := []string{parentID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for cid, inst := range m.instances {
+			if inst.parentID != cur || visited[cid] {
+				continue
+			}
+			visited[cid] = true
+			inst.mu.Lock()
+			alive := !inst.closed
+			inst.mu.Unlock()
+			if alive {
+				return true
+			}
+			queue = append(queue, cid)
+		}
+	}
+	return false
+}
+
 // AvailableRoles lists all built-in, file-discovered, and custom roles.
 func (m *Manager) AvailableRoles() []RoleSpec {
 	merged := make(map[string]RoleSpec)
@@ -1425,7 +1455,24 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		case <-ctx.Done():
 			return
 		case <-idleTimer.C:
-			return
+			// µPi: never expire an idle parent/orchestrator to StatusDone while any descendant
+			// subagent is still alive, so slow workers never get orphaned from their parent.
+			if inst.mgr.HasActiveDescendants(inst.id) {
+				idleTimer.Reset(idleTTL)
+				continue
+			}
+			// Drain any message that arrived at the exact TTL boundary before exiting.
+			select {
+			case msg := <-inst.inbox:
+				if ctx.Err() != nil {
+					return
+				}
+				formatted := hubMessageText(msg)
+				runPrompt(formatted, true)
+				idleTimer.Reset(idleTTL)
+			default:
+				return
+			}
 		case msg := <-inst.inbox:
 			if ctx.Err() != nil {
 				return

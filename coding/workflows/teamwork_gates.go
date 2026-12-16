@@ -462,7 +462,21 @@ End with a clear verdict line: VERDICT: VICTORY CONFIRMED or VERDICT: FAIL.`)
 			}
 			status := "FAIL — do NOT claim completion; send blocking findings back to the Orchestrator."
 			if confirmed {
-				status = "VICTORY CONFIRMED — you may now deliver the final summary to the user."
+				// µPi: conclude /teamwork cleanly on verified victory, matching goal_complete.
+				c.stopTeamworkWatchdog()
+				c.mu.Lock()
+				if c.teamwork != nil {
+					c.teamwork.victoryConfirmed = true
+					c.teamwork.snap.Active = false
+					c.persistTeamworkLocked()
+				}
+				if c.activeMode == "teamwork" {
+					c.activeMode = ""
+				}
+				c.mu.Unlock()
+				c.syncActiveWorkflowTools()
+				c.notify()
+				status = "VICTORY CONFIRMED — /teamwork concluded cleanly; you may now deliver the final summary to the user."
 			}
 			return textResult(fmt.Sprintf("Victory Audit (%s): %s\nReport: %s\n\n%s", res.ID, status, auditPath, strings.TrimSpace(res.Output)), details), nil
 		},

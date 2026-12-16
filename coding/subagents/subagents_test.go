@@ -364,3 +364,80 @@ func TestIsSafeReadOnlyBash(t *testing.T) {
 		}
 	}
 }
+
+// µPi: guards against an idle parent/orchestrator expiring to StatusDone via idleTTL while a slow
+// descendant subagent is still active, which would orphan the child and drop its completion report.
+func TestIdleParentWaitsForActiveDescendants(t *testing.T) {
+	cwd := t.TempDir()
+	agentDir := t.TempDir()
+	sess, _ := newTestRootSession(t, cwd, agentDir)
+	mgr := ForSession(sess)
+	if mgr == nil {
+		t.Fatal("ForSession returned nil manager")
+	}
+	mgr.idleTTL = 80 * time.Millisecond
+
+	orch, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "orchestrator",
+		Role:     "Team Orchestrator",
+		Prompt:   "Wait for worker",
+	})
+	if err != nil {
+		t.Fatalf("Invoke orchestrator: %v", err)
+	}
+
+	// Register an active child descendant before the orchestrator's idleTTL expires.
+	child := &subagentInstance{
+		id:       "sub-slow-child",
+		parentID: orch.ID,
+		running:  true,
+		closed:   false,
+	}
+	mgr.mu.Lock()
+	mgr.instances[child.id] = child
+	mgr.mu.Unlock()
+
+	if !mgr.HasActiveDescendants(orch.ID) {
+		t.Fatal("expected HasActiveDescendants(orch) = true while child is active")
+	}
+
+	// Sleep longer than 3x idleTTL; orchestrator MUST stay alive (not StatusDone).
+	time.Sleep(260 * time.Millisecond)
+
+	job, ok := sess.BackgroundJobs().Get(orch.ID)
+	if !ok {
+		t.Fatalf("orchestrator job %q missing", orch.ID)
+	}
+	if job.Status.IsTerminal() {
+		t.Fatalf("orchestrator transitioned to terminal status %q while child descendant was still active", job.Status)
+	}
+
+	// Child finishes and sends its report to the orchestrator; orchestrator must still accept it.
+	if _, err := mgr.SendMessage(child.id, orch.ID, "worker completed task T1"); err != nil {
+		t.Fatalf("SendMessage from child to orchestrator failed: %v", err)
+	}
+
+	// Mark child closed and remove it; orchestrator should now cleanly transition to StatusDone after idleTTL.
+	child.mu.Lock()
+	child.running = false
+	child.closed = true
+	child.mu.Unlock()
+	mgr.mu.Lock()
+	delete(mgr.instances, child.id)
+	mgr.mu.Unlock()
+
+	if mgr.HasActiveDescendants(orch.ID) {
+		t.Fatal("expected HasActiveDescendants(orch) = false after child closed")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := sess.BackgroundJobs().Get(orch.ID)
+		if j.Status == jobs.StatusDone {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	j, _ := sess.BackgroundJobs().Get(orch.ID)
+	t.Fatalf("expected orchestrator to reach StatusDone after all descendants closed, got %q", j.Status)
+}

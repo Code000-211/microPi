@@ -58,15 +58,16 @@ type goalState struct {
 }
 
 type teamworkState struct {
-	snap          coding.TeamworkSnapshot
-	gates         *TeamworkGateLedger
-	skipInterview bool
-	nextTaskNum   int
-	lastProgress  time.Time
-	idleNudgedAt  time.Time
-	watchdogStop  context.CancelFunc
-	watchdogDone  chan struct{}
-	lastWorkMsgID string
+	snap             coding.TeamworkSnapshot
+	gates            *TeamworkGateLedger
+	skipInterview    bool
+	victoryConfirmed bool
+	nextTaskNum      int
+	lastProgress     time.Time
+	idleNudgedAt     time.Time
+	watchdogStop     context.CancelFunc
+	watchdogDone     chan struct{}
+	lastWorkMsgID    string
 }
 
 var _ coding.WorkflowController = (*Controller)(nil)

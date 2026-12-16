@@ -72,7 +72,59 @@ type swarmState struct {
 	schedStop         context.CancelFunc
 	schedDone         chan struct{}
 	notified          bool
+	settleNudges      int
 	nextRetryAt       map[string]time.Time
+}
+
+const maxSwarmSettleNudges = 3
+
+// onSwarmBeforeSettle prevents the /swarm coordinator from stopping with a plain text summary
+// after all units finish without calling swarm_collect(synthesis: ...) and passing the Swarm Auditor.
+// µPi: /goal-level anti-early-stop hardening for /swarm.
+func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, bool) {
+	if evt == nil || evt.Outcome != extension.AgentActivityCompleted {
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	c.mu.Lock()
+	if c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	units := c.swarm.board.Units
+	pending, running, done, failed := countSwarmUnits(units)
+	if len(units) == 0 || pending > 0 || running > 0 || c.swarm.settleNudges >= maxSwarmSettleNudges {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	c.swarm.settleNudges++
+	nudgeNum := c.swarm.settleNudges
+	origObj := c.swarm.board.OriginalObjective
+	if origObj == "" {
+		origObj = c.swarm.board.Objective
+	}
+	c.mu.Unlock()
+
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "[/swarm continuation — check %d/%d]\n", nudgeNum, maxSwarmSettleNudges)
+	fmt.Fprintf(&msg, "The /swarm run is NOT complete yet because swarm_collect(synthesis: ...) has not passed the independent Swarm Auditor.\nOriginal Objective (immutable): %s\n", origObj)
+	if failed > 0 {
+		fmt.Fprintf(&msg, "Status: %d done, %d failed. Resolve or re-dispatch the failed unit(s) first, then call swarm_collect(synthesis: ...).", done, failed)
+	} else {
+		fmt.Fprintf(&msg, "Status: all %d unit(s) finished (%d done, 0 failed). Call swarm_collect now with your full synthesis markdown so the independent Swarm Auditor can verify completeness and conclude the swarm.", len(units), done)
+	}
+
+	cont := true
+	drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
+	drafts = append(drafts, extension.SessionBoundaryDraft{
+		Type:       extension.SessionBoundaryDraftCustomMessage,
+		CustomType: "micropi-swarm-continue",
+		Content:    msg.String(),
+		Display:    false,
+	})
+	return extension.AgentBeforeSettleEventResult{
+		Entries:  &drafts,
+		Continue: &cont,
+	}, true
 }
 
 func (c *Controller) swarmRunDir() string {
@@ -709,6 +761,7 @@ func swarmDispatchTool(pi extension.API) extension.ToolDefinition {
 			// Commit validated batch atomically.
 			ctrl.swarm.board.Units = append(ctrl.swarm.board.Units, staged...)
 			ctrl.swarm.notified = false
+			ctrl.swarm.settleNudges = 0
 			ctrl.persistSwarmLocked()
 			maxC := ctrl.swarm.board.MaxConcurrent
 			ctrl.mu.Unlock()

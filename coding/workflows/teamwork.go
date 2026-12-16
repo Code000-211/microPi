@@ -320,6 +320,7 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	}
 	lastProgress := c.teamwork.lastProgress
 	idleNudgedAt := c.teamwork.idleNudgedAt
+	victoryConfirmed := c.teamwork.victoryConfirmed
 	objective := c.teamwork.snap.OriginalObjective
 	if objective == "" {
 		objective = c.teamwork.snap.Objective
@@ -340,8 +341,9 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	c.teamwork.snap.LastHeartbeat = &now
 	c.mu.Unlock()
 
-	// All tasks finished -> stop watchdog cleanly instead of polling forever.
-	if len(tasks) > 0 && !hasOpenTasks {
+	// µPi: only terminate the watchdog once Victory Audit has confirmed completion
+	// (not merely when tasks are marked done before Sentinel handoff).
+	if victoryConfirmed {
 		c.mu.Lock()
 		if c.teamwork != nil {
 			c.teamwork.watchdogStop = nil
@@ -352,8 +354,13 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		return true
 	}
 
-	// Do not restart while waiting on a user-blocked task or active worker descendants.
-	if hasBlockedTasks || mgr.HasRunningDescendants(orchID) {
+	// µPi: inspect orchestrator status BEFORE deferring for running descendants so a crashed/terminal
+	// orchestrator is never ignored while workers are still running.
+	job, found := c.sess.BackgroundJobs().Get(orchID)
+	orchAlive := found && !job.Status.IsTerminal()
+
+	// Do not nudge or restart a live orchestrator while waiting on a user-blocked task or active worker descendants.
+	if orchAlive && (hasBlockedTasks || mgr.HasRunningDescendants(orchID)) {
 		c.mu.Lock()
 		if c.teamwork != nil {
 			c.teamwork.lastProgress = now
@@ -363,7 +370,6 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 		return false
 	}
 
-	job, found := c.sess.BackgroundJobs().Get(orchID)
 	msgs := c.sess.BackgroundJobs().Messages(orchID)
 	latestMsgID := ""
 	if len(msgs) > 0 {
@@ -378,18 +384,22 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	}
 	c.mu.Unlock()
 
-	// µPi: when the Orchestrator sits idle with open tasks and zero running workers, send a gentle
-	// one-time wake-up nudge after one heartbeat interval instead of waiting StallSec (300s) to kill/restart it.
-	if found && job.Status == jobs.StatusIdle && hasOpenTasks &&
+	// µPi: when the Orchestrator sits idle with zero running workers, send a gentle one-time wake-up
+	// nudge after one heartbeat interval instead of waiting StallSec (300s) to kill/restart it.
+	if orchAlive && job.Status == jobs.StatusIdle &&
 		time.Since(lastProgress) >= time.Duration(heartbeatSec)*time.Second &&
 		time.Since(lastProgress) < time.Duration(stallSec)*time.Second &&
 		!idleNudgedAt.After(lastProgress) {
-		_ = c.nudgeTeamworkOrchestrator("")
+		if hasOpenTasks {
+			_ = c.nudgeTeamworkOrchestrator("")
+		} else {
+			_ = c.nudgeTeamworkOrchestrator("Sentinel wake-up nudge: all tasks on the board are marked done, but Victory Audit has not been completed yet. Send your final verified completion summary to Sentinel via send_message(recipient: \"root\", ...) so team_victory_audit can run.")
+		}
 		return false
 	}
 
 	stalled := false
-	if !found || job.Status.IsTerminal() {
+	if !orchAlive {
 		stalled = true
 	} else if job.Status == jobs.StatusIdle && time.Since(lastProgress) >= time.Duration(stallSec)*time.Second {
 		stalled = true
@@ -636,6 +646,21 @@ func (c *Controller) makeTeamTaskUpdateTool(callerID string) extension.ToolDefin
 			for i := range c.teamwork.snap.Tasks {
 				if strings.EqualFold(c.teamwork.snap.Tasks[i].ID, strings.TrimSpace(input.ID)) {
 					t := &c.teamwork.snap.Tasks[i]
+					// µPi: guard against marking a task done while its dependencies are still unfinished.
+					if input.Status == "done" && len(t.DependsOn) > 0 {
+						var unfinished []string
+						for _, depID := range t.DependsOn {
+							for _, other := range c.teamwork.snap.Tasks {
+								if strings.EqualFold(other.ID, strings.TrimSpace(depID)) && other.Status != "done" {
+									unfinished = append(unfinished, fmt.Sprintf("%s (%s)", other.ID, other.Status))
+								}
+							}
+						}
+						if len(unfinished) > 0 {
+							c.mu.Unlock()
+							return extension.AgentToolResult{}, fmt.Errorf("cannot mark task %s done while dependencies are unfinished: %s", t.ID, strings.Join(unfinished, ", "))
+						}
+					}
 					if input.Status != "" {
 						t.Status = input.Status
 					}

@@ -143,7 +143,7 @@ def requirementsCoveredB (s : State) : Bool :=
 /-! ## 5. GateUnanimity -/
 
 /-- **GateUnanimity**: the gate ledger stays well-formed — a CLEAN verdict is recorded
-only for the Auditor role (teamwork_gates.go L246-250, enforced by `gateRecordGuard`).
+only for the Auditor role (teamwork_gates.go L246-250, enforced by gateRecordGuard).
 This is ledger WELL-FORMEDNESS, not a claim that every milestone iteration passes:
 `gateIterationPassed` can be un-passed by a later REJECT on the same (milestone,
 iteration), and a merge performed before such a REJECT stays merged (Go never retroactively
@@ -156,7 +156,7 @@ consequence under explorer under-approximation A3 (no worktree-registration even
 an open follow-up GAP, not a verified property.
 
 SPEC HARDENING — NOT A GO GUARANTEE (board N11): Go's merge tool enforces NO ledger check
-in code; the unanimous 3-role rule is prompt-level only (`skip_verify`, teamwork.go L762).
+in code; the unanimous 3-role rule is prompt-level only (`skip_verify`, teamwork.go L734-762).
 The model's `mergeGuard` promotes the rule to a hard guard; this invariant must not be
 transcribed as a property of the Go implementation. -/
 def GateUnanimity (s : State) : Prop :=
@@ -232,7 +232,7 @@ guarded step (`restartSuccess` may only fire under `restartUnderCap`, so the inc
 lands at ≤ 3; every other step leaves the counter alone or resets it).
 
 SCOPE NOTE (BugLedger (e)): the cap counts only SUCCESSFUL Invokes in Go (Restarts++ at
-teamwork.go L459), so a repeated-Invoke-FAILURE loop keeps `restartCount = 0` and the cap
+teamwork.go L459), so a repeated-Invoke-FAILURE loop keeps restartCount = 0 and the cap
 never engages — this invariant bounds the COUNTER, which is exactly Go's (buggy) `Restarts`
 field; the unbounded-attempt bug is a protocol finding, not an invariant violation. Also
 per N15: `restartDeactivated` does not bump the counter (Go updates neither slot nor

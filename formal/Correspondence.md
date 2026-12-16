@@ -100,7 +100,7 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 | `Invoke` (manager.go L379) | Transition.lean | `TestSubagentLifecycleMailboxPersistenceAndLimits` |
 | `Kill` / `collectDescendants` (manager.go L1050-1058 / L1019) | BugLedger, Transition.lean | `TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMerge` |
 | runLoop idle-TTL region (manager.go L1454-1489; TTL branch L1457-1462) | Transition.lean races | basic TTL: `TestIdleParentWaitsForActiveDescendants`; race windows: **GAP** (BugLedger (f)/(h)) |
-| `SendMessage` terminal refusal (hub.go L188-191) | Transition.lean Finding 3 | `TestSubagentHubMailboxAndIdleWakeup` (hub_subagents_test.go:125-127): SendMessage to a killed (terminal) subagent must error — the L188 `IsTerminal` guard's refusal path |
+| `SendMessage` terminal refusal (hub.go L188-191, `IsTerminal` guard) | Transition.lean Finding 3 | `TestSubagentHubMailboxAndIdleWakeup` (hub_subagents_test.go:125-127): SendMessage to a killed (terminal) subagent must error — the L188 `IsTerminal` guard's refusal path |
 | `GitRepoRoot` / `CreateWorktreeIn` (worktree.go L79 / L95) | BugLedger (d) | `TestWorktreeCreateSquashMergeAndConflict`; silent ErrNotGitRepo fallthrough (manager.go:587-590): **GAP** (BugLedger (d)) |
 | `deactivateOtherModes` (state.go L337-356) | Swarm/Teamwork headers | no direct teardown assertion — `TestReenterPlanPreservesExternalDiskEdits` calls it incidentally (clean_room_teamwork_swarm_test.go:396, plan-mode setup, no teardown assertion); **GAP** (P) for the mode-teardown property |
 | `verdictPassed` (goal.go L687-693) | Swarm headers | `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially` |
@@ -115,7 +115,7 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 | `swarmDispatchTool` (swarm.go L641-780) | Swarm headers | `TestSwarmLifecycleBoardAndSynthesis`; intra-batch dup rejection: **GAP** |
 | `swarmCollectTool` (swarm.go L810-970) | Swarm headers | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate` |
 | `registerSwarmCommand` (swarm.go L973-1026) | Swarm headers | **GAP** — command routing untested |
-| `EffectiveMaxRetries` / swarm config (config.go L22/24/78-84) | Swarm headers | `TestSwarmConfigMaxRetries` |
+| `EffectiveMaxRetries` (config.go L67-68) / constants `DefaultSwarmMaxConcurrent` (config.go L22), `DefaultSwarmMaxRetries` (config.go L24), `AuditorEnabled` (config.go L78-84) | Swarm headers | `TestSwarmConfigMaxRetries` |
 | swarm board tools | Swarm headers | `TestSharedAgentBoardTeamworkAndSwarm` |
 
 ## 4. T4/T5 bridges
@@ -132,7 +132,7 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 |---|---|---|
 | `GateUnanimity` (unanimous 3-role CLEAN gate) | Transition.lean guard; Invariants.lean:162 | Prompt-level rule; code enforces only CLEAN⇒auditor well-formedness (teamwork_gates.go L246-250) and ledger shape |
 | `RequirementsCovered` (victory ⇒ all requirements covered) | Transition.lean victoryGuard; Invariants.lean:136 | Auditor-LLM prompt instructions only; no code-level coverage check; `victoryConfirmed` follows the LLM's conclusion |
-| `mergeGuard` unanimity conjunct | Transition.lean:230 | `skip_verify: true` (teamwork.go L762) bypasses the verifier gate — BugLedger Note-for-T6 paragraph (entry (c) is the separate, anchor-free checkout-placement deviation) |
+| `mergeGuard` unanimity conjunct | Transition.lean:230 | `skip_verify: true` (teamwork.go L734-762) bypasses the verifier gate — BugLedger Note-for-T6 paragraph (entry (c) is the separate, anchor-free checkout-placement deviation) |
 | Swarm auditor before synthesis | Swarm/Invariants.lean | `AuditorEnabled` config flag (swarm.go L896) not modeled; when disabled Go skips the auditor entirely (deviation 7) |
 | `startSwarmGuard` blocking mode check | Swarm/Model.lean | Go *tears down* the other mode (swarm.go L228) instead of refusing (deviation 4) |
 

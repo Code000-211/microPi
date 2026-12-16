@@ -8,7 +8,7 @@ six protocol theorems plus the reachable-state invariant that powers
 `SwarmBoundedConcurrency`.
 
 Theorem map (each is a `Swarm.step` consequence, not a hand-waving assertion):
-- `SwarmBoundedConcurrency`  — running units ≤ maxConcurrency (swarm.go L510).
+- SwarmBoundedConcurrency  — running units ≤ maxConcurrency (swarm.go L510).
 - `SwarmNoOrphanedUnits`     — finalize accepted only when every unit terminal
                                (swarm.go L859 pending/running gate).
 - `SwarmFailedUnitsBlockCollect` — unresolved failed units block finalize
@@ -424,7 +424,7 @@ theorem SwarmBoundedConcurrency (s : State) (h : StepStar swarmInitialState s) :
 /-- **SwarmNoOrphanedUnits.** The finalize path (`swarm_collect` with
 synthesis) is accepted only when the board is drained: no pending and no
 running units remain, i.e. every unit is terminal (Done/Failed). Extracted from
-`auditorGateReached` (swarm.go L859 pending/running gate, µPi L861-863). -/
+auditorGateReached (swarm.go L859 pending/running gate, µPi L861-863). -/
 theorem SwarmNoOrphanedUnits (s s' : State) (h : Swarm.step s .SynthesizeSwarm s') :
     pendingUnitCount s = 0 ∧ runningUnitCount s = 0 := by
   simp only [Swarm.step, Swarm.stepCase] at h
@@ -447,7 +447,7 @@ theorem SwarmNoOrphanedUnits (s s' : State) (h : Swarm.step s .SynthesizeSwarm s
 
 /-- **SwarmFailedUnitsBlockCollect.** If any unit is Failed-unresolved, the
 finalize path is blocked: no `SynthesizeSwarm` step exists. This is the µPi
-hardening at swarm.go L861-863 (the `!anyFailed` conjunct of `auditorGateReached`). -/
+hardening at swarm.go L861-863 (the !anyFailed conjunct of auditorGateReached). -/
 theorem SwarmFailedUnitsBlockCollect (s s' : State) (hfail : anyFailed s = true) :
     ¬ Swarm.step s .SynthesizeSwarm s' := by
   intro hstep
@@ -506,7 +506,7 @@ theorem SwarmRetryNoDuplicate (s s' : State) (uid : String)
     simp [hstatus]
 
 /-- **SwarmAuditorBeforeSynthesis.** The finalize path requires the auditor
-verdict `Pass` to have been recorded (swarm.go L895 gate; the auditor runs at
+verdict Pass to have been recorded (swarm.go L895 gate; the auditor runs at
 L896-931; goal.go L687 `verdictPassed`). Extracted from `synthesizeGuard`. -/
 theorem SwarmAuditorBeforeSynthesis (s s' : State) (h : Swarm.step s .SynthesizeSwarm s') :
     s.auditorPassed = some AuditorVerdict.Pass := by

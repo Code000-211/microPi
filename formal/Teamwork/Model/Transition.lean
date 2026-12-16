@@ -223,7 +223,7 @@ unanimous 3-role gate PASS for the milestone is the Phase-2 protocol rule
 gate PASS") promoted to a hard guard here.
 
 SPEC HARDENING — NOT A GO GUARANTEE: Go's merge tool enforces NO ledger check in code;
-the unanimous-gate rule is prompt-level only, and `skip_verify: true` (teamwork.go L762)
+the unanimous-gate rule is prompt-level only, and `skip_verify: true` (teamwork.go L734-762)
 further lets the orchestrator bypass the verifier subagent entirely. The guard below is a
 spec requirement T3/T4 may assume for the MODEL, but T6's correspondence matrix must not
 transcribe "merge implies unanimous gate" as a property of the Go implementation. -/

@@ -50,7 +50,7 @@ verified swarm.go line anchors):
 Design notes / deliberate deviations (all flagged here AND on the board so the
 gate can audit them):
 1. STATUS SET: the task design proposed {Pending, Running, Done, Failed, Retired};
-   Go has exactly four statuses (swarm.go L44). `Retired` would be a dead
+   Go has exactly four statuses (swarm.go L44). Retired would be a dead
    constructor no transition can produce (the N10 "invariant theater" failure
    mode), so it is NOT modeled.
 2. RETRY: the task design proposed "fresh unit id; old unit terminal". The Go
@@ -321,7 +321,7 @@ inductive Event where
   | RecordAuditorVerdict (verdict : AuditorVerdict)
   /-- `swarm_collect(synthesis: ...)` finalize path (L854-864 gates +
   L896-931 auditor + L932-951 finalize). Requires the auditor verdict
-  `Pass` to have been recorded (L895 anchor; verdictPassed goal.go L687).
+  Pass to have been recorded (L895 anchor; verdictPassed goal.go L687).
   Effect: synthesized := true, board/activeMode cleared (L944/L948). -/
   | SynthesizeSwarm
   /-- `/swarm stop` (L986-987 -> stopSwarm L283-315): deactivate

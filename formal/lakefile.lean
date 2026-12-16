@@ -31,7 +31,7 @@ lean_lib «Sexp» where
 @[default_target]
 lean_exe «sexp-test» where
   srcDir := "."
-  root := `Sexp
+  root := `SexpTest
 
 /-- Spec coverage manifest generator: `lake exe spec-manifest` validates the
 `Spec.lean` registry against the Lean environment and writes

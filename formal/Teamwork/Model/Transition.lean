@@ -61,11 +61,11 @@ inductive WatchdogOutcome where
   deriving DecidableEq, Repr
 
 /-- Tool names as classified by Go's sentinel guard. The blocked set is exactly
-teamwork.go L90-98: `edit`/`write`/`powershell`/`write_stdin` (L90-91), `bash` with
-tty:true (L92-94), and `bash` whose command fails IsSafeReadOnlyBash (L97-98).
-Non-mutating entries are modeled for contrast: read-only bash is explicitly allowed
-(fallthrough to `return false` at L101), SendMessage and board-only task updates are the
-sanctioned Sentinel channels (sentinelPrompt L17-23). -/
+teamwork.go L92-105: `edit`/`write`/`powershell`/`write_stdin` (L92-93), `bash` with
+tty:true (L94-96), `bash` failing IsSafeReadOnlyBash (L99-100), `bash_chain` with
+mutating steps (L102-105 — 0.4.16). Non-mutating entries are modeled for contrast:
+read-only bash is explicitly allowed (fallthrough to `return false` at L107);
+SendMessage and board-only task updates are the sanctioned Sentinel channels (sentinelPrompt L17-23). -/
 inductive Action where
   | Edit
   | Write
@@ -129,7 +129,7 @@ inductive Event where
   | DrainBoundaryMessage (agentId : String) (msg : Message)
   deriving DecidableEq, Repr
 
-/-! ## Sentinel tool guard (checkTeamworkSentinelToolCall, teamwork.go L85-102) -/
+/-! ## Sentinel tool guard (checkTeamworkSentinelToolCall, teamwork.go L87-108) -/
 
 /-- Mirrors the block-set of checkTeamworkSentinelToolCall: exactly the six mutating
 tool names Go rejects; everything else (read-only bash, hub messaging, board tools)
@@ -138,8 +138,8 @@ def isMutatingAction : Action → Bool
   | .Edit | .Write | .PowerShell | .WriteStdin | .BashTty | .MutatingBash => true
   | .BashReadOnly | .SendMessage | .TaskListBoard | .TaskUpdateBoard => false
 
-/-- Mirrors checkTeamworkSentinelToolCall (teamwork.go L85-102), including its
-`isTeamworkActive()` precondition (L79-83: the guard is inert unless a teamwork session
+/-- Mirrors checkTeamworkSentinelToolCall (teamwork.go L87-108), including its
+`isTeamworkActive()` precondition (L81-85: the guard is inert unless a teamwork session
 is active). The block fires on `ToolCall` events attributed to a Sentinel-role agent whose
 `Action` is in Go's blocked set — an actually-reachable event class, not a heuristic actor
 attribution. Protocol events (Spawn/Kill/TaskCreate/...) are NOT blocked for the Sentinel:
@@ -202,7 +202,7 @@ def inboxDrainGuard (s : State) (id : String) : Bool :=
 def taskCreateGuard (s : State) (task : Task) : Bool :=
   s.orchestrator.teamworkActive && !s.tasks.any (fun t => t.id == task.id)
 
-/-- team_task_update (teamwork.go ~L649-664): Done is rejected while any *existing*
+/-- team_task_update (teamwork.go ~L655-670): Done is rejected while any *existing*
 dependency is not Done. Non-Done statuses and assignee-only updates are unguarded. -/
 def taskUpdateGuard (s : State) (taskId : String) (status : Option TaskStatus) : Bool :=
   s.orchestrator.teamworkActive &&
@@ -217,13 +217,13 @@ def taskUpdateGuard (s : State) (taskId : String) (status : Option TaskStatus) :
 def gateRecordGuard (s : State) (_ms : String) (_iter : Nat) (role : GateRole) (verdict : Verdict) : Bool :=
   s.orchestrator.teamworkActive && (verdict != .Clean || role == .Auditor)
 
-/-- team_merge_worktree (teamwork.go L716) requires an active, unmerged worktree; the
+/-- team_merge_worktree (teamwork.go L722) requires an active, unmerged worktree; the
 unanimous 3-role gate PASS for the milestone is the Phase-2 protocol rule
 (buildOrchestratorPrompt: "Only integrate via team_merge_worktree after unanimous 3-role
 gate PASS") promoted to a hard guard here.
 
 SPEC HARDENING — NOT A GO GUARANTEE: Go's merge tool enforces NO ledger check in code;
-the unanimous-gate rule is prompt-level only, and `skip_verify: true` (teamwork.go L756)
+the unanimous-gate rule is prompt-level only, and `skip_verify: true` (teamwork.go L762)
 further lets the orchestrator bypass the verifier subagent entirely. The guard below is a
 spec requirement T3/T4 may assume for the MODEL, but T6's correspondence matrix must not
 transcribe "merge implies unanimous gate" as a property of the Go implementation. -/
@@ -287,9 +287,9 @@ def restartUnderCap (s : State) : Bool := s.watchdog.restartCount < maxTeamworkR
 def restartCapReached (s : State) : Bool := !restartUnderCap s
 
 /-- Watchdog loop terminates cleanly (victory confirmed; teamwork.go watchdogTick
-L346-355 `if victoryConfirmed { ... return true }`).
+L352-361 `if victoryConfirmed { ... return true }`).
 ASYMMETRY vs Go (documented, deliberate): Go's tick ALSO returns true (clean stop) when
-the session is already INACTIVE (teamwork.go L307-310: `if c.disposed || activeMode !=
+the session is already INACTIVE (teamwork.go L313-316: `if c.disposed || activeMode !=
 "teamwork" || teamwork == nil || !snap.Active { return true }`), while this guard REQUIRES
 teamworkActive ∨ victoryConfirmed and thus BLOCKS .Stop on an inactive, non-victory
 session. In Go that path is unreachable in practice — the watchdog goroutine is not running
@@ -365,7 +365,7 @@ def gateRecord (s : State) (ms : String) (iter : Nat) (role : GateRole) (verdict
       [{ milestone := ms, iteration := iter, role := role, verdict := verdict }] }
 
 /-- Clean squash-merge: mark the worktree merged and the optional task done via
-updateTaskStatus (teamwork.go ~L840-861), which — faithfully — applies NO dependency guard.
+updateTaskStatus (teamwork.go ~L846-867), which — faithfully — applies NO dependency guard.
 Go's ClearWorktree removes the record; the model keeps it with `merged := true` for the
 ledger/audit trail. -/
 def mergeWorktree (s : State) (subagentId : String) (taskId : Option String) : State :=
@@ -381,14 +381,14 @@ def victoryConfirm (s : State) : State :=
   { s with victoryConfirmed := true,
            orchestrator := { s.orchestrator with teamworkActive := false } }
 
-/-- nudgeTeamworkOrchestrator (teamwork.go L228-261): one wake-up message to the orchestrator
+/-- nudgeTeamworkOrchestrator (teamwork.go L234-267): one wake-up message to the orchestrator
 inbox; no-op when no orchestrator is registered. -/
 def nudgeEffect (s : State) : State :=
   match s.orchestrator.agent with
   | none => s
   | some id => appendMessage s id { sender := "sentinel", recipient := id, body := "nudge" }
 
-/-- Watchdog restart, Invoke SUCCEEDED (teamwork.go watchdogTick L~420-440): kill the old
+/-- Watchdog restart, Invoke SUCCEEDED (teamwork.go watchdogTick L~426-446): kill the old
 orchestrator, spawn the replacement, bump restartCount.
 RACE 2a encoding: the old orchestrator's descendants are deliberately NOT reaped here. Go's
 `mgr.Kill(orchID)` cascades (manager.go L1050), but Kill→Invoke is non-atomic: any child
@@ -415,8 +415,8 @@ def restartFailure (s : State) : State :=
 
 /-- Watchdog restart, Invoke SUCCEEDED but the session went inactive in the window
 (teamwork.go watchdogTick: `stillActive := !c.disposed && activeMode == "teamwork" && ...`
-L450; `if !stillActive { mgr.Kill(res.ID); return true }` L460-462). GO FAITHFULNESS: the
-`OrchestratorID` and `Restarts++` assignments are INSIDE `if stillActive` (L451-458), so
+L456; `if !stillActive { mgr.Kill(res.ID); return true }` L466-468). GO FAITHFULNESS: the
+`OrchestratorID` and `Restarts++` assignments are INSIDE `if stillActive` (L457-464), so
 this path updates NEITHER — the slot keeps the old orchestrator id (already killed
 pre-Invoke, as in `restartFailure`) and restartCount is unchanged. The replacement is
 spawned by the successful Invoke, immediately killed, and the session is deactivated.
@@ -426,12 +426,12 @@ def restartDeactivated (s : State) (newId : String) : State :=
   let s2 := spawnAgent s1 newId .Orchestrator none  -- Invoke succeeded
   killAgent { s2 with orchestrator := { s2.orchestrator with teamworkActive := false } } newId
 
-/-- Restart cap exceeded (teamwork.go L413-432): `restarts >= maxTeamworkRestarts` deactivates
+/-- Restart cap exceeded (teamwork.go L419-438): `restarts >= maxTeamworkRestarts` deactivates
 the session instead of restarting. -/
 def capExceeded (s : State) : State :=
   { s with orchestrator := { s.orchestrator with teamworkActive := false } }
 
-/-- startTeamwork success (teamwork.go L131-197): activate, seed objective, launch the
+/-- startTeamwork success (teamwork.go L137-203): activate, seed objective, launch the
 orchestrator, reset the watchdog budget. -/
 def startSuccess (s : State) (obj : Objective) (orchId : String) : State :=
   let s1 := spawnAgent s orchId .Orchestrator none
@@ -439,7 +439,7 @@ def startSuccess (s : State) (obj : Objective) (orchId : String) : State :=
           , orchestrator := { agent := some orchId, teamworkActive := true, swarmActive := false }
           , watchdog := { restartCount := 0 } }
 
-/-- stopTeamwork (teamwork.go L493-518): deactivate and kill the orchestrator tree. -/
+/-- stopTeamwork (teamwork.go L499-524): deactivate and kill the orchestrator tree. -/
 def stopTeamworkEffect (s : State) : State :=
   let s1 := match s.orchestrator.agent with
             | none => s
@@ -707,8 +707,8 @@ example : step stopOrphanS2 .StopTeamwork stopOrphanS3 :=
 
 /-! ### Finding 1: Sentinel tool guard fires on reachable ToolCall events -/
 
--- The six mutating tool names Go blocks (checkTeamworkSentinelToolCall L90-98) all fire
--- for a Sentinel-role agent while a teamwork session is active:
+-- The six mutating tool names the model blocks (Go's blocked set: checkTeamworkSentinelToolCall
+-- L92-105, bash_chain covered by .MutatingBash) all fire for a Sentinel-role agent while active:
 #eval s!"sentinel blocks: {[sentinelBlocked sanityS3 (.ToolCall "sentinel" .Edit), sentinelBlocked sanityS3 (.ToolCall "sentinel" .Write), sentinelBlocked sanityS3 (.ToolCall "sentinel" .PowerShell), sentinelBlocked sanityS3 (.ToolCall "sentinel" .WriteStdin), sentinelBlocked sanityS3 (.ToolCall "sentinel" .BashTty), sentinelBlocked sanityS3 (.ToolCall "sentinel" .MutatingBash)]} (all true = blocked)"
 example : ¬ step sanityS3 (.ToolCall "sentinel" .Edit) sanityS3 :=
   fun h => absurd h.1 (by decide)
@@ -812,7 +812,7 @@ def coveredS : State := { sanityS6 with objective := coveredObjective }
 #eval s!"victory guard fully covered = {victoryGuard coveredS} (true = allowed)"
 
 /-- Watchdog restart cap: after maxTeamworkRestarts (3) restarts, Restart deactivates the
-session instead of spawning (teamwork.go L413-432 cap path). The orchestrator is stalled first
+session instead of spawning (teamwork.go L419-438 cap path). The orchestrator is stalled first
 (Idle, no running descendants) so the stall precondition holds. -/
 def capS0 : State := startSuccess initialState sanityObjective "orch"
 def capS1 : State := spawnAgent capS0 "w1" .Worker (some "orch")

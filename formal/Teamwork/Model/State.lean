@@ -62,9 +62,9 @@ structure Agent where
 /-! ## Orchestrator slot and mode flags -/
 
 /-- The Controller's teamwork slot (Controller.teamwork / activeMode / isTeamworkActive,
-teamwork.go L79-83). `teamworkActive` mirrors `snap.Active && activeMode == "teamwork"`.
+teamwork.go L81-85). `teamworkActive` mirrors `snap.Active && activeMode == "teamwork"`.
 `swarmActive` mirrors `activeMode == "swarm"` (mutually exclusive via deactivateOtherModes,
-teamwork.go startTeamwork L131). NOTE: `swarmActive` is kept even though no transition in
+teamwork.go startTeamwork L137). NOTE: `swarmActive` is kept even though no transition in
 this teamwork-only model sets it true: the T5 swarm slice needs the flag, and deleting it
 here would force a State change in T5. It is inert in every teamwork trace. -/
 structure OrchestratorSlot where
@@ -75,7 +75,7 @@ structure OrchestratorSlot where
 
 /-! ## Task board -/
 
-/-- Task board statuses (team_task_update status enum, teamwork.go L621). -/
+/-- Task board statuses (team_task_update status enum, teamwork.go L627). -/
 inductive TaskStatus where
   | Pending
   | InProgress
@@ -253,7 +253,7 @@ def orchestratorAlive (s : State) : Bool :=
 
 /-! ## Board / gate / objective predicates (mirror Go evaluation logic) -/
 
-/-- Go guard (teamwork.go team_task_update, ~L649-664): marking a task done is rejected while
+/-- Go guard (teamwork.go team_task_update, ~L655-670): marking a task done is rejected while
 any *existing* dependency task is not done. Note the faithful quirk: dependencies that name
 a nonexistent task id are ignored by Go's inner loop, so the model ignores them too. -/
 def depsSatisfied (tasks : List Task) (t : Task) : Bool :=

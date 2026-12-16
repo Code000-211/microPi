@@ -21,7 +21,7 @@ Theorem map (each is a `Swarm.step` consequence, not a hand-waving assertion):
 - `SwarmModeExclusivity`     — no swarm transition can activate teamwork; pairs
                                with T2's `startTeamworkGuard = !teamworkActive`
                                (Teamwork/Model/Transition.lean L308) and Go's
-                               deactivateOtherModes (state.go L335-354).
+                               deactivateOtherModes (state.go L337-356).
 -/
 import Swarm.Model
 import Swarm.Invariants
@@ -522,7 +522,7 @@ theorem SwarmAuditorBeforeSynthesis (s s' : State) (h : Swarm.step s .Synthesize
 `teamworkActive` is false before a guarded swarm step, it is false after. This
 is the swarm-side mirror of T2's `startTeamworkGuard = !teamworkActive`
 (Teamwork/Model/Transition.lean L308) and of Go's `deactivateOtherModes`
-(state.go L335-354): the two mode flags are never simultaneously active. -/
+(state.go L337-356): the two mode flags are never simultaneously active. -/
 theorem SwarmModeExclusivity (s s' : State) (e : Event)
     (h : Swarm.step s e s') (hmutual : s.orchestrator.teamworkActive = false) :
     s'.orchestrator.teamworkActive = false := by

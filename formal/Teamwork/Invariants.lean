@@ -156,7 +156,7 @@ consequence under explorer under-approximation A3 (no worktree-registration even
 an open follow-up GAP, not a verified property.
 
 SPEC HARDENING — NOT A GO GUARANTEE (board N11): Go's merge tool enforces NO ledger check
-in code; the unanimous 3-role rule is prompt-level only (`skip_verify`, teamwork.go L756).
+in code; the unanimous 3-role rule is prompt-level only (`skip_verify`, teamwork.go L762).
 The model's `mergeGuard` promotes the rule to a hard guard; this invariant must not be
 transcribed as a property of the Go implementation. -/
 def GateUnanimity (s : State) : Prop :=
@@ -169,22 +169,22 @@ def gateUnanimityB (s : State) : Bool :=
 /-! ## 6. DependencySafeDone -/
 
 /-- **DependencySafeDone**: every task marked Done has all of its EXISTING dependencies
-Done (the team_task_update guard, teamwork.go ~L649-664; nonexistent dependency ids are
+Done (the team_task_update guard, teamwork.go ~L655-670; nonexistent dependency ids are
 faithfully ignored — Go's inner loop skips them).
 
 FALSENA / relativization: preservation is stated RELATIVIZED in `Proofs.lean` (invariant
 OR an explicit witness event). The Go-reachable Done-marking paths are TWO:
 - `TaskUpdate` demoting a Done dependency back to Pending/InProgress: non-Done status
-  updates are unguarded (teamwork.go ~L649-664), which un-Dones-safe a Done dependent
+  updates are unguarded (teamwork.go ~L655-670), which un-Dones-safe a Done dependent
   (this also discharges the invariant's premise);
 - `MergeWorktree` with a task id: `mergeWorktree` marks the task Done through Go's
-  `updateTaskStatus`, which applies NO dependency guard (call site teamwork.go ~L834,
-  function ~L840-859) — modeled and documented in Transition.lean.
+  `updateTaskStatus`, which applies NO dependency guard (call site teamwork.go ~L840,
+  function ~L846-865) — modeled and documented in Transition.lean.
 These two are Go-faithful quirks (BugLedger material). The third witness disjunct,
 `TaskCreate` of an already-Done task with unsatisfied dependencies
 (`taskCreateGuard` checks only active ∧ fresh id), is a MODEL-ONLY allowance: Go's
-`team_task_create` hardcodes Status "pending" (teamwork.go ~L595), so that tool never
-creates an already-Done task; only the /teamwork seed path (L138-149) can carry Done,
+`team_task_create` hardcodes Status "pending" (teamwork.go ~L601), so that tool never
+creates an already-Done task; only the /teamwork seed path (L144-155) can carry Done,
 and seeded tasks are dep-free (PlanStepSnapshot has no DependsOn —
 desktop_facade.go:200-204). The disjunct is kept for event-space completeness (a
 permissive superset with no Go guarantee); it is NOT a Go quirk or BugLedger item. -/
@@ -198,14 +198,14 @@ def dependencySafeDoneB (s : State) : Bool :=
 /-! ## 7. SentinelIsReadOnly -/
 
 /-- The mutating tool set of the sentinel guard (the six blocked names, teamwork.go
-L90-98) as a list, for computable checks. -/
+L92-105; bash_chain joins Go's set in 0.4.16, covered by .MutatingBash) as a list. -/
 def mutatingActions : List Action :=
   [.Edit, .Write, .PowerShell, .WriteStdin, .BashTty, .MutatingBash]
 
 /-- **SentinelIsReadOnly**: while a teamwork session is active, every Sentinel-role agent
 has every mutating tool call BLOCKED — i.e. `sentinelBlocked` (the mirror of Go's
-checkTeamworkSentinelToolCall, teamwork.go L85-102, including its isTeamworkActive()
-precondition L79-83) evaluates true for every such (agent, tool) pair. This is a pure
+checkTeamworkSentinelToolCall, teamwork.go L87-108, including its isTeamworkActive()
+precondition L81-85) evaluates true for every such (agent, tool) pair. This is a pure
 state-level property of the guard's inputs; the REACHABILITY content — a blocked call
 admits no transition at all — is `sentinel_blocked_no_step` in Proofs.lean, and
 preservation follows because no guarded step deactivates the session's role/agent data
@@ -232,7 +232,7 @@ guarded step (`restartSuccess` may only fire under `restartUnderCap`, so the inc
 lands at ≤ 3; every other step leaves the counter alone or resets it).
 
 SCOPE NOTE (BugLedger (e)): the cap counts only SUCCESSFUL Invokes in Go (Restarts++ at
-teamwork.go L453), so a repeated-Invoke-FAILURE loop keeps `restartCount = 0` and the cap
+teamwork.go L459), so a repeated-Invoke-FAILURE loop keeps `restartCount = 0` and the cap
 never engages — this invariant bounds the COUNTER, which is exactly Go's (buggy) `Restarts`
 field; the unbounded-attempt bug is a protocol finding, not an invariant violation. Also
 per N15: `restartDeactivated` does not bump the counter (Go updates neither slot nor
@@ -244,7 +244,7 @@ def WatchdogRestartsBounded (s : State) : Prop :=
 /-! ## 9. ModeExclusivity -/
 
 /-- **ModeExclusivity**: the teamwork and swarm modes are never active simultaneously
-(Go: `deactivateOtherModes`, teamwork.go startTeamwork L139). In this teamwork-only slice
+(Go: `deactivateOtherModes`, teamwork.go startTeamwork L137). In this teamwork-only slice
 no transition ever sets `swarmActive := true` (the flag is kept for T5's swarm slice,
 see the OrchestratorSlot doc in State.lean), so the invariant holds trivially today; it
 is stated and proven now so T5 inherits the preservation theorem when swarm transitions

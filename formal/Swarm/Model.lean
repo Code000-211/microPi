@@ -41,7 +41,7 @@ verified swarm.go line anchors):
           -> deactivateOtherModes("swarm"); L1064-1077 IN-PLACE requeue of the SAME
           unit id: Pending, Retries = 0, WorkerID/Error cleared; L1079-1083
           reactivate board + activeMode)
-- coding/workflows/state.go L335-354 deactivateOtherModes (mode exclusivity:
+- coding/workflows/state.go L337-356 deactivateOtherModes (mode exclusivity:
   switching modes tears down the previous one)
 - coding/workflows/goal.go L687-693 verdictPassed ("VERDICT: PASS"/"VERDICT: FAIL")
 - coding/workflows/config.go L22 DefaultSwarmMaxConcurrent = 6, L24
@@ -190,7 +190,7 @@ structure SwarmUnit where
 
 /-- Full /swarm protocol state: extends the verified Teamwork state so the
 mode flags (`orchestrator.teamworkActive` / `orchestrator.swarmActive`,
-mutually exclusive via deactivateOtherModes, state.go L335-354) and the agent
+mutually exclusive via deactivateOtherModes, state.go L337-356) and the agent
 list (which hosts swarm worker agents) are inherited unchanged.
 `swarmActive` mirrors `activeMode == "swarm" && board.Active`: Go keeps
 activeMode and board.Active as two flags but every swarm transition moves them
@@ -732,7 +732,7 @@ def failS1 : State := unitFailEffect demoS3 "u1" "w1"
 example : ¬ step failS1 .SynthesizeSwarm (synthesizeEffect failS1) :=
   fun h => absurd h.1 (by decide)
 
-/-- Mode exclusivity (deactivateOtherModes, state.go L335-354): with an active
+/-- Mode exclusivity (deactivateOtherModes, state.go L337-356): with an active
 teamwork session, StartSwarm is blocked (HARDENING — Go would tear teamwork
 down instead; deviation 4). -/
 def twActive : State :=

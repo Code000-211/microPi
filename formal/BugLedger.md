@@ -9,7 +9,7 @@
 
 ## Protocol Findings
 
-- (e) Watchdog restart cap bypassable by repeated Invoke failure (found in M2 model review, verified against source): watchdogTick increments Restarts only on successful mgr.Invoke (teamwork.go L453), so if Invoke fails repeatedly while the orchestrator is terminal/stalled, Restarts stays 0 and the maxTeamworkRestarts=3 cap (teamwork.go L414) never engages — an unbounded restart-attempt loop is reachable. Severity: medium.
+- (e) Watchdog restart cap bypassable by repeated Invoke failure (found in M2 model review, verified against source): watchdogTick increments Restarts only on successful mgr.Invoke (teamwork.go L459), so if Invoke fails repeatedly while the orchestrator is terminal/stalled, Restarts stays 0 and the maxTeamworkRestarts=3 cap (teamwork.go L420) never engages — an unbounded restart-attempt loop is reachable. Severity: medium.
   Severity consistency (M4 minor N44): (g-2b) rates the SAME cap-bypass mechanism
   high; the two ratings capture different facets of one defect — (e) rates the
   transient window (a zero-orchestrator session a later nudge may still heal),
@@ -17,7 +17,7 @@
   zero live orchestrators on an active session). (g-2b) high governs.
   The Lean model reproduces this (race-2 failure outcome: zero orchestrators while active, restarts stay 0). Suggested guard: increment Restarts (or a separate attempt counter) before Invoke, or stop retrying after N consecutive failures.
 
-Note for T6: merge-unanimity and victory-coverage guards in the Lean model are SPEC HARDENINGS, not Go code-level guarantees (team_merge_worktree skip_verify bypasses the verifier gate, teamwork.go L756; unanimity and coverage are prompt-level). Correspondence.md must mark them accordingly.
+Note for T6: merge-unanimity and victory-coverage guards in the Lean model are SPEC HARDENINGS, not Go code-level guarantees (team_merge_worktree skip_verify bypasses the verifier gate, teamwork.go L762; unanimity and coverage are prompt-level). Correspondence.md must mark them accordingly.
 
 ## Race Traces Surfaced by the T4 Bounded Explorer (formal/Teamwork/Explore.lean)
 
@@ -56,28 +56,28 @@ ledger.
 - (g) Race 2 — Kill-then-Invoke non-atomicity in the watchdog restart, three
   outcomes (model traces `race2S4`/`race2S5`/`race2S6`, each `step`-proved).
   Precondition (all outcomes): orchestrator stalled (teamwork.go watchdogTick
-  L297; progress suppression via HasRunningDescendants/blocked tasks).
-  - (g-2a) restartSuccess: old orchestrator killed (teamwork.go L437
+  L303; progress suppression via HasRunningDescendants/blocked tasks).
+  - (g-2a) restartSuccess: old orchestrator killed (teamwork.go L443
     `mgr.Kill(orchID)`) but its descendants are NOT reaped — the replacement
-    Invoke (teamwork.go L440-447) succeeds, slot moves to the new id and
-    Restarts++ (teamwork.go L450-453), while the old orch's children stay under
+    Invoke (teamwork.go L446-453) succeeds, slot moves to the new id and
+    Restarts++ (teamwork.go L456-459), while the old orch's children stay under
     a Terminal parent. Invariant: NoOrphans (relativized). Severity: medium.
-  - (g-2b) restartFailure: Invoke FAILS after the kill (teamwork.go L437 kill,
+  - (g-2b) restartFailure: Invoke FAILS after the kill (teamwork.go L443 kill,
     `if err != nil { return false }` immediately after the Invoke block) — zero
     live orchestrators while the session is still active, restarts stay 0. This
     is the trace behind ledger entry (e) (cap bypass): the maxTeamworkRestarts=3
-    cap (teamwork.go L414) never engages because Restarts++ only runs on
-    success (teamwork.go L453). Severity: high (liveness: active session with
+    cap (teamwork.go L420) never engages because Restarts++ only runs on
+    success (teamwork.go L459). Severity: high (liveness: active session with
     no orchestrator, unbounded retry loop).
   - (g-2c) restartDeactivated: Invoke succeeds but the session went inactive in
     the window — the replacement is killed immediately and the session
-    deactivated (teamwork.go L460-462 `if !stillActive { mgr.Kill(res.ID);
+    deactivated (teamwork.go L466-468 `if !stillActive { mgr.Kill(res.ID);
     return true }`); neither the slot nor restartCount is updated. Invariant:
     NoOrphans-adjacent (replacement killed post-Invoke); state signature:
     active=false, slot still names the dead old orchestrator. Severity: medium.
-  Go anchors: coding/workflows/teamwork.go L297 (watchdogTick), L414 (cap),
-  L437 (Kill), L440-447 (Invoke), L450-453 (stillActive/Restarts++),
-  L460-462 (!stillActive kill).
+  Go anchors: coding/workflows/teamwork.go L303 (watchdogTick), L420 (cap),
+  L443 (Kill), L446-453 (Invoke), L456-459 (stillActive/Restarts++),
+  L466-468 (!stillActive kill).
 
 - (h) Race 3 — message-at-boundary drain (model trace `race3S0..race3S2`,
   `step`-proved). Trace: StartTeamwork orch -> orch Idle ->
@@ -113,6 +113,6 @@ ledger.
   killSubtrees the orchestrator, so w1 (a child of the tree) goes Terminal with
   its pending inbox left in place. Invariant affected: NoOrphans (relativized).
   Severity: medium — same silent message loss as (i) via a different, equally
-  guarded path. Go anchors: coding/workflows/teamwork.go L493-517
-  (stopTeamwork), L510 (`mgr.Kill(orchID)`), cascade via
+  guarded path. Go anchors: coding/workflows/teamwork.go L499-524
+  (stopTeamwork), L516 (`mgr.Kill(orchID)`), cascade via
   coding/subagents/manager.go L1019/L1054 (collectDescendants).

@@ -92,6 +92,12 @@ private def isIdentChar (c : Char) : Bool :=
 
 private def isDigit (c : Char) : Bool := c >= '0' && c <= '9'
 
+/-- ASCII whitespace only, matching the Go parser's skipSpace (board N12
+minor 2): `Char.isWhitespace` is Unicode-aware and would accept exotic
+unicode spaces the Go parser rejects. -/
+private def isAsciiSpace (c : Char) : Bool :=
+  c == ' ' || (c >= '\t' && c <= '\r')
+
 private def bumpPos (p : Pos) (c : Char) : Pos :=
   if c = '\n' then { line := p.line + 1, col := 1 } else { p with col := p.col + 1 }
 
@@ -104,7 +110,7 @@ where
     match rest with
     | [] => ([], q)
     | ';' :: tail => go (List.dropWhile (· != '\n') tail) q
-    | c :: tail => if c.isWhitespace then go tail (bumpPos q c) else (rest, q)
+    | c :: tail => if isAsciiSpace c then go tail (bumpPos q c) else (rest, q)
 
 /-- Parse a string literal's content (the opening quote is already consumed).
 `openPos` is the opening quote's position (used for error reporting);
@@ -367,6 +373,12 @@ def errorCases : Array Case := #[
     expected := "parse error at line 1, column 1: invalid integer literal" },
   { name := "digits-then-letters"
     input := "12ab"
+    expected := "parse error at line 1, column 3: digits-then-letters" },
+  { name := "digits-then-hyphen"
+    input := "(1-2)"
+    expected := "parse error at line 1, column 3: digits-then-letters" },
+  { name := "digits-then-hyphen2"
+    input := "(5-3)"
     expected := "parse error at line 1, column 3: digits-then-letters" },
   { name := "trailing-garbage"
     input := "a b"

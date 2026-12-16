@@ -1,0 +1,391 @@
+/-
+Lean oracle exe (slice S10): `lake exe spec-oracle`.
+
+Evaluates every behavioral fixture in `fixtures/*.csexp` through the ACTUAL
+Lean model functions — the same ones `Fixtures.lean` uses at build time
+(`gateIterationPassed`, `anyGatePassed`, `depsSatisfied`, `restartCapReached`,
+`gateRecordGuard`/`gateRecord` from `Teamwork.Model`) — and writes canonical
+c-sexp outcome files to `fixtures/outcomes/<id>.csexp` using the Sexp
+canonical writer. Imports `Fixtures`, so building this exe first re-runs the
+S8 build-time corpus check.
+
+CLI convention (must run with `formal/` as the working directory; fixtures
+and outcomes are resolved relative to it, same as `Fixtures.lean`):
+
+  lake exe spec-oracle          regenerate: evaluate every fixture, verify its
+                                `(expected ...)` against the model, and write
+                                `fixtures/outcomes/<id>.csexp` (canonical form)
+  lake exe spec-oracle --check  verify: same evaluation, but compare the
+                                canonical outcome bytes against the committed
+                                outcome files; fail (non-zero exit) on a
+                                mismatch, a missing file, or an orphan outcome
+                                file. Writes nothing. This is the CI staleness
+                                gate (ORACLE_DESIGN.md §4: regenerate-and-diff).
+
+Outcome file shape (board note N10, pinned):
+
+  (result (claim <id>) (outcome <x>))
+
+where `<x>` is `true`/`false` for guard-probe fixtures (and for an event whose
+guard blocks), or the canonical sort form (`(State ...)`, `(Tasks ...)`, ...)
+for a deterministic transition's effect result, encoded per the fixture schema
+in `fixtures/README.md`. One outcome file per fixture id; files are committed.
+-/
+import Fixtures
+import Teamwork.Model.State
+import Teamwork.Model.Transition
+
+open Teamwork.Model
+
+namespace SpecOracle
+
+/-! ## Field helpers (same shapes as `Fixtures.lean`, which keeps them private) -/
+
+private partial def showT (t : Sexp.Sexp) : String :=
+  match t with
+  | .str s => s!"\"{s}\""
+  | .kw n => s!":{n}"
+  | .sym n => n
+  | .bool b => toString b
+  | .int n => toString n
+  | .list xs => "(" ++ String.join (xs.map (fun x => showT x ++ " ")).toList ++ ")"
+
+private def field (items : Array Sexp.Sexp) (name : String) : Except String Sexp.Sexp :=
+  match items.findIdx? (fun (t : Sexp.Sexp) => match t with | .kw n => n == name | _ => false) with
+  | some i =>
+      match (items[i+1]? : Option Sexp.Sexp) with
+      | some v => .ok v
+      | none => .error s!"field :{name} has no value"
+  | none => .error s!"missing required field :{name}"
+
+private def fieldStr (items : Array Sexp.Sexp) (name : String) : Except String String := do
+  match ← field items name with
+  | .str s => .ok s
+  | t => .error s!"field :{name}: expected a string, got {showT t}"
+
+private def fieldNat (items : Array Sexp.Sexp) (name : String) : Except String Nat := do
+  match ← field items name with
+  | .int n =>
+      match n.toNat? with
+      | some k => .ok k
+      | none => .error s!"field :{name}: negative integer {n}"
+  | t => .error s!"field :{name}: expected an integer, got {showT t}"
+
+private def fieldSym (items : Array Sexp.Sexp) (name : String) : Except String String := do
+  match ← field items name with
+  | .sym s => .ok s
+  | t => .error s!"field :{name}: expected a symbol, got {showT t}"
+
+private def ensure (cond : Bool) (msg : String) : Except String Unit :=
+  if cond then .ok () else .error msg
+
+private def subForm (items : Array Sexp.Sexp) (i : Nat) (name : String) : Except String Sexp.Sexp :=
+  match (items[i]? : Option Sexp.Sexp) with
+  | some (.list sub) =>
+      match (sub[0]? : Option Sexp.Sexp) with
+      | some (.sym n) =>
+          if n != name then .error s!"expected sub-form ({name} ...)"
+          else match (sub[1]? : Option Sexp.Sexp) with
+            | some b => .ok b
+            | none => .error s!"({name} ...): missing body"
+      | _ => .error s!"({name} ...): expected head symbol"
+  | _ => .error s!"missing sub-form ({name} ...)"
+
+-- `Fixtures.decodeGateRole`/`decodeVerdict` are private; the enum decoders for
+-- event arguments are pinned here identically to `fixtures/README.md`.
+private def decodeGateRole (s : String) : Except String GateRole :=
+  match s with
+  | "Reviewer" => .ok .Reviewer
+  | "Challenger" => .ok .Challenger
+  | "Auditor" => .ok .Auditor
+  | _ => .error s!"unknown GateRole symbol {s}"
+
+private def decodeVerdict (s : String) : Except String Verdict :=
+  match s with
+  | "Approve" => .ok .Approve
+  | "Clean" => .ok .Clean
+  | "Reject" => .ok .Reject
+  | "Fail" => .ok .Fail
+  | _ => .error s!"unknown Verdict symbol {s} (fixtures never emit PASS; see ORACLE_DESIGN.md)"
+
+/-! ## Encoders: model values → c-sexp terms (README field order and casing) -/
+
+private def roleName (r : Role) : String := match r with
+  | .Sentinel => "Sentinel" | .Orchestrator => "Orchestrator" | .Worker => "Worker"
+  | .Researcher => "Researcher" | .Architect => "Architect" | .Implementer => "Implementer"
+  | .Challenger => "Challenger" | .Verifier => "Verifier" | .Auditor => "Auditor"
+  | .Explorer => "Explorer"
+
+private def phaseName (p : Phase) : String := match p with
+  | .Running => "Running" | .Idle => "Idle" | .Terminal => "Terminal"
+
+private def taskStatusName (s : TaskStatus) : String := match s with
+  | .Pending => "Pending" | .InProgress => "InProgress" | .Review => "Review"
+  | .Done => "Done" | .Blocked => "Blocked"
+
+private def gateRoleName (r : GateRole) : String := match r with
+  | .Reviewer => "Reviewer" | .Challenger => "Challenger" | .Auditor => "Auditor"
+
+private def verdictName (v : Verdict) : String := match v with
+  | .Approve => "Approve" | .Clean => "Clean" | .Reject => "Reject" | .Fail => "Fail"
+
+/-- Option String encoding (README): `none` symbol or a bare quoted string. -/
+private def encodeOptStr (o : Option String) : Sexp.Sexp :=
+  match o with
+  | none => .sym "none"
+  | some s => .str s
+
+private def encodeStringList (xs : List String) : Sexp.Sexp :=
+  .list ((xs.map (fun s => Sexp.Sexp.str s)).toArray)
+
+private def encodeGateEntry (g : GateEntry) : Sexp.Sexp :=
+  .list #[.sym "GateEntry", .kw "milestone", .str g.milestone,
+    .kw "iteration", .int (Int.ofNat g.iteration),
+    .kw "role", .sym (gateRoleName g.role), .kw "verdict", .sym (verdictName g.verdict)]
+
+private def encodeTask (t : Task) : Sexp.Sexp :=
+  .list #[.sym "Task", .kw "id", .str t.id, .kw "status", .sym (taskStatusName t.status),
+    .kw "dependsOn", encodeStringList t.dependsOn, .kw "assignee", encodeOptStr t.assignee]
+
+private def encodeMessage (m : Message) : Sexp.Sexp :=
+  .list #[.sym "Message", .kw "sender", .str m.sender,
+    .kw "recipient", .str m.recipient, .kw "body", .str m.body]
+
+private def encodeAgent (a : Agent) : Sexp.Sexp :=
+  .list #[.sym "Agent", .kw "id", .str a.id, .kw "role", .sym (roleName a.role),
+    .kw "phase", .sym (phaseName a.phase), .kw "parent", encodeOptStr a.parent,
+    .kw "inbox", .list ((a.inbox.map encodeMessage).toArray),
+    .kw "worktree", encodeOptStr a.worktree]
+
+private def encodeOrchestratorSlot (o : OrchestratorSlot) : Sexp.Sexp :=
+  .list #[.sym "OrchestratorSlot", .kw "agent", encodeOptStr o.agent,
+    .kw "teamworkActive", .bool o.teamworkActive, .kw "swarmActive", .bool o.swarmActive]
+
+private def encodeObjective (o : Objective) : Sexp.Sexp :=
+  .list #[.sym "Objective", .kw "requirements", encodeStringList o.requirements,
+    .kw "covered", encodeStringList o.covered]
+
+private def encodeWatchdog (w : Watchdog) : Sexp.Sexp :=
+  .list #[.sym "Watchdog", .kw "restartCount", .int (Int.ofNat w.restartCount)]
+
+private def encodeWorktreeRec (w : WorktreeRec) : Sexp.Sexp :=
+  .list #[.sym "WorktreeRec", .kw "branch", .str w.branch,
+    .kw "subagentId", .str w.subagentId, .kw "merged", .bool w.merged]
+
+private def encodeState (s : State) : Sexp.Sexp :=
+  .list #[.sym "State", .kw "agents", .list ((s.agents.map encodeAgent).toArray),
+    .kw "orchestrator", encodeOrchestratorSlot s.orchestrator,
+    .kw "tasks", .list ((s.tasks.map encodeTask).toArray),
+    .kw "gateLedger", .list ((s.gateLedger.map encodeGateEntry).toArray),
+    .kw "objective", encodeObjective s.objective,
+    .kw "watchdog", encodeWatchdog s.watchdog,
+    .kw "worktrees", .list ((s.worktrees.map encodeWorktreeRec).toArray),
+    .kw "victoryConfirmed", .bool s.victoryConfirmed]
+
+/-- Encode an initial/expected sort value back into its c-sexp sort form. -/
+private def encodeSort (sv : Fixtures.SortVal) : Sexp.Sexp := match sv with
+  | .ledger ls => .list (#[Sexp.Sexp.sym "Ledger"] ++ (ls.map encodeGateEntry).toArray)
+  | .tasks ts => .list (#[Sexp.Sexp.sym "Tasks"] ++ (ts.map encodeTask).toArray)
+  | .watchdog wd => encodeWatchdog wd
+  | .state s => encodeState s
+
+/-! ## Evaluation: the real model functions -/
+
+private def requireLedger (sv : Fixtures.SortVal) (name : String) :
+    Except String (List GateEntry) :=
+  match sv with
+  | .ledger ls => .ok ls
+  | _ => .error s!"probe {name}: requires a (Ledger ...) initial sort"
+
+private def requireTasks (sv : Fixtures.SortVal) (name : String) :
+    Except String (List Task) :=
+  match sv with
+  | .tasks ts => .ok ts
+  | _ => .error s!"probe {name}: requires a (Tasks ...) initial sort"
+
+private def requireWatchdog (sv : Fixtures.SortVal) (name : String) :
+    Except String Watchdog :=
+  match sv with
+  | .watchdog wd => .ok wd
+  | _ => .error s!"probe {name}: requires a (Watchdog ...) initial sort"
+
+private def requireState (sv : Fixtures.SortVal) (name : String) :
+    Except String State :=
+  match sv with
+  | .state s => .ok s
+  | _ => .error s!"event {name}: requires a (State ...) initial sort"
+
+/-- Evaluate one fixture's probe/event through the real Lean model functions and
+return the outcome as a c-sexp term: `.bool` for guard probes and blocked
+events, the canonical sort form for a deterministic transition's effect
+(README "Expected"; N10 outcome shape). -/
+private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
+    (args : Array Sexp.Sexp) : Except String Sexp.Sexp :=
+  match evName with
+  | "gateIterationPassed" => do
+      let ls ← requireLedger sv evName
+      let ms ← fieldStr args "milestone"
+      let it ← fieldNat args "iteration"
+      pure (.bool (gateIterationPassed ls ms it))
+  | "anyGatePassed" => do
+      let ls ← requireLedger sv evName
+      let ms ← fieldStr args "milestone"
+      pure (.bool (anyGatePassed ls ms))
+  | "depsSatisfied" => do
+      let ts ← requireTasks sv evName
+      let tid ← fieldStr args "taskId"
+      let t ← match ts.find? (fun x => x.id == tid) with
+        | some x => .ok x
+        | none => .error s!"depsSatisfied: no task with id {tid}"
+      pure (.bool (depsSatisfied ts t))
+  | "restartCapReached" => do
+      let wd ← requireWatchdog sv evName
+      pure (.bool (restartCapReached { initialState with watchdog := wd }))
+  | n => do
+      -- Protocol event (Event constructor, capitalized): deterministic only.
+      let st ← requireState sv n
+      match n with
+      | "GateRecord" => do
+          let ms ← fieldStr args "milestone"
+          let it ← fieldNat args "iteration"
+          let rs ← fieldSym args "role"
+          let r ← decodeGateRole rs
+          let vs ← fieldSym args "verdict"
+          let v ← decodeVerdict vs
+          if gateRecordGuard st ms it r v = false then
+            -- README: an event whose guard blocks has no transition; the
+            -- outcome is `false`, never a sort form.
+            pure (.bool false)
+          else
+            pure (encodeState (gateRecord st ms it r v))
+      | _ => .error s!"unknown probe or event {n} (pinned set: README.md)"
+
+/-! ## Fixture driver -/
+
+/-- `(result (claim <id>) (outcome <x>))` — the pinned N10 outcome shape. -/
+def resultTerm (id : String) (outcome : Sexp.Sexp) : Sexp.Sexp :=
+  .list #[.sym "result",
+    .list #[.sym "claim", .sym id],
+    .list #[.sym "outcome", outcome]]
+
+/-- Run one fixture: parse the claim shape, decode `initial` with the shared
+`Fixtures` decoders, evaluate through the real model functions, and check the
+result against the fixture's own `(expected ...)` (canonical-term equality).
+Returns `(id, outcome term)` for the outcome file. -/
+def runFixtureOracle (t : Sexp.Sexp) : Except String (String × Sexp.Sexp) := do
+  let items ← match t with
+    | .list xs => .ok xs
+    | _ => .error "fixture must be a top-level list"
+  let _ ← match (items[0]? : Option Sexp.Sexp) with
+    | some (.sym "claim") => .ok ()
+    | some other => .error s!"expected head claim, got {showT other}"
+    | none => .error "empty list, expected head claim"
+  let _ ← ensure (items.size == 5)
+    s!"expected 5 elements (claim id initial event expected), got {items.size}"
+  let id ← match (items[1]? : Option Sexp.Sexp) with
+    | some (.sym n) => if n.isEmpty then .error "empty claim id" else .ok n
+    | _ => .error "claim id must be a symbol"
+  let initial ← subForm items 2 "initial"
+  let event ← subForm items 3 "event"
+  let expected ← subForm items 4 "expected"
+  let sortName ← match initial with
+    | .list xs =>
+        if xs.isEmpty then .error "initial: empty sort form"
+        else match (xs[0]? : Option Sexp.Sexp) with
+          | some (.sym n) => .ok n
+          | some _ => .error "initial: expected a sort form (SortName ...)"
+          | none => .error "initial: empty sort form"
+    | _ => .error "initial: expected a sort form (SortName ...)"
+  let sv ← Fixtures.decodeSort sortName initial
+  let (evName, args) ← match event with
+    | .list xs =>
+        if xs.isEmpty then .error "event: empty list"
+        else match (xs[0]? : Option Sexp.Sexp) with
+          | some (.sym n) => .ok (n, xs.extract 1 xs.size)
+          | some _ => .error "event head must be a symbol"
+          | none => .error "event: empty list"
+    | _ => .error "event: expected a list"
+  let outcome ← evalOutcome sv evName args
+  -- The fixture's own (expected ...) must agree with the model outcome; a
+  -- tampered or stale expected fails here (canonical-term equality).
+  let expectedBody ← match expected with
+    | .list #[.sym "outcome", body] => .ok body
+    | _ => .error "expected must be (outcome <x>)"
+  if Sexp.write outcome != Sexp.write expectedBody then
+    .error s!"model outcome does not match fixture expected: model {showT outcome}, expected {showT expectedBody}"
+  pure (id, outcome)
+
+/-- Evaluate every `fixtures/*.csexp` (sorted by path). Returns one entry per
+fixture: `(path, claim id, canonical outcome text)`. -/
+private def runCorpusOutcomes : IO (Array (System.FilePath × String × String)) := do
+  let entries ← (System.FilePath.mk "fixtures").readDir
+  let files := ((entries.filter (fun e => e.fileName.endsWith ".csexp")).map IO.FS.DirEntry.path)
+      |>.qsort (fun a b => a.toString < b.toString)
+  if files.isEmpty then
+    throw (IO.userError "spec-oracle: no *.csexp files in fixtures/ (run from formal/)")
+  let mut out : Array (System.FilePath × String × String) := #[]
+  for f in files do
+    let content ← IO.FS.readFile f
+    let t ← match Sexp.parse content with
+      | .error e => throw (IO.userError s!"{f}: parse error: {e}")
+      | .ok t => pure t
+    let (id, outcome) ← match runFixtureOracle t with
+      | .error e => throw (IO.userError s!"{f}: {e}")
+      | .ok r => pure r
+    out := out.push (f, id, Sexp.write (resultTerm id outcome))
+  pure out
+
+/-- Regenerate `fixtures/outcomes/<id>.csexp` for every fixture. -/
+def generateOutcomes : IO Unit := do
+  let results ← runCorpusOutcomes
+  IO.FS.createDirAll (System.FilePath.mk "fixtures" |>.join "outcomes")
+  for (_, id, text) in results do
+    let path := (System.FilePath.mk "fixtures" |>.join "outcomes") |>.join s!"{id}.csexp"
+    IO.FS.writeFile path text
+  IO.println s!"spec-oracle: wrote {results.size} outcome files to fixtures/outcomes/"
+
+/-- Verify the committed outcome files against regenerated outcomes; write
+nothing. Fails on a mismatch, a missing outcome file, or an orphan outcome
+file whose claim id is not in the fixture corpus. -/
+def checkOutcomes : IO Unit := do
+  let results ← runCorpusOutcomes
+  let outcomesDir := (System.FilePath.mk "fixtures" |>.join "outcomes")
+  let mut failures : Array String := #[]
+  let mut seen : Array String := #[]
+  for (f, id, text) in results do
+    seen := seen.push id
+    let path := outcomesDir |>.join s!"{id}.csexp"
+    if ← path.pathExists then
+      let committed ← IO.FS.readFile path
+      if committed != text then
+        failures := failures.push
+          s!"{path}: outcome is stale (Lean model outcome changed without a re-bless)"
+    else
+      failures := failures.push s!"{path}: missing outcome file for fixture {f}"
+  -- Orphan outcome files: no fixture claims them.
+  if ← outcomesDir.pathExists then
+    let dirEntries ← outcomesDir.readDir
+    for e in dirEntries do
+      if e.fileName.endsWith ".csexp" then
+        let id := String.Slice.toString (e.fileName.dropSuffix ".csexp")
+        if !(seen.contains id) then
+          failures := failures.push s!"{outcomesDir |>.join e.fileName}: orphan outcome (no fixture with claim id {id})"
+  if failures.isEmpty then
+    IO.println s!"spec-oracle: PASS ({results.size} outcomes match the Lean model)"
+  else
+    for msg in failures do
+      IO.println msg
+    IO.println s!"spec-oracle: FAIL ({failures.size} failures)"
+    throw (IO.userError "spec-oracle --check failed")
+
+end SpecOracle
+
+/-- CLI entry point (root `main` for `lake exe spec-oracle`). Run from
+`formal/`: no args regenerates `fixtures/outcomes/`, `--check` verifies the
+committed outcome files against the model (CI staleness gate). -/
+def main (args : List String) : IO Unit := do
+  match args with
+  | [] => SpecOracle.generateOutcomes
+  | ["--check"] => SpecOracle.checkOutcomes
+  | _ => throw (IO.userError
+      "usage: lake exe spec-oracle [--check]  (run from formal/; see the module docstring)")

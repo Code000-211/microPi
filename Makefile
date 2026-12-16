@@ -298,6 +298,52 @@ sdk-bundles-drift: ## Fail when a packed SDK bundle differs from its sources (re
 
 .PHONY: sdk-bundles sdk-bundles-drift generate divergences divergences-drift divergence-approve help-text highlight-grammars zone-names intl-tables windows-zones piglet-strip-ids piglet-strip-ids-drift piglet-strip-build piglet-strip-matrix piglet-strip-guard piglet-strip-tests changelog-unreleased changelog-check changelog-fold
 
+##@ Spec coverage
+
+# The formal/ Lean specs and the Go code keep each other honest through three
+# gates: formal/spec_manifest.csexp (the generated spec inventory, built from
+# the formal/Spec.lean registry, each claim carrying a scoped content hash),
+# TestSpecCoverage (the Go satisfies_lean_claim call sites diffed against that
+# manifest, plus runtime-catalog reconciliation), and spec-oracle-check (the
+# committed fixture outcomes diffed against the Lean model). The Lean targets
+# need elan's lake/lean: formal/README.md notes they are not on the default
+# PATH on the dev hosts, so the targets prepend ~/.elan/bin to PATH themselves.
+PIG_ELAN_BIN ?= $(HOME)/.elan/bin
+
+spec-manifest: ## Regenerate formal/spec_manifest.csexp from the formal/Spec.lean registry (deterministic; CI compares these bytes)
+	@export PATH="$(PIG_ELAN_BIN):$$PATH"; \
+	cd formal && lake build && lake exe spec-manifest
+
+spec-oracle: ## Regenerate formal/fixtures/outcomes/*.csexp by evaluating the fixtures through the Lean model (deterministic; CI compares these bytes)
+	@export PATH="$(PIG_ELAN_BIN):$$PATH"; \
+	cd formal && lake exe spec-oracle
+
+spec-oracle-check: ## Fail when a committed oracle outcome file is stale against the Lean model (regenerate with make spec-oracle)
+	@export PATH="$(PIG_ELAN_BIN):$$PATH"; \
+	cd formal && lake exe spec-oracle --check
+
+# The one-shot spec gate. Beyond the coverage test, it
+# regenerates the manifest and fails on drift (restoring the pre-run bytes, so
+# a failed gate never leaves a half-written artifact), and fails when a
+# committed oracle outcome is stale: on failure, run make spec-manifest /
+# make spec-oracle, review the diff, and commit it. spec-check owns the drift
+# checks so CI's manifest job can call the one target.
+spec-check: ## Spec-coverage gate: Go coverage test, manifest regen drift, and oracle outcome staleness (regenerate with make spec-manifest / make spec-oracle)
+	@go test -count=1 -run '^TestSpecCoverage$$' ./coding/workflows/
+	@set -eu; \
+	saved=$$($(MKTEMP)); \
+	cp formal/spec_manifest.csexp "$$saved"; \
+	trap 'rm -f "$$saved"' EXIT; \
+	$(MAKE) --no-print-directory spec-manifest; \
+	if ! cmp -s "$$saved" formal/spec_manifest.csexp; then \
+		cp "$$saved" formal/spec_manifest.csexp; \
+		echo "spec-check: formal/spec_manifest.csexp is stale; run make spec-manifest and commit the result" >&2; \
+		exit 1; \
+	fi
+	@$(MAKE) --no-print-directory spec-oracle-check
+
+.PHONY: spec-manifest spec-oracle spec-oracle-check spec-check
+
 ##@ Test and lint
 
 vet-native: ## Run native go vet, vet-tags checks, and tagged go vet

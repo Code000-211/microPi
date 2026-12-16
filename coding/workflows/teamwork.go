@@ -417,7 +417,7 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	}
 
 	// Enforce restart cap to avoid infinite restart loops on persistent failures.
-	if restarts >= maxTeamworkRestarts {
+	if restartCapReached(restarts) {
 		c.mu.Lock()
 		if c.teamwork != nil {
 			c.teamwork.snap.Active = false
@@ -665,7 +665,8 @@ func (c *Controller) makeTeamTaskUpdateTool(callerID string) extension.ToolDefin
 				if strings.EqualFold(c.teamwork.snap.Tasks[i].ID, strings.TrimSpace(input.ID)) {
 					t := &c.teamwork.snap.Tasks[i]
 					// µPi: guard against marking a task done while its dependencies are still unfinished.
-					if input.Status == "done" && len(t.DependsOn) > 0 {
+					if input.Status == "done" && !depsSatisfied(c.teamwork.snap.Tasks, *t) {
+						// Rebuild the unfinished list (same traversal as depsSatisfied) for the error message.
 						var unfinished []string
 						for _, depID := range t.DependsOn {
 							for _, other := range c.teamwork.snap.Tasks {
@@ -674,10 +675,8 @@ func (c *Controller) makeTeamTaskUpdateTool(callerID string) extension.ToolDefin
 								}
 							}
 						}
-						if len(unfinished) > 0 {
-							c.mu.Unlock()
-							return extension.AgentToolResult{}, fmt.Errorf("cannot mark task %s done while dependencies are unfinished: %s", t.ID, strings.Join(unfinished, ", "))
-						}
+						c.mu.Unlock()
+						return extension.AgentToolResult{}, fmt.Errorf("cannot mark task %s done while dependencies are unfinished: %s", t.ID, strings.Join(unfinished, ", "))
 					}
 					if input.Status != "" {
 						t.Status = input.Status

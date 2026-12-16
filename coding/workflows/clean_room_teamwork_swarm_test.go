@@ -14,6 +14,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
+	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
 func sessionTestCtx(sess *coding.Session) context.Context {
@@ -25,6 +26,7 @@ func sessionTestCtx(sess *coding.Session) context.Context {
 
 // µPi: guards the clean-room auditor role permissions (AllowTestBash, no file writes or nested subagents).
 func TestBuiltinAuditorRolePermissions(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "SW-AUDITOR-BEFORE-SYNTH:ba68c6724f38")
 	roles := subagents.BuiltinRoles()
 	aud, ok := roles["auditor"]
 	if !ok {
@@ -37,6 +39,8 @@ func TestBuiltinAuditorRolePermissions(t *testing.T) {
 
 // µPi: guards Sentinel sandbox against write_stdin and interactive bash(tty: true) bypasses (Blocker 4).
 func TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "TW-SENTINEL-READ-ONLY:44d933f5df16")
+	speccov.SatisfiesLeanClaim(t, "TW-SENTINEL-BLOCKED-NO-STEP:b8a173622b8c")
 	ctrl := &Controller{
 		activeMode: "teamwork",
 		teamwork: &teamworkState{
@@ -69,6 +73,7 @@ func TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY(t *testing.T) {
 // µPi: guards the clean-room 3-role adversarial verification gate (reviewer + challenger + auditor, unanimous PASS)
 // and case-insensitive milestone grouping + role-specific CLEAN validation.
 func TestTeamworkGateLedgerUnanimousThreeRoleGate(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "TW-GATE-UNANIMITY:463e0775edf9")
 	ledger := &TeamworkGateLedger{}
 
 	if eval := ledger.EvaluateMilestoneGate("M1", 1); eval.Passed || len(eval.BlockingReasons) != 3 {
@@ -166,6 +171,8 @@ func TestSwarmConfigMaxRetries(t *testing.T) {
 // µPi: guards clean-room /swarm lifecycle, board persistence, swarm_dispatch validation (L2),
 // swarm_collect premature/empty guards (Blocker 7, L1), and clean Dispose.
 func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "SW-SWARM-INV:11aac844d9a5")
+	speccov.SatisfiesLeanClaim(t, "SW-BOUNDED-CONCURRENCY:c86e3d4f2f96")
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "unit ok"}}
 	}, newFakeAskUI(), nil)
@@ -246,6 +253,7 @@ func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 // M2 (retry backoff respected in the same tick without double-increment),
 // B2 (second-wave dispatch after Wave 1 drain does not wedge scheduler), and B3 (active swarm replacement).
 func TestSwarmErrorRetryBackoffAndSecondWave(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "SW-RETRY-NO-DUPLICATE:19d6c5e2450a")
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly\nVERDICT: PASS"}}
 	}, newFakeAskUI(), nil)
@@ -608,6 +616,8 @@ func TestSharedAgentBoardTeamworkAndSwarm(t *testing.T) {
 
 // µPi: guards /swarm hardening — swarm_collect rejects failed units and rejects synthesis when auditor returns FAIL.
 func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "SW-FAILED-UNITS-BLOCK-COLLECT:efd521f61b5d")
+	speccov.SatisfiesLeanClaim(t, "SW-AUDITOR-BEFORE-SYNTH:ba68c6724f38")
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "Missing test coverage for edge case.\nVERDICT: FAIL"}}
 	}, newFakeAskUI(), nil)
@@ -650,6 +660,7 @@ func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
 
 // µPi: guards /teamwork hardening — team_victory_audit rejects open board tasks and watchdog nudges idle orchestrator.
 func TestTeamworkOpenTasksVictoryGuardAndIdleNudge(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "TW-DEPENDENCY-SAFE-DONE:0f5f882588bb")
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: VICTORY CONFIRMED"}}
 	}, newFakeAskUI(), nil)

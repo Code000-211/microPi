@@ -42,3 +42,58 @@ jobs:
           E2E_REQUIRE_BIN: "1"
           GOWORK: "off"
         run: go test -v -timeout 10m ./...
+
+  spec-gate:
+    # Spec coverage gate: regenerate the Lean spec manifest and fail on drift,
+    # fail when a committed oracle outcome file is stale against the Lean model,
+    # and run the Go coverage tests (satisfies_lean_claim call sites scanned
+    # against the manifest, plus runtime-catalog reconciliation). These steps
+    # call the underlying commands directly, not make targets: the Go steps
+    # need a fresh, serialized coverage catalog (SPEC_COV_CATALOG +
+    # SPEC_COV_FULL_SUITE) that the make targets do not set.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+      - name: Install elan with the pinned Lean toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          # $GITHUB_PATH only affects later steps; export it now so the
+          # elan invocation below finds the tool elan-init just installed.
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat formal/lean-toolchain)"
+      - name: Regenerate spec manifest, fail on drift
+        working-directory: formal
+        run: |
+          lake exe spec-manifest
+          cd ..
+          git diff --exit-code formal/spec_manifest.csexp
+      - name: Oracle outcomes not stale
+        working-directory: formal
+        # Fixtures.lean's build-time corpus check only runs when the olean is
+        # (re)built; lake does not track fixtures/*.csexp as build inputs. A
+        # fresh checkout always rebuilds it, and `spec-oracle --check`
+        # re-evaluates the fixtures at runtime regardless, so this is
+        # belt-and-suspenders for any cached-build runner.
+        run: |
+          rm -f .lake/build/lib/lean/Fixtures.olean
+          lake exe spec-oracle --check
+      - name: Go spec tests populate a fresh coverage catalog
+        # Serialized: one package per `go test` invocation. Running both
+        # packages in a single invocation lets the test binaries race, and the
+        # full-suite reconciliation below can then read a mid-flight catalog.
+        env:
+          SPEC_COV_CATALOG: ${{ runner.temp }}/pig-spec-coverage-catalog.jsonl
+        run: |
+          rm -f "$SPEC_COV_CATALOG"
+          go test -count=1 ./coding/workflows/
+          go test -count=1 ./coding/subagents/
+      - name: Go spec coverage full reconciliation
+        env:
+          SPEC_COV_CATALOG: ${{ runner.temp }}/pig-spec-coverage-catalog.jsonl
+          SPEC_COV_FULL_SUITE: "1"
+        run: go test -count=1 -run '^TestSpecCoverage$' ./coding/workflows/

@@ -1000,7 +1000,7 @@ The `TaskCreate` disjunct is a model-only allowance: Go's `team_task_create` har
 Status "pending" (teamwork.go ~L601), so that tool never creates an already-Done task;
 the only other creation path (the /teamwork seed steps, teamwork.go L144-155) can carry
 Done, but seeded tasks are dep-free (PlanStepSnapshot has no DependsOn —
-desktop_facade.go:200-204 — so `depsSatisfied` holds vacuously). The event is kept for
+desktop_facade.go:200-204 — so depsSatisfied holds vacuously). The event is kept for
 event-space completeness (permissive superset, no Go guarantee).
 
 Note the witness disjuncts are guard-agnostic: ANY `TaskCreate` / `TaskUpdate` /

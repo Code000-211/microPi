@@ -10,7 +10,7 @@ KNOWN GO RACES modeled as explicit interleavings (faithful supersets):
 1. Spawn-vs-TTL race        — `Event.SpawnVsTtlRace`    (manager.go runLoop, ~L1455-1489)
 2. Kill→Invoke non-atomicity — `WatchdogTick .Restart` outcomes + `Event.Kill` outcomes
                               (teamwork.go watchdogTick Kill/Invoke; manager.go Kill L1050)
-3. Message-at-boundary drain — `Event.DrainBoundaryMessage` (manager.go runLoop L1464-1474)
+3. Message-at-boundary drain — Event.DrainBoundaryMessage (manager.go runLoop L1464-1474)
 Each race is reachable by the concrete `#eval`/`example` traces at the bottom of this file.
 
 SCOPING NOTE FOR T3 (NoOrphans): the no-orphan invariants (NoOrphans, UniqueOrchestrator)
@@ -269,7 +269,7 @@ def watchdogNudgeGuard (s : State) : Bool :=
 
 /-- Go stall precondition (teamwork.go watchdogTick): a restart is only considered once the
 orchestrator is dead/absent, or idle past StallSec. Two progress signals SUPPRESS restart
-before the stall check: `hasBlockedTasks` and `HasRunningDescendants` (manager.go L285) on
+before the stall check: hasBlockedTasks and `HasRunningDescendants` (manager.go L285) on
 a live orchestrator cause an early return. The model approximates the StallSec time window
 as "phase = Idle" and models the suppression signals directly, so `hasRunningDescendants`
 and `hasBlockedTasks` are live parts of the guard, not dead code. -/
@@ -391,7 +391,7 @@ def nudgeEffect (s : State) : State :=
 /-- Watchdog restart, Invoke SUCCEEDED (teamwork.go watchdogTick L~426-446): kill the old
 orchestrator, spawn the replacement, bump restartCount.
 RACE 2a encoding: the old orchestrator's descendants are deliberately NOT reaped here. Go's
-`mgr.Kill(orchID)` cascades (manager.go L1050), but Kill→Invoke is non-atomic: any child
+`Kill` cascades (manager.go L1050), but Kill→Invoke is non-atomic: any child
 registered in the window (or surviving the cascade) is left running under a Terminal parent.
 The faithful superset keeps descendants alive on this path; the explicit `Kill` event models
 the reap-window choice nondeterministically. -/

@@ -4,18 +4,42 @@
 // documentation still resolves to the identifier it names.
 //
 // It scans formal/Correspondence.md, formal/BugLedger.md, and the comments in
-// formal/**/*.lean for cites of the shape `file.go Lnnn` or `file.go Lnnn-Lmmm`
-// (optionally with a leading backtick on the file name and an approximate
-// `~Lnnn` form excluded). For each cite it collects the backticked identifier
-// candidates from the same table cell (markdown tables) or the same line, then
-// resolves them against the working tree: the identifier must appear as a
-// whole word within Lnnn ± 10 lines; for ranges, within the range ± 10.
+// formal/**/*.lean for three cite formats:
 //
-// Cites with no identifier candidate in scope are reported as warnings, not
-// failures (v1 policy). Any cite whose identifier cannot be resolved, or whose
-// file does not exist, is a failure: the offending cite is printed and the
-// exit status is 1. This catches the 0.4.16-style drift where upstream line
-// numbers move but the spec text keeps citing the old anchors.
+//   - L-form:         file.go Lnnn(-Lmmm)?   (approximate ~Lnnn excluded)
+//   - embedded form:  `file.go fnName` Lnnn(-Lmmm)?
+//   - colon-form:     file.go:NNN(-NNN)?     (NNN/MMM continuations included)
+//
+// Identifier association (gate iter-1 fix): the identifier candidates of a
+// scope — one markdown table cell, one prose line, or one Lean comment line —
+// are associated to their nearest cite by text position, and every candidate
+// must then appear as a whole word within its own associated cite's window
+// (Lnnn ± 10; ranges by the window of the range). This replaces the old
+// cell-shared any-match, under which a cite could pass via an identifier that
+// belonged to a different cite in the same cell (e.g. `config.go L67-68`
+// passing via AuditorEnabled@L78). Because every candidate in a cite-bearing
+// scope is associated and checked, reverse coverage is inherent: an
+// identifier no cite resolves fails the run, named in the failure message.
+// Candidates are scoped to cells that hold cites, not whole table rows, so
+// Lean-theorem and test-name columns (which name non-Go symbols) are not
+// demanded to appear inside Go windows; Test-prefixed tokens are dropped as
+// line-anchor candidates (see identTokensIn).
+//
+// Bare-basename cites (no directory) must disambiguate: each identifier must
+// match within the window of exactly one same-basename file; a match in
+// several is a failure listing the candidates, never a union match. Cites
+// with no identifier candidate in scope are reported as warnings, not
+// failures (v1 policy); an ambiguous basename is noted in the warning text.
+//
+// Any cite whose identifier cannot be resolved, or whose file does not exist,
+// is a failure: the offending cite is printed and the exit status is 1. This
+// catches the 0.4.16-style drift where upstream line numbers move but the
+// spec text keeps citing the old anchors.
+//
+// Resolution is against the working tree, not `git show HEAD:<path>`: the
+// plan's "open the file at HEAD" wording is a conscious deviation, because
+// CI runs the checker on a clean checkout of HEAD, where the two coincide,
+// while working-tree resolution also catches uncommitted drift locally.
 //
 //	Usage: go run ./automation/ci/spec-anchors [-root <repo>]
 package main
@@ -33,21 +57,28 @@ import (
 
 const tolerance = 10
 
-// cite is one `file.go Lnnn(-Lmmm)?` occurrence found in a spec source.
+// cite is one Go line cite occurrence found in a spec source, with the
+// identifier candidates of its scope associated to it.
 type cite struct {
-	src      string   // repo-relative path of the citing file
-	line     int      // 1-based line number in the citing file
-	text     string   // the matched cite text, as written
-	path     string   // cited Go path, as written (bare basename or repo-relative)
-	lo, hi   int      // inclusive cited line range (hi == lo for single lines)
-	idents   []string // backticked identifier candidates in the same cell/line
-	checked  bool     // identifier resolution actually ran (false => warning-only)
-	resolved bool     // at least one identifier candidate resolved
+	src    string   // repo-relative path of the citing file
+	line   int      // 1-based line number in the citing file
+	text   string   // the matched cite text, as written
+	path   string   // cited Go path, as written (bare basename or repo-relative)
+	lo, hi int      // inclusive cited line range (hi == lo for single lines)
+	idents []string // identifier candidates associated to this cite (nearest-match)
 }
 
 type failure struct {
 	cite   cite
 	reason string
+}
+
+// runStats are the outcome counts of one checker run.
+type runStats struct {
+	total    int
+	checked  int
+	warnings []string
+	failures []failure
 }
 
 func main() {
@@ -60,62 +91,73 @@ func main() {
 		os.Exit(2)
 	}
 
-	cites, err := collect(root)
+	stats, err := run(root)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "spec-anchors:", err)
 		os.Exit(2)
 	}
+	for _, w := range stats.warnings {
+		fmt.Println(w)
+	}
+	for _, f := range stats.failures {
+		fmt.Printf("FAIL %s:%d: %s — %s\n", f.cite.src, f.cite.line, f.cite.text, f.reason)
+	}
+	fmt.Printf("spec-anchors: %d cites checked, %d identifier-resolved, %d warnings, %d failures\n",
+		stats.total, stats.checked, len(stats.warnings), len(stats.failures))
+	if len(stats.failures) > 0 {
+		os.Exit(1)
+	}
+}
+
+// run collects and resolves every cite under root. It performs no I/O beyond
+// reading the spec tree and the resolved Go files, so tests can drive it on
+// throwaway fixtures.
+func run(root string) (runStats, error) {
+	var stats runStats
+	cites, err := collect(root)
+	if err != nil {
+		return stats, err
+	}
+	stats.total = len(cites)
 
 	index, err := buildGoIndex(root)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "spec-anchors:", err)
-		os.Exit(2)
+		return stats, err
 	}
 
 	lineCache := map[string][]string{}
-	var failures []failure
-	warnings := 0
-	checked := 0
 	for i := range cites {
 		c := &cites[i]
-		candidates, err := resolveCandidates(root, index, c)
+		cands, err := resolveCandidates(root, index, c)
 		if err != nil {
-			failures = append(failures, failure{cite: *c, reason: err.Error()})
+			stats.failures = append(stats.failures, failure{cite: *c, reason: err.Error()})
 			continue
 		}
 		if len(c.idents) == 0 {
-			warnings++
-			fmt.Printf("WARN %s:%d: %s — no identifier in scope (warning only)\n", c.src, c.line, c.text)
+			if len(cands) > 1 {
+				stats.warnings = append(stats.warnings, fmt.Sprintf(
+					"WARN %s:%d: %s — no identifier in scope; ambiguous basename matches %d files: %s (warning only)",
+					c.src, c.line, c.text, len(cands), joinN(cands, 6)))
+			} else {
+				stats.warnings = append(stats.warnings, fmt.Sprintf(
+					"WARN %s:%d: %s — no identifier in scope (warning only)", c.src, c.line, c.text))
+			}
 			continue
 		}
-		checked++
-		c.checked = true
-		if findIdent(candidates, lineCache, c, root) {
-			c.resolved = true
+		stats.checked++
+		if _, err := resolveIdent(c, cands, root, lineCache); err != nil {
+			stats.failures = append(stats.failures, failure{cite: *c, reason: err.Error()})
 			continue
 		}
-		failures = append(failures, failure{
-			cite: *c,
-			reason: fmt.Sprintf("identifiers %v not found within %s in %d candidate file(s): %s",
-				c.idents, formatWindow(c), len(candidates), joinN(candidates, 4)),
-		})
 	}
 
-	sort.Slice(failures, func(i, j int) bool {
-		if failures[i].cite.src != failures[j].cite.src {
-			return failures[i].cite.src < failures[j].cite.src
+	sort.Slice(stats.failures, func(i, j int) bool {
+		if stats.failures[i].cite.src != stats.failures[j].cite.src {
+			return stats.failures[i].cite.src < stats.failures[j].cite.src
 		}
-		return failures[i].cite.line < failures[j].cite.line
+		return stats.failures[i].cite.line < stats.failures[j].cite.line
 	})
-	for _, f := range failures {
-		fmt.Printf("FAIL %s:%d: %s — %s\n", f.cite.src, f.cite.line, f.cite.text, f.reason)
-	}
-
-	fmt.Printf("spec-anchors: %d cites checked, %d identifier-resolved, %d warnings, %d failures\n",
-		len(cites), checked, warnings, len(failures))
-	if len(failures) > 0 {
-		os.Exit(1)
-	}
+	return stats, nil
 }
 
 // findRepoRoot locates the repository root: the -root flag if given, else the
@@ -209,32 +251,77 @@ func resolveCandidates(root string, index map[string][]string, c *cite) ([]strin
 	return cands, nil
 }
 
-// findIdent reports whether any identifier candidate appears as a whole word
-// within the cite's tolerance window in any candidate file.
-func findIdent(candidates []string, lineCache map[string][]string, c *cite, root string) bool {
+// resolveIdent checks the cite's associated identifiers against its candidate
+// files and returns the file the cite resolves to. Every identifier must
+// appear as a whole word within the cite's tolerance window; a bare-basename
+// cite must disambiguate to exactly one candidate (a match in several is an
+// ambiguous-basename failure, never a union match).
+func resolveIdent(c *cite, cands []string, root string, lineCache map[string][]string) (string, error) {
 	lo := c.lo - tolerance
 	if lo < 1 {
 		lo = 1
 	}
 	hi := c.hi + tolerance
+	if len(cands) == 1 {
+		lines := fileLines(cands[0], root, lineCache)
+		var missing []string
+		for _, ident := range c.idents {
+			if !matchRange(lines, lo, hi, ident) {
+				missing = append(missing, ident)
+			}
+		}
+		if len(missing) > 0 {
+			return "", fmt.Errorf("identifiers %v not found within %s in %s", missing, formatWindow(c), c.path)
+		}
+		return cands[0], nil
+	}
+	file := ""
 	for _, ident := range c.idents {
-		re := wordRe(ident)
-		for _, cand := range candidates {
-			lines := lineCache[cand]
-			if lines == nil {
-				data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(cand)))
-				if err != nil {
-					continue
-				}
-				lines = strings.Split(string(data), "\n")
-				lineCache[cand] = lines
+		var hits []string
+		for _, cand := range cands {
+			if matchRange(fileLines(cand, root, lineCache), lo, hi, ident) {
+				hits = append(hits, cand)
 			}
-			end := min(hi, len(lines))
-			for n := lo; n <= end; n++ {
-				if re.MatchString(lines[n-1]) {
-					return true
-				}
-			}
+		}
+		switch len(hits) {
+		case 0:
+			return "", fmt.Errorf("identifier %s not found within %s in any of %d %s candidate file(s): %s",
+				ident, formatWindow(c), len(cands), filepath.Base(c.path), joinN(cands, 4))
+		case 1:
+			file = hits[0]
+		default:
+			return "", fmt.Errorf("ambiguous basename %s: identifier %s matches %d candidate files within %s: %s",
+				c.path, ident, len(hits), formatWindow(c), joinN(hits, 6))
+		}
+	}
+	return file, nil
+}
+
+func fileLines(path, root string, lineCache map[string][]string) []string {
+	if lines, ok := lineCache[path]; ok {
+		return lines
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+	if err != nil {
+		lineCache[path] = nil
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	lineCache[path] = lines
+	return lines
+}
+
+// matchRange reports whether ident appears as a whole word in lines within
+// the inclusive [lo, hi] range.
+func matchRange(lines []string, lo, hi int, ident string) bool {
+	if lines == nil {
+		return false
+	}
+	re := wordRe(ident)
+	end := min(hi, len(lines))
+	for n := lo; n <= end; n++ {
+		if re.MatchString(lines[n-1]) {
+			return true
 		}
 	}
 	return false

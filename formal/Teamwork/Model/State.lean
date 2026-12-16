@@ -62,9 +62,9 @@ structure Agent where
 /-! ## Orchestrator slot and mode flags -/
 
 /-- The Controller's teamwork slot (Controller.teamwork / activeMode / isTeamworkActive,
-teamwork.go L81-85). `teamworkActive` mirrors `snap.Active && activeMode == "teamwork"`.
+teamwork.go L81-85). teamworkActive mirrors `snap.Active && activeMode == "teamwork"`.
 `swarmActive` mirrors `activeMode == "swarm"` (mutually exclusive via deactivateOtherModes,
-teamwork.go startTeamwork L137). NOTE: `swarmActive` is kept even though no transition in
+teamwork.go startTeamwork L137). NOTE: swarmActive is kept even though no transition in
 this teamwork-only model sets it true: the T5 swarm slice needs the flag, and deleting it
 here would force a State change in T5. It is inert in every teamwork trace. -/
 structure OrchestratorSlot where
@@ -198,7 +198,7 @@ def isTerminal (s : State) (id : String) : Bool :=
   | some .Terminal => true
   | _ => false
 
-/-- Direct children of `cur` (inst.parentID links, manager.go collectDescendants L1019). -/
+/-- Direct children of cur (inst.parentID links, manager.go collectDescendants L1019). -/
 def directChildren (agents : List Agent) (cur : String) : List Agent :=
   agents.filter (fun a => a.parent == some cur && a.id != cur)
 

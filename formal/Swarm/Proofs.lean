@@ -507,7 +507,7 @@ theorem SwarmRetryNoDuplicate (s s' : State) (uid : String)
 
 /-- **SwarmAuditorBeforeSynthesis.** The finalize path requires the auditor
 verdict Pass to have been recorded (swarm.go L895 gate; the auditor runs at
-L896-931; goal.go L687 `verdictPassed`). Extracted from `synthesizeGuard`. -/
+L896-931; goal.go L687 `verdictPassed`). Extracted from synthesizeGuard. -/
 theorem SwarmAuditorBeforeSynthesis (s s' : State) (h : Swarm.step s .SynthesizeSwarm s') :
     s.auditorPassed = some AuditorVerdict.Pass := by
   simp only [Swarm.step, Swarm.stepCase] at h

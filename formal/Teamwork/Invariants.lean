@@ -227,7 +227,7 @@ def sentinelIsReadOnlyB (s : State) : Bool :=
 /-! ## 8. WatchdogRestartsBounded -/
 
 /-- **WatchdogRestartsBounded**: the restart budget never exceeds the Go cap
-(`maxTeamworkRestarts = 3`, teamwork.go L25): `restartCount ≤ 3` is preserved by every
+(`maxTeamworkRestarts = 3`, teamwork.go L25): restartCount ≤ 3 is preserved by every
 guarded step (`restartSuccess` may only fire under `restartUnderCap`, so the increment
 lands at ≤ 3; every other step leaves the counter alone or resets it).
 

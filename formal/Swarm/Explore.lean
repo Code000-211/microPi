@@ -3,7 +3,7 @@ Bounded exploration of the µPi /swarm protocol model (Slice 5 / T5).
 
 This is a RUNNABLE SCRIPT, not a lake executable target. It is executed with:
 
-    cd formal && lake env lean formal/Swarm/Explore.lean
+    cd formal && lake env lean Swarm/Explore.lean
 
 It must NOT be wired into the root `formal/Explore.lean` executable (that file is
 owned by a different slice). T6 / final integration adds the single line
@@ -37,7 +37,7 @@ namespace Swarm
 /-- The two unit ids the exploration dispatches (swarm_dispatch L641-780). -/
 def groundUnits : List String := ["u1", "u2"]
 
-/-- The two worker ids the exploration dispatches to (mgr.Invoke L550-556). -/
+/-- The two worker ids the exploration dispatches to (mgr.Invoke L528-536). -/
 def groundWorkers : List String := ["w1", "w2"]
 
 /-! ## Computable successor relation (mirrors the `stepCase` guards) -/
@@ -137,7 +137,13 @@ def bfsGo (events : List Event) (maxStates : Nat) :
         let freshU := dedupStates fresh
         bfsGo events maxStates d freshU (visited ++ freshU)
 
-/-- All states reachable from `start` within `maxDepth` events (deduped). -/
+/-- All states reachable from `start` within `maxDepth` events (deduped).
+
+BOUNDED: the search is truncated by BOTH bounds — no state is expanded beyond
+`maxDepth` events, and expansion stops once the visited set reaches `maxStates`
+states (checked before each level's expansion). A result of length >= `maxStates`
+means the cap was HIT and the state set is TRUNCATED (not complete); callers must
+check `states.length >= maxStates` and print a truncation warning, as `run` does. -/
 def bfsReachable (start : State) (events : List Event) (maxDepth maxStates : Nat) :
     List State :=
   bfsGo events maxStates maxDepth [start] [start]
@@ -279,5 +285,5 @@ def run : IO Unit := do
 end Swarm
 
 /- Run the bounded exploration (this file is a script; `lake env lean
-formal/Swarm/Explore.lean` executes the top-level commands below). -/
+Swarm/Explore.lean` from `formal/` executes the top-level commands below). -/
 #eval Swarm.run

@@ -62,9 +62,9 @@ structure Agent where
 /-! ## Orchestrator slot and mode flags -/
 
 /-- The Controller's teamwork slot (Controller.teamwork / activeMode / isTeamworkActive,
-teamwork.go L86-90). `teamworkActive` mirrors `snap.Active && activeMode == "teamwork"`.
+teamwork.go L79-83). `teamworkActive` mirrors `snap.Active && activeMode == "teamwork"`.
 `swarmActive` mirrors `activeMode == "swarm"` (mutually exclusive via deactivateOtherModes,
-teamwork.go startTeamwork L139). NOTE: `swarmActive` is kept even though no transition in
+teamwork.go startTeamwork L131). NOTE: `swarmActive` is kept even though no transition in
 this teamwork-only model sets it true: the T5 swarm slice needs the flag, and deleting it
 here would force a State change in T5. It is inert in every teamwork trace. -/
 structure OrchestratorSlot where
@@ -75,7 +75,7 @@ structure OrchestratorSlot where
 
 /-! ## Task board -/
 
-/-- Task board statuses (team_task_update enum, teamwork.go L560). -/
+/-- Task board statuses (team_task_update status enum, teamwork.go L621). -/
 inductive TaskStatus where
   | Pending
   | InProgress
@@ -232,7 +232,7 @@ yet Terminal. Modeled as "phase ≠ Terminal" since Terminal collapses all close
 def hasNonTerminalDescendants (s : State) (id : String) : Bool :=
   (descendants s.agents id).any (fun cid => !isTerminal s cid)
 
-/-- Go manager.go HasRunningDescendants (L285-313): any descendant in StatusRunning.
+/-- Go manager.go HasRunningDescendants (L286-312): any descendant in StatusRunning.
 The teamwork watchdog uses this (NOT HasActiveDescendants) as a progress signal:
 `orchAlive && (hasBlockedTasks || HasRunningDescendants)` suppresses nudge/restart
 (teamwork.go watchdogTick). Used by `orchStalled` in Transition.lean. -/
@@ -253,7 +253,7 @@ def orchestratorAlive (s : State) : Bool :=
 
 /-! ## Board / gate / objective predicates (mirror Go evaluation logic) -/
 
-/-- Go guard (teamwork.go team_task_update, L583-597): marking a task done is rejected while
+/-- Go guard (teamwork.go team_task_update, ~L649-664): marking a task done is rejected while
 any *existing* dependency task is not done. Note the faithful quirk: dependencies that name
 a nonexistent task id are ignored by Go's inner loop, so the model ignores them too. -/
 def depsSatisfied (tasks : List Task) (t : Task) : Bool :=
@@ -264,7 +264,7 @@ def allTasksDone (s : State) : Bool := s.tasks.all (fun t => t.status == .Done)
 
 def hasOpenTasks (s : State) : Bool := !allTasksDone s
 
-/-- Mirrors TeamworkGateLedger.EvaluateMilestoneGate (teamwork_gates.go L52-105): unanimous
+/-- Mirrors TeamworkGateLedger.EvaluateMilestoneGate (teamwork_gates.go L56-111): unanimous
 3-role gate for (milestone, iteration) = reviewer APPROVE + challenger APPROVE + auditor
 CLEAN-or-APPROVE, with zero REJECT/FAIL among that milestone's entries. -/
 def gateIterationPassed (ledger : List GateEntry) (ms : String) (iter : Nat) : Bool :=
@@ -289,7 +289,7 @@ def objectiveCovered (o : Objective) : Bool :=
   o.requirements.all (fun r => o.covered.contains r)
 
 /-- Orphaned messages: inbox entries of Terminal agents. Go ground truth: once runLoop
-returns, the instance is deleted from mgr.instances (manager.go L1352) and its inbox is
+returns, the instance is deleted from mgr.instances (manager.go L1354) and its inbox is
 never drained again.
 
 TRANSITION-AGNOSTIC INVARIANT: `orphanedMessages` is nonzero exactly when some transition

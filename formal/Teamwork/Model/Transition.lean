@@ -10,7 +10,7 @@ KNOWN GO RACES modeled as explicit interleavings (faithful supersets):
 1. Spawn-vs-TTL race        — `Event.SpawnVsTtlRace`    (manager.go runLoop, ~L1455-1489)
 2. Kill→Invoke non-atomicity — `WatchdogTick .Restart` outcomes + `Event.Kill` outcomes
                               (teamwork.go watchdogTick Kill/Invoke; manager.go Kill L1050)
-3. Message-at-boundary drain — `Event.DrainBoundaryMessage` (manager.go runLoop L1464-1473)
+3. Message-at-boundary drain — `Event.DrainBoundaryMessage` (manager.go runLoop L1464-1474)
 Each race is reachable by the concrete `#eval`/`example` traces at the bottom of this file.
 
 SCOPING NOTE FOR T3 (NoOrphans): the no-orphan invariants (NoOrphans, UniqueOrchestrator)
@@ -169,7 +169,7 @@ def turnFinishGuard (s : State) (id : String) : Bool :=
 /-- manager.go runLoop L1455-1475: idle actor expires to Done only when
 `HasActiveDescendants` is false (µPi orphan-prevention hardening) AND the one-shot inbox
 drain found nothing (`select { case msg := <-inst.inbox: ... default: return }`,
-L1464-1473). The empty-inbox conjunct is faithful: a pending message makes the TTL branch
+L1464-1474). The empty-inbox conjunct is faithful: a pending message makes the TTL branch
 run the prompt and re-arm instead of exiting. Consequently the guarded TTL exit can NEVER
 orphan — the empty-inbox conjunct is precisely what excludes `IdleTtlExpiry` from the
 terminalization-with-non-empty-inbox characterization in `orphanedMessages`. -/
@@ -202,7 +202,7 @@ def inboxDrainGuard (s : State) (id : String) : Bool :=
 def taskCreateGuard (s : State) (task : Task) : Bool :=
   s.orchestrator.teamworkActive && !s.tasks.any (fun t => t.id == task.id)
 
-/-- team_task_update (teamwork.go L583-597): Done is rejected while any *existing*
+/-- team_task_update (teamwork.go ~L649-664): Done is rejected while any *existing*
 dependency is not Done. Non-Done statuses and assignee-only updates are unguarded. -/
 def taskUpdateGuard (s : State) (taskId : String) (status : Option TaskStatus) : Bool :=
   s.orchestrator.teamworkActive &&
@@ -217,13 +217,13 @@ def taskUpdateGuard (s : State) (taskId : String) (status : Option TaskStatus) :
 def gateRecordGuard (s : State) (_ms : String) (_iter : Nat) (role : GateRole) (verdict : Verdict) : Bool :=
   s.orchestrator.teamworkActive && (verdict != .Clean || role == .Auditor)
 
-/-- team_merge_worktree (teamwork.go L640+) requires an active, unmerged worktree; the
+/-- team_merge_worktree (teamwork.go L716) requires an active, unmerged worktree; the
 unanimous 3-role gate PASS for the milestone is the Phase-2 protocol rule
 (buildOrchestratorPrompt: "Only integrate via team_merge_worktree after unanimous 3-role
 gate PASS") promoted to a hard guard here.
 
 SPEC HARDENING — NOT A GO GUARANTEE: Go's merge tool enforces NO ledger check in code;
-the unanimous-gate rule is prompt-level only, and `skip_verify: true` (teamwork.go L728)
+the unanimous-gate rule is prompt-level only, and `skip_verify: true` (teamwork.go L756)
 further lets the orchestrator bypass the verifier subagent entirely. The guard below is a
 spec requirement T3/T4 may assume for the MODEL, but T6's correspondence matrix must not
 transcribe "merge implies unanimous gate" as a property of the Go implementation. -/
@@ -234,7 +234,7 @@ def mergeGuard (s : State) (subagentId : String) (ms : String) (iter : Nat) : Bo
      | some w => !w.merged) &&
     gateIterationPassed s.gateLedger ms iter
 
-/-- team_victory_audit (teamwork_gates.go L330+): early-reject while open tasks remain
+/-- team_victory_audit (teamwork_gates.go L338+): early-reject while open tasks remain
 (`open_tasks` guard) and the task-spec requirement: confirm only when all requirements are
 covered by the objective coverage set (accumulated by `RequirementCovered`).
 
@@ -365,7 +365,7 @@ def gateRecord (s : State) (ms : String) (iter : Nat) (role : GateRole) (verdict
       [{ milestone := ms, iteration := iter, role := role, verdict := verdict }] }
 
 /-- Clean squash-merge: mark the worktree merged and the optional task done via
-updateTaskStatus (teamwork.go L704-724), which — faithfully — applies NO dependency guard.
+updateTaskStatus (teamwork.go ~L840-861), which — faithfully — applies NO dependency guard.
 Go's ClearWorktree removes the record; the model keeps it with `merged := true` for the
 ledger/audit trail. -/
 def mergeWorktree (s : State) (subagentId : String) (taskId : Option String) : State :=
@@ -375,13 +375,13 @@ def mergeWorktree (s : State) (subagentId : String) (taskId : Option String) : S
   | none => s1
   | some tid => { s1 with tasks := s1.tasks.map (fun t => if t.id == tid then { t with status := .Done } else t) }
 
-/-- Victory confirmed (teamwork_gates.go L420-433): stop the watchdog, clear Active and
+/-- Victory confirmed (teamwork_gates.go ~L464-475): stop the watchdog, clear Active and
 activeMode. -/
 def victoryConfirm (s : State) : State :=
   { s with victoryConfirmed := true,
            orchestrator := { s.orchestrator with teamworkActive := false } }
 
-/-- nudgeTeamworkOrchestrator (teamwork.go L263-296): one wake-up message to the orchestrator
+/-- nudgeTeamworkOrchestrator (teamwork.go L228-261): one wake-up message to the orchestrator
 inbox; no-op when no orchestrator is registered. -/
 def nudgeEffect (s : State) : State :=
   match s.orchestrator.agent with
@@ -439,7 +439,7 @@ def startSuccess (s : State) (obj : Objective) (orchId : String) : State :=
           , orchestrator := { agent := some orchId, teamworkActive := true, swarmActive := false }
           , watchdog := { restartCount := 0 } }
 
-/-- stopTeamwork (teamwork.go L~470-500): deactivate and kill the orchestrator tree. -/
+/-- stopTeamwork (teamwork.go L493-518): deactivate and kill the orchestrator tree. -/
 def stopTeamworkEffect (s : State) : State :=
   let s1 := match s.orchestrator.agent with
             | none => s
@@ -508,7 +508,7 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
       s' = s
   | .InboxDrain id =>
       -- runLoop L1476-1488: consume the oldest message, run the prompt (phase Running),
-      -- re-arm the idle timer. The TTL-branch drain (L1464-1473) does the same consume and
+      -- re-arm the idle timer. The TTL-branch drain (L1464-1474) does the same consume and
       -- re-arms without exiting; the model conservatively marks the agent Running.
       (inboxDrainGuard s id = true) ∧ s' = inboxDrainEffect s id
   | .RequirementCovered req =>
@@ -516,20 +516,20 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
   | .SpawnVsTtlRace parentId childId childRole =>
       -- RACE 1 (Spawn-vs-TTL), anchor manager.go runLoop ~L1455-1489:
       --   `case <-idleTimer.C:` runs `HasActiveDescendants(inst.id)` (L1460), then the
-      --   one-shot inbox-drain `select { ... default: return }` (L1464-1473). A concurrent
+      --   one-shot inbox-drain `select { ... default: return }` (L1464-1474). A concurrent
       --   `mgr.Invoke` (Spawn) that registers a new child between that check and the deferred
-      --   close (instance deleted at L1352) is invisible to the check: the parent terminalizes
+      --   close (instance deleted at L1354) is invisible to the check: the parent terminalizes
       --   and the child is orphaned — Running under a Terminal parent. This event collapses
       --   that interleaving [check(no descendants) -> Spawn -> exit] into one transition
       --   (faithful superset; the ordinary Spawn + IdleTtlExpiry sequence remains available).
       (spawnVsTtlGuard s parentId = true) ∧
         s' = spawnAgent (setPhase s parentId .Terminal) childId childRole (some parentId)
   | .DrainBoundaryMessage agentId m =>
-      -- RACE 3 (message-at-boundary drain), anchor manager.go runLoop L1464-1473:
+      -- RACE 3 (message-at-boundary drain), anchor manager.go runLoop L1464-1474:
       --   the TTL branch drains the inbox exactly ONCE (`select { case msg := <-inst.inbox:
       --   ... default: return }`). A message arriving between the drain's empty observation
       --   and the runLoop's deferred exit lands in an inbox that is never read again: the
-      --   instance is deleted (L1352) and the message is orphaned from the Done parent.
+      --   instance is deleted (L1354) and the message is orphaned from the Done parent.
       --   This event collapses [drain-empty -> message arrives -> exit] into one transition.
       (drainBoundaryGuard s agentId m = true) ∧
         s' = appendMessage (setPhase s agentId .Terminal) agentId m
@@ -742,17 +742,17 @@ def inboxS2 : State := inboxDrainEffect inboxS1 "orch"
 example : step inboxS1 (.InboxDrain "orch") inboxS2 := ⟨by decide, by decide, rfl⟩
 #eval s!"inbox drain: pending before={inboxLen inboxS1 "orch"} after={inboxLen inboxS2 "orch"} phase {phaseStr inboxS1 "orch"}->{phaseStr inboxS2 "orch"}"
 -- While a message is pending, the idle-TTL exit is blocked (Go drains and re-arms instead,
--- manager.go L1464-1473). TRANSITION-AGNOSTIC (board N18/N20): inbox messages are orphaned
+-- manager.go L1464-1474). TRANSITION-AGNOSTIC (board N18/N20): inbox messages are orphaned
 -- exactly when some transition terminalizes an agent with a non-empty inbox (or appends to it
 -- during terminalization). This is NOT an exhaustive source enumeration — T4's explorer must
 -- BFS over `orphansIntroducedBetween` rather than trust a fixed list of orphan-causing events.
 #eval s!"idleExpiry guard with pending inbox = {idleExpiryGuard inboxS1 "orch"} (false = blocked)"
--- A Terminal agent's inbox is never drained (instance deleted, manager.go L1352):
+-- A Terminal agent's inbox is never drained (instance deleted, manager.go L1354):
 def inboxS3 : State := killAgent inboxS2 "orch"
 example : ¬ step inboxS3 (.InboxDrain "orch") inboxS3 :=
   fun h => absurd h.2.1 (by decide)
 
-/-! ### Finding 3: SendMessage refuses terminal recipients (hub.go L190-191) -/
+/-! ### Finding 3: SendMessage refuses terminal recipients (hub.go L188-191) -/
 
 def termS : State := killAgent sanityS1 "orch"
 #eval s!"sendMessage to Terminal recipient = {sendMessageGuard termS inboxMsg} (false = blocked); unknown recipient = {sendMessageGuard termS { sender := "w1", recipient := "ghost", body := "x" }}"

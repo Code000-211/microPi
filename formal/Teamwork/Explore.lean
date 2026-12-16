@@ -744,7 +744,7 @@ def run : IO Unit := do
       | [] => pure ()
 
   -- Targeted trace verification: complete BFS over the reduced documented-trace
-  -- event surface (the main search above is cap-truncated at depth 4).
+  -- event surface (the main search above is truncated at depth 6 / 20000 states).
   let traceCap := 50000
   let traceMaxDepth := 8   -- sanityS7 (start->2 spawns->idle->task->update->gate) is depth 7
   let traceStates := bfsReachable initialState traceEvents traceMaxDepth traceCap

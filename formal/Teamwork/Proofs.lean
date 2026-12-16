@@ -997,8 +997,11 @@ documented on the `DependencySafeDone` definition in Invariants.lean):
   un-Dones-safe a Done dependent;
 - `MergeWorktree` with a task id, marking it Done through Go's unguarded `updateTaskStatus`.
 The `TaskCreate` disjunct is a model-only allowance: Go's `team_task_create` hardcodes
-Status "pending" (teamwork.go ~L595), so Go can never create an already-Done task; the
-event is kept for event-space completeness (permissive superset, no Go guarantee).
+Status "pending" (teamwork.go ~L595), so that tool never creates an already-Done task;
+the only other creation path (the /teamwork seed steps, teamwork.go L138-149) can carry
+Done, but seeded tasks are dep-free (PlanStepSnapshot has no DependsOn —
+desktop_facade.go:200-204 — so `depsSatisfied` holds vacuously). The event is kept for
+event-space completeness (permissive superset, no Go guarantee).
 
 Note the witness disjuncts are guard-agnostic: ANY `TaskCreate` / `TaskUpdate` /
 `MergeWorktree` step yields a witness regardless of guards or task state — the proof does

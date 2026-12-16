@@ -1,0 +1,353 @@
+# Correspondence Matrix — Lean Model ↔ Go Implementation ↔ Tests
+
+Final integration artifact (T6). Every claim below was verified against the
+real source at the cited lines during the T6 anchor sweep (§8); fixed anchors
+are marked ✎ with the correction recorded there. Go file line numbers refer
+to the tree at branch tip `formal/t6-docs-r2` (content-identical to the merged
+PiG for all Go files — T6 changes docs only).
+
+How to reproduce the machine-checked parts:
+
+```sh
+cd formal
+lake build                       # exit 0, zero warnings, zero sorry
+lake env lean Explore.lean       # BOTH explorations (Teamwork + Swarm), exit 0
+```
+
+---
+
+## 0. Acceptance checklist (Sentinel's list, item by item)
+
+1. **Every Go function named in a Lean doc comment maps to a Go test or is
+   flagged GAP** — §3 table; GAP rows are explicitly flagged.
+2. **Every theorem has a Go counterpart** — §1/§2 matrices map every top-level
+   theorem to its Go mechanism; where no Go *test* exists the row carries a
+   GAP flag (theorem↔Go-mechanism correspondence holds by construction of the
+   model headers; theorem↔Go-test coverage is the stricter item-1 question).
+3. **Every BugLedger entry has a Lean witness** — §6 cross-reference; entries
+   (a)–(d) are process/harness deviations with no Lean witness, marked N/A.
+4. **Every claimed correspondence holds at its cited line** — §8 anchor sweep
+   log (every `L\d+` anchor in `formal/**/*.lean`, `BugLedger.md`, and this
+   file checked; verdict per anchor).
+5. **Every requirement has ≥1 invariant, Go function, test, or explicit GAP
+   entry** — the 9 teamwork invariants + `sentinel_blocked_no_step` (§1), the
+   6 swarm targets + `SwarmInv` (§2), and the T4 bridges (§4) each carry a Go
+   mechanism and either a test or a GAP flag.
+6. **Every spec hardening is labeled** — §5 (HARDENING register).
+7. **Every deviation is labeled** — §6 register (teamwork + swarm 1–8).
+8. **All line anchors verified** — §8.
+9. **Zero sorry; build + explore exit 0** — §9.
+
+---
+
+## 1. Teamwork: invariants ↔ Lean ↔ Go ↔ tests
+
+Invariants as defined in `formal/Teamwork/Invariants.lean`; preservation
+theorems in `formal/Teamwork/Proofs.lean`. "Coverage class" states whether the
+property is (T) Lean proof + Go unit test, (P) Lean proof + code reading only
+(**GAP**: no Go test — bounded exploration is the only executable evidence
+beyond the proof), or (H) spec hardening (see §5).
+
+| Invariant | Lean theorem(s) | Go mechanism (anchor) | Go test | Coverage |
+|---|---|---|---|---|
+| NoOrphans (relativized) | `noOrphans_preservation`; witness `orphansIntroducedBetween` (Invariants.lean:56) | `manager.go` runLoop TTL guard L1460 (`HasActiveDescendants` L314-343), Kill cascade L1050-1058/L1019, hub message discard | `TestIdleParentWaitsForActiveDescendants` (guard side); `TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMerge` (kill tree) | T for the guard; **GAP** for the race/kill/stop orphan paths (BugLedger (f)/(h)/(i)/(j)) — Lean proof + `lake env lean Explore.lean` only |
+| UniqueOrchestrator | `uniqueOrchestrator_preservation` | `teamwork.go startTeamwork` L123-199 (slot assignment), `watchdogTick` L297 | `TestTeamworkSentinelAndOrchestratorBoard` (workflows_test.go:601) | T |
+| NoEarlyIdle | `noEarlyIdle_preservation`, `noEarlyIdle_holds` | `manager.go` runLoop L1454-1489 (idle-TTL branch starts L1457; TTL exit gated by descendants) | `TestIdleParentWaitsForActiveDescendants` | T |
+| SentinelIsReadOnly | `sentinelIsReadOnly_preservation` | `teamwork.go checkTeamworkSentinelToolCall` L85-102, blocked set L90-98, `IsSafeReadOnlyBash` L97 | `TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY`; `TestAuditTier2_ReadOnlyGuardBypassVectors` | T |
+| sentinel_blocked_no_step (T3) | `sentinel_blocked_no_step` (Proofs.lean:734) | same as SentinelIsReadOnly (blocked tool calls produce no `step`) | same as SentinelIsReadOnly | T |
+| ModeExclusivity | `modeExclusivity_preservation` | `state.go deactivateOtherModes` L335-354; `teamwork.go startTeamwork` L131 | — | **GAP** (P): Lean proof + code reading; no direct Go test of mode teardown |
+| GateUnanimity | `gateUnanimity_preservation` (Proofs.lean:818) | `teamwork_gates.go` L246-250 (CLEAN⇒auditor well-formedness only) | `TestTeamworkGateLedgerUnanimousThreeRoleGate` | **H** (§5) + T for the well-formedness part only |
+| RequirementsCovered | `requirementsCovered_preservation` | none at code level (auditor-LLM prompt only) | — | **H** (§5) + **GAP** |
+| DependencySafeDone | `dependencySafeDone_preservation` | `teamwork.go team_task_update` dependency guard ~L649-664 | `TestTeamworkOpenTasksVictoryGuardAndIdleNudge` §4 (clean_room_teamwork_swarm_test.go:724-735) | T |
+| WatchdogRestartsBounded | `watchdogRestartsBounded_preservation` | `teamwork.go watchdogTick` L297, cap L413-432 (`Restarts < maxTeamworkRestarts` L414) | — | **GAP** (P): no Go test of the restart-cap path (the nudge and victory-gating paths of `watchdogTick` ARE directly tested — see §3); and BugLedger (e)/(g-2b) documents that the Go cap is bypassable by repeated Invoke failure (the model proves the *modeled* counter is bounded, not Go's attempt loop) |
+
+## 2. Swarm: targets ↔ Lean ↔ Go ↔ tests
+
+Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
+`formal/Swarm/Proofs.lean`; `SwarmInv_preserved`/`SwarmInv_initial`/
+`SwarmInv_reachable`).
+
+| Property | Lean theorem(s) | Go mechanism (anchor) | Go test | Coverage |
+|---|---|---|---|---|
+| SwarmInv (conjunction) | `SwarmInv_preserved`, `SwarmInv_initial`, `SwarmInv_reachable` | `swarm.go` status enum L44, cap L510, dedup L710-733, finalize gates L854-864 | lifecycle tests below | T via conjuncts |
+| SwarmBoundedConcurrency | `SwarmBoundedConcurrency` | `swarm.go` dispatch cap L510 (`runningCount >= maxConcurrent`), default `config.go` L22 | `TestSwarmLifecycleBoardAndSynthesis` | T |
+| SwarmNoOrphanedUnits | `SwarmNoOrphanedUnits` | `swarm.go` vanished-worker path L451-458, `SilentParent: true` L535, stop kill L283-315 | — | **GAP** (P) |
+| SwarmFailedUnitsBlockCollect | `SwarmFailedUnitsBlockCollect` | `swarm.go` µPi hardening L861-863 | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate` | T |
+| SwarmRetryNoDuplicate | `SwarmRetryNoDuplicate` | `swarm.go` in-place requeue L1064-1077 (same unit id, `Retries = 0`, WorkerID/Error cleared L1071-1072), dup-id rejection L710-733 | `TestSwarmErrorRetryBackoffAndSecondWave` | T |
+| SwarmAuditorBeforeSynthesis | `SwarmAuditorBeforeSynthesis` | `swarm.go` auditor L896-931 (`AuditorEnabled` L896, `InvokeAndWait` L915, `!verdictPassed -> REJECTED` L926-929), `goal.go verdictPassed` L687-693 | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate`; `TestBuiltinAuditorRolePermissions`; `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially` | T; **H** caveat: `AuditorEnabled` flag not modeled (deviation 7, §6) |
+| SwarmModeExclusivity | `SwarmModeExclusivity` | `swarm.go startSwarm` calls `deactivateOtherModes("swarm")` L228 (teardown, not refusal) | — | **H** (deviation 4 hardens to a blocking guard) + **GAP** (P) |
+
+## 3. Go functions named in Lean doc comments → Go tests (checklist item 1)
+
+| Go function (anchor) | Named in | Go test / GAP |
+|---|---|---|
+| `checkTeamworkSentinelToolCall` (teamwork.go L85-102) | State/Transition/Explore headers | `TestCheckTeamworkSentinelToolCallBlocksWriteStdinAndTTY` |
+| `IsSafeReadOnlyBash` (teamwork.go L97) | Invariants.lean | `TestIsSafeReadOnlyBash` |
+| `startTeamwork` (teamwork.go L123-199) | Transition.lean | `TestTeamworkSentinelAndOrchestratorBoard` |
+| `nudgeTeamworkOrchestrator` (teamwork.go L228-261) | Transition.lean | `TestTeamworkOpenTasksVictoryGuardAndIdleNudge` |
+| `stopTeamwork` (teamwork.go L493-518) | Transition.lean | **GAP** — no direct test |
+| `watchdogTick` (teamwork.go L297) | State/Transition headers | direct: `TestTeamworkOpenTasksVictoryGuardAndIdleNudge` (clean_room_teamwork_swarm_test.go:701 nudge path, :749 victory gating); **GAP** (scoped): restart-cap/race paths untested (model-only; BugLedger (e)/(g)) |
+| `team_task_create` (teamwork.go L~595) | State.lean | seed path exercised via `TestTeamworkSentinelAndOrchestratorBoard` |
+| `team_task_update` / `updateTaskStatus` (teamwork.go ~L649-664 / ~L840-861) | State/Transition headers | `TestTeamworkOpenTasksVictoryGuardAndIdleNudge` §4 |
+| `team_merge_worktree` (teamwork.go L716; `SkipVerify` guard L756) | Transition.lean | merge mechanics: `TestWorktreeCreateSquashMergeAndConflict`; tool-level `skip_verify` bypass: e2e `audit_tier2_test.go` executes `skip_verify:true` merges (:1298/:1318/:1774/:2111) but never asserts the bypass property — **GAP** (P) for the bypass itself (BugLedger Note-for-T6) |
+| `team_victory_audit` (teamwork_gates.go L338+) | Transition.lean | `TestTeamVictoryAuditOneShotAndReport` |
+| `parseVictoryAuditVerdict` | Transition.lean | `TestParseVictoryAuditVerdict` |
+| `EvaluateMilestoneGate` / gate-ledger guards (teamwork_gates.go L56-111, L246-250) | State/Invariants | `TestTeamworkGateLedgerUnanimousThreeRoleGate` |
+| team_auditor role permissions | Invariants.lean | `TestBuiltinAuditorRolePermissions` |
+| `HasActiveDescendants` (manager.go L314-343) | State/Transition headers | `TestIdleParentWaitsForActiveDescendants` |
+| `HasRunningDescendants` (manager.go L286-312) | Transition.lean | **GAP** — no direct test |
+| `Invoke` (manager.go L379) | Transition.lean | `TestSubagentLifecycleMailboxPersistenceAndLimits` |
+| `Kill` / `collectDescendants` (manager.go L1050-1058 / L1019) | BugLedger, Transition.lean | `TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMerge` |
+| runLoop idle-TTL region (manager.go L1454-1489; TTL branch L1457-1462) | Transition.lean races | basic TTL: `TestIdleParentWaitsForActiveDescendants`; race windows: **GAP** (BugLedger (f)/(h)) |
+| `SendMessage` terminal refusal (hub.go L188-191) | Transition.lean Finding 3 | `TestSubagentHubMailboxAndIdleWakeup` (hub_subagents_test.go:125-127): SendMessage to a killed (terminal) subagent must error — the L188 `IsTerminal` guard's refusal path |
+| `GitRepoRoot` / `CreateWorktreeIn` (worktree.go L79 / L95) | BugLedger (d) | `TestWorktreeCreateSquashMergeAndConflict`; silent ErrNotGitRepo fallthrough (manager.go:587-590): **GAP** (BugLedger (d)) |
+| `deactivateOtherModes` (state.go L335-354) | Swarm/Teamwork headers | no direct teardown assertion — `TestReenterPlanPreservesExternalDiskEdits` calls it incidentally (clean_room_teamwork_swarm_test.go:396, plan-mode setup, no teardown assertion); **GAP** (P) for the mode-teardown property |
+| `verdictPassed` (goal.go L687-693) | Swarm headers | `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially` |
+| `countSwarmUnits` (swarm.go L160) | Swarm headers | `TestSwarmSnapshotAndUIActions` |
+| `onSwarmBeforeSettle` (swarm.go L84-128) | Swarm headers | `TestSwarmBeforeSettleContinuationGuard` |
+| `startSwarm` (swarm.go L227-258) | Swarm headers | `TestSwarmLifecycleBoardAndSynthesis` |
+| `stopSwarm` (swarm.go L283-315) | Swarm headers | **GAP** — no direct test |
+| `ensureSwarmSchedulerRunning` (swarm.go L317-377) | Swarm headers | indirect via `TestSwarmLifecycleBoardAndSynthesis` |
+| `swarmTick` (swarm.go L384-612) | Swarm headers | `TestSwarmLifecycleBoardAndSynthesis` |
+| `failOrRetryUnit` (swarm.go L425-446) | Swarm headers | `TestSwarmErrorRetryBackoffAndSecondWave` |
+| `retrySwarmUnits` (swarm.go L1030-1100) | Swarm headers | `TestSwarmErrorRetryBackoffAndSecondWave` (second wave) |
+| `swarmDispatchTool` (swarm.go L641-780) | Swarm headers | `TestSwarmLifecycleBoardAndSynthesis`; intra-batch dup rejection: **GAP** |
+| `swarmCollectTool` (swarm.go L810-970) | Swarm headers | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate` |
+| `registerSwarmCommand` (swarm.go L973-1026) | Swarm headers | **GAP** — command routing untested |
+| `EffectiveMaxRetries` / swarm config (config.go L22/24/78-84) | Swarm headers | `TestSwarmConfigMaxRetries` |
+| swarm board tools | Swarm headers | `TestSharedAgentBoardTeamworkAndSwarm` |
+
+## 4. T4/T5 bridges
+
+| Item | Location | Go counterpart |
+|---|---|---|
+| `orphansIntroducedBetween` (transition-agnostic orphan witness) | Teamwork/Invariants.lean:56 | Catalogued by `Explore.lean` on every proved edge; EVIDENCE only — never a completeness claim (BugLedger header, N18/N20) |
+| `successors_sound` (Teamwork) | Teamwork/Explore.lean:415 | Model-soundness bridge: the BFS walks only edges `decide`-proved to be genuine `step` transitions; no Go runtime counterpart (it constrains the explorer, not Go) |
+| `successors_sound` (Swarm) | Swarm/Explore.lean:183 | same pattern as the Teamwork bridge |
+
+## 5. Spec hardening register (NOT Go code-level guarantees — N11)
+
+| Hardening | Where | Reality in Go |
+|---|---|---|
+| `GateUnanimity` (unanimous 3-role CLEAN gate) | Transition.lean guard; Invariants.lean:162 | Prompt-level rule; code enforces only CLEAN⇒auditor well-formedness (teamwork_gates.go L246-250) and ledger shape |
+| `RequirementsCovered` (victory ⇒ all requirements covered) | Transition.lean victoryGuard; Invariants.lean:136 | Auditor-LLM prompt instructions only; no code-level coverage check; `victoryConfirmed` follows the LLM's conclusion |
+| `mergeGuard` unanimity conjunct | Transition.lean:229 | `skip_verify: true` (teamwork.go L756) bypasses the verifier gate — BugLedger Note-for-T6 paragraph (entry (c) is the separate, anchor-free checkout-placement deviation) |
+| Swarm auditor before synthesis | Swarm/Invariants.lean | `AuditorEnabled` config flag (swarm.go L896) not modeled; when disabled Go skips the auditor entirely (deviation 7) |
+| `startSwarmGuard` blocking mode check | Swarm/Model.lean | Go *tears down* the other mode (swarm.go L228) instead of refusing (deviation 4) |
+
+## 6. Deviation register
+
+### Teamwork model deviations (per Model headers)
+
+1. The three documented GO races (Spawn-vs-TTL, Kill-then-Invoke,
+   message-at-boundary drain) are modeled as explicit interleaving events
+   (`SpawnVsTtlRace`, `WatchdogTick .Restart` — `WatchdogOutcome` {Nudge,
+   Restart, Stop} at Transition.lean:57-61/108, with the Kill-then-Invoke
+   outcome witnesses `restartSuccess`/`restartFailure`/`restartDeactivated` —
+   `DrainBoundaryMessage`); each is `decide`-proved a genuine `step` — they
+   are not extra behavior.
+2. `swarmActive` is an inert field in the teamwork-only model (kept for T5;
+   never set true in any teamwork trace — State.lean note).
+3. Nonexistent-dependency quirk: `taskUpdateGuard` ignores references to tasks
+   that do not exist (mirrors Go's loop over existing tasks).
+4. The explorer is an under-approximation A1–A4 (finite ground instance,
+   bounded depth/cap, reduced event surface, no worktree registration — A3
+   makes `mergeGuard` vacuous); soundness is carried by `successors_sound`.
+
+### Swarm deviations 1–8 (Swarm/Model.lean header, verbatim register)
+
+1. STATUS SET — `Retired` from the task design not modeled (dead constructor).
+2. RETRY — in-place requeue of the SAME unit id, Go-faithful (L1064-1077).
+3. AUDITOR VERDICT is run-level, cleared on every unit mutation (N29).
+4. MODE EXCLUSIVITY — model hardens Go's teardown to a blocking guard (**H**).
+5. ELIDED temporal/plumbing fields (ticker, backoff map, transcripts, ids
+   sanitization, B3 dispatch race).
+6. Teamwork delegation — workers live in the inherited `Teamwork.Model.State`.
+7. AUDITOR ENABLED flag not modeled (**H** caveat on SwarmAuditorBeforeSynthesis).
+8. DISPATCH INVOKE FAILURE — dispatch-time `mgr.Invoke` failure branch omitted
+   (under-approximation; the model's relation is strictly smaller than Go's;
+   `UnitFinish .WorkerError` models only post-start failures — wording made
+   precise in T6 per N41).
+
+## 7. BugLedger cross-reference (checklist item 3)
+
+| Entry | Lean witness |
+|---|---|
+| (a) harness worktree gap | N/A — process deviation, no model content |
+| (b) false completion claim | N/A — process deviation; motivates the victory-audit gate modeled by GateUnanimity |
+| (c) checkout-placement deviation | N/A — process deviation |
+| (d) CreateWorktreeIn CWD root cause | N/A for Lean (workspace creation not modeled); Go anchors verified in §8 |
+| (e) watchdog cap bypass | `race2S4`/`race2S5`/`race2S6` (Transition.lean) + `watchdogRestartsBounded_preservation` (bounded *counter*, Go attempt-loop unbounded) |
+| (f) Race 1 Spawn-vs-TTL orphan | `race1S0..race1S2` + `noOrphans_preservation` + `orphansIntroducedBetween` |
+| (g) Race 2 kill-then-Invoke (3 outcomes) | `race2S4`/`race2S5`/`race2S6` |
+| (h) Race 3 message-at-boundary drain | `race3S0..race3S2` + `orphanedMessages` |
+| (i) kill-with-pending-inbox orphan | `killOrphanS0..killOrphanS3` |
+| (j) stop-with-pending-inbox orphan | `stopOrphanS0..stopOrphanS3` |
+
+Severity note: (e) medium vs (g-2b) high for the same cap-bypass mechanism is
+reconciled inside BugLedger entry (e) (transient window vs unbounded-loop
+facet; (g-2b) high governs) per N44.
+
+## 8. Anchor sweep log (checklist items 4/8)
+
+Verdicts: ✔ verified as cited · ✎ fixed (old → new) · ⚑ historical note.
+All Go anchors re-verified line-by-line against source in the T6 worktree.
+
+### coding/workflows/teamwork.go
+- L17-23 (sentinel prompt), L25 (maxTeamworkRestarts), L85-102
+  (checkTeamworkSentinelToolCall), L90-98 (blocked set), L131-197 (startTeamwork
+  success), L297 (watchdogTick), L307-310 (stop branch), L346-355 (victory
+  stop), L413-432 (cap), L414, L437 (Kill), L440-447 (Invoke), L450-453
+  (stillActive/Restarts++), L453, L460-462 (!stillActive), L493-517/518
+  (stopTeamwork), L510 (mgr.Kill(orchID)), L595 (Status: "pending"), L621
+  (status enum), L649-664 (dependency guard), L716 (makeTeamMergeWorktreeTool),
+  L756 (`if !input.SkipVerify {`) — ✔ (L756 KEPT per N45/N46 — mislabel fix
+  per N50: the anchor lives in BugLedger's Note-for-T6 paragraph, not entry (c),
+  which is the anchor-free checkout-placement deviation; N40's L728 was the
+  JSON-schema line only)
+- ✎ State.lean: "L86-90" → L79-83 (isTeamworkActive); "startTeamwork L139" → L131
+  (deactivateOtherModes call)
+- ✎ State.lean: "team_task_update enum, L560" → L621 (status enum; L560 is the
+  create-schema title)
+- ✎ State.lean:256 + Transition.lean:205: "L583-597" → ~L649-664 (N30/N33)
+- ✎ Transition.lean:220: "L640+" → L716 (N30/N33)
+- ✎ Transition.lean:226 + Invariants.lean: "L728" → L756 (effective bypass guard)
+- ✎ Transition.lean:237: "L330+" → L338+ (makeTeamVictoryAuditTool)
+- ✎ Transition.lean:368: "L704-724" → ~L840-861 (updateTaskStatus; N30/N33)
+- ✎ Transition.lean:378: "L420-433" → ~L464-475 (victoryConfirmed at L469)
+- ✎ Transition.lean:384: "L263-296" → L228-261 (nudgeTeamworkOrchestrator)
+- ✎ Transition.lean:442: "L~470-500" → L493-518 (stopTeamwork)
+- ✎ BugLedger (g-2a) + anchor list: "L439-445" → L440-447 (Invoke call; N44 M5)
+
+### coding/workflows/teamwork_gates.go
+- L23-33, L23-43 (verdict/evaluation types), L56-111 (EvaluateMilestoneGate;
+  ✎ was cited L52-105, N50 — def L56, ends L111 incl. the Passed computation),
+  L246-250 (CLEAN⇒auditor), L339 — ✔
+- ⚑ L420-433 was cited for "victory confirmed"; actual confirmation block is
+  ~L464-475 — fixed in Transition.lean:378 (above)
+
+### coding/subagents/manager.go
+- L286 (HasRunningDescendants def; ✎ was cited L285, N50 — L285 is its doc
+  comment), L314-343/L316 (HasActiveDescendants), L379
+  (Invoke), L585 (CreateWorktreeIn w/ session CWD), L587-590 (silent
+  ErrNotGitRepo), L1019/L1054 (collectDescendants), L1050-1058 (Kill),
+  L1071-1112 (Preserve/ClearWorktree), L1313 (runLoop), L1354 (instance
+  removal), L1457-1462 (idle-TTL branch; ✎ was cited L1455-1462, N50 — L1455
+  is `case <-ctx.Done():`), L1460, L1455-1475, L1476-1488 (inbox wake) — ✔
+- ✎ Transition.lean (×3) + State.lean: "L1352" → L1354 (removal line)
+- ✎ Transition.lean (×6) + BugLedger (h): "L1464-1473" → L1464-1474; BugLedger
+  (h) "default: return at L1473" → "`default:` at L1473, `return` at L1474"
+  (N44 M5 off-by-one)
+
+### coding/subagents/worktree.go, internal/codingagent/jobs/hub.go
+- worktree.go L82, L96-99, L104-120 (BugLedger (d) body anchors) — ✔; defs are
+  GitRepoRoot L79 / CreateWorktreeIn L95 (§3 pairing fixed per N50)
+- hub.go L176-192 (SendMessage guard region) — ✔
+- ✎ Transition.lean:755: "L190-191" → L188-191 (terminal check at L188, refusal
+  return at L191)
+
+### coding/workflows/state.go, goal.go, config.go, desktop_facade.go
+- state.go L335-354 (deactivateOtherModes) — ✎ (was L335-353; function ends
+  L354, N50)
+- goal.go L687, L687-693 (verdictPassed) — ✎ (was L687-694; function ends L693,
+  N50)
+- config.go L22 (DefaultSwarmMaxConcurrent=6), L24 (DefaultSwarmMaxRetries=1),
+  L78-84 (AuditorEnabled default true) — ✔
+- desktop_facade.go L200-204 (PlanStepSnapshot has no DependsOn field) — ✔
+
+### coding/workflows/swarm.go
+- L33 (backoff), L44 (status enum), L50 (Retries), L60-61 (MaxConcurrent/
+  MaxRetries), L79 (maxSwarmSettleNudges), L84-128 (onSwarmBeforeSettle), L95,
+  L160, L227-258 (startSwarm; L228 deactivate, L232-233 default cap, L239
+  activeMode, L239-246 board init), L283-315 (stopSwarm; L293 Active=false,
+  L297 activeMode=""), L317-377 (scheduler), L384-612 (swarmTick; L402-405,
+  L408, L425-446 failOrRetryUnit; L426/L429/L432/L438, L447-504 reconcile;
+  L451-458 vanished; L462-475 error-StateDetail; L481 done; L493 Kill;
+  L496-502 failed→failOrRetry; L506-560 dispatch; L510 cap; L514 pending-only;
+  L537-540 Invoke-error; L543-548 stillActive; L550-551 status/WorkerID;
+  L556 Error clear; L563-597 merge; L591 allDrained), L641-780
+  (swarmDispatchTool; L696 active-session, L710-733 dedup, L712-719/L719-727
+  validation, L762-764 append), L810-970 (swarmCollectTool; L854-864 gates,
+  L856/L859/L861-863, L895-896 auditor, L915, L926-929, L932-951 finalize,
+  L944/L948), L1030-1100 (retrySwarmUnits; L1036/L1040 failed-only, L1045-1052
+  needDeactivate, L1064-1077 requeue incl. L1071-1072 clears, L1079-1083
+  reactivate) — ✔
+- ✎ Swarm/Model.lean:263: register-route "L1015" → L1019-1020 (default →
+  startSwarm); :293 "L1023-1026" → L1010-1011 (retry-failed); :316 "L1017-1019"
+  → L986-987 (stop)
+- ✎ Swarm/Model.lean:169-170: WorkerID "L457/L550-551" → L551 (single
+  assignment site); manual-retry clear "L1072" → L1071; "RETAINED on
+  done/failed" → retained on done only (hard-fail clears at L438)
+- ✎ Swarm/Model.lean:93/:461: "SilentParent, L556" → L535
+- ✎ Swarm/Explore.lean:40: "mgr.Invoke L550-556" → L528-536
+- ✎ Swarm/Model.lean deviation 8: "L536-539" → L537-540 (error branch) and
+  precision rewrite (N41)
+
+### formal/*.lean internal anchors
+- Teamwork/Explore.lean:747 "depth 4" ✎ → "depth 6 / 20000 states" (main
+  search `maxDepth := 6`, `maxStates := 20000`; N44)
+- Invariants.lean:150 PASS-then-REJECT BFS check ✎ → honest GAP note (not
+  implemented by T4 explorer; vacuous under A3; open follow-up; N44 minor)
+- Swarm/Explore.lean:6/:281 run command ✎ → `cd formal && lake env lean
+  Swarm/Explore.lean` (N39 — the old command double-prefixed `formal/`)
+- Swarm/Explore.lean bfsReachable docstring ✎ → now states both bounds and the
+  truncation contract (N41)
+- All remaining `L\d+` anchors in formal/**/*.lean, BugLedger.md, and this file:
+  swept; none left unverified.
+
+### M6 iter-2 corrections (N50 challenger findings, N53 addendum)
+- ✎ §1 GateUnanimity row: the phantom preservation-theorem name it cited (existed
+  only in this file, nowhere in formal/) removed; the real theorem
+  `gateUnanimity_preservation` (Proofs.lean:818) is cited (N50 M1).
+- ✎ §6 teamwork deviation 1: three phantom Kill-then-Invoke event constructor
+  names replaced by the real model surface — `WatchdogTick` with
+  `WatchdogOutcome` {Nudge, Restart, Stop} (Transition.lean:57-61/108) and the
+  restart outcome witnesses (N50 M2).
+- ✎ §1 sentinel row: `sentinel_blocked_no_step` anchor Proofs.lean:110 → 734
+  (N50 M3).
+- ✎ §3 watchdogTick row: false GAP reclassified — direct tests exist at
+  clean_room_teamwork_swarm_test.go:701/:749; GAP now scoped to the
+  restart-cap/race paths (§1 WatchdogRestartsBounded row scoped likewise)
+  (N50 M4).
+- ✎ §3 SendMessage row: false GAP reclassified —
+  hub_subagents_test.go:125-127 asserts the terminal-refusal error
+  (N50 M5).
+- ✎ §3/§5/§8/§9: BugLedger (c) mislabel fixed — L756 lives in the Note-for-T6
+  paragraph; entry (c) is the anchor-free checkout-placement deviation
+  (N50 minor).
+- ✎ §3 worktree.go pairing: GitRepoRoot L79 / CreateWorktreeIn L95 (N50 minor).
+- ✎ idle-TTL branch anchors: L1455-1462 → L1457-1462 in §1/§3/§8 and BugLedger
+  (f) (N50 minor).
+- ✎ EvaluateMilestoneGate: L52-105 → L56-111 (§3/§8, N50 minor).
+- ✎ incidental coverage acknowledged: deactivateOtherModes
+  (clean_room_teamwork_swarm_test.go:396) and e2e skip_verify:true merges
+  (audit_tier2_test.go:1298 et al.) — GAPs kept but scoped to the unasserted
+  properties (N50 minor).
+- ✎ off-by-one ranges: verdictPassed L687-693, HasRunningDescendants L286-312,
+  deactivateOtherModes L335-354 (N50 minor) — same stale values also fixed in
+  the Lean doc comments that cite them (comment-only): Swarm/Model.lean:44/46/
+  164/193/735, Swarm/Proofs.lean:24/525, Teamwork/Model/State.lean:235/267.
+- ✎ N53: formal/Teamwork/Proofs.lean and Invariants.lean doc comments no longer
+  claim "Go can never create an already-Done task" — reworded per N35
+  (team_task_create hardcodes pending at teamwork.go L595; only the /teamwork
+  seed path L138-149 can carry Done, and seeded tasks are dep-free:
+  PlanStepSnapshot has no DependsOn, desktop_facade.go:200-204). Comment-only;
+  no theorem statement touched.
+
+## 9. Verification (checklist item 9)
+
+- `grep -rn sorry formal --include=*.lean` → empty.
+- `cd formal && rm -rf .lake && lake build` → exit 0, zero warnings.
+- `cd formal && timeout 280 lake exe explore` → exit 0 (Teamwork exploration:
+  bounded BFS + trace-verification pass; Swarm exploration: `Swarm run` line in
+  the root driver; both print PASS and exit 0).
+- BugLedger.md: every Go anchor line-by-line verified (§8); the Note-for-T6
+  paragraph keeps L756 (N45/N46; N50 mislabel fix — entry (c) is the
+  anchor-free checkout-placement deviation). No absolute "Go can never create
+  an already-Done task" claim remains anywhere in formal/ (N53: the
+  Proofs.lean/Invariants.lean doc comments were reworded per N35 —
+  team_task_create hardcodes `pending` at teamwork.go L595; only the /teamwork
+  seed path L138-149 can carry Done, and seeded tasks are dep-free since
+  PlanStepSnapshot has no DependsOn field, desktop_facade.go:200-204).
+- All M6 iter-2 corrected anchors (§8 iter-2 block) re-verified against source
+  before commit.

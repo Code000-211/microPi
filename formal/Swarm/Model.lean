@@ -41,9 +41,9 @@ verified swarm.go line anchors):
           -> deactivateOtherModes("swarm"); L1064-1077 IN-PLACE requeue of the SAME
           unit id: Pending, Retries = 0, WorkerID/Error cleared; L1079-1083
           reactivate board + activeMode)
-- coding/workflows/state.go L335-353 deactivateOtherModes (mode exclusivity:
+- coding/workflows/state.go L335-354 deactivateOtherModes (mode exclusivity:
   switching modes tears down the previous one)
-- coding/workflows/goal.go L687-694 verdictPassed ("VERDICT: PASS"/"VERDICT: FAIL")
+- coding/workflows/goal.go L687-693 verdictPassed ("VERDICT: PASS"/"VERDICT: FAIL")
 - coding/workflows/config.go L22 DefaultSwarmMaxConcurrent = 6, L24
   DefaultSwarmMaxRetries = 1, L78-84 AuditorEnabled (default true)
 
@@ -90,7 +90,7 @@ gate can audit them):
 6. Teamwork delegation: worker agents live in the inherited
    Teamwork.Model.State.agents list; dispatch spawns them with
    `Teamwork.Model.spawnAgent` (role Worker, parent none — Go uses
-   SilentParent: true, L556) and completion/stop kill them with
+   SilentParent: true, L535) and completion/stop kill them with
    `Teamwork.Model.killAgent`. Hub membership itself (jobs.Manager) is outside
    the modeled state: a "worker vanished from hub" (L451-458) leaves the agent
    record untouched, exactly as the hub deletion leaves no board trace.
@@ -103,14 +103,24 @@ gate can audit them):
    not a Go code guarantee.
 8. DISPATCH INVOKE FAILURE (deliberate UNDER-approximation): the Go dispatch
    pass routes an `mgr.Invoke` error through `failOrRetryUnit` (swarm.go
-   L536-539) — the unit is retried or failed WITHOUT ever becoming Running.
+   L537-540) — the unit is retried or failed WITHOUT ever becoming Running.
    The model's `DispatchUnit`/`SchedulerTick` events model only the success
    branch (pending -> Running); the dispatch-time Invoke-failure branch is
-   omitted. This makes the model's transition relation strictly SMALLER than
-   Go's: any counterexample found in the model is a genuine Go behavior, but
-   the safety theorems constrain only the modeled surface, not the omitted
-   failure path (which is covered by the existing `UnitFinish` .WorkerError
-   retry/fail transitions once a worker did start).
+   omitted entirely. This makes the model's transition relation strictly
+   SMALLER than Go's: any counterexample found in the model is a genuine Go
+   behavior. Scope of the omission, stated precisely: `UnitFinish .WorkerError`
+   covers failures AFTER a worker started, so it does NOT cover the omitted
+   branch (the unit never reaches Running there); the omission only ever
+   REMOVES edges, so it cannot fabricate invariant violations (safety theorems
+   constrain the modeled surface only), but liveness-shaped defects on the
+   omitted path (compare the Teamwork watchdog cap-bypass, BugLedger (e)/
+   (g-2b)) are outside the model's scope.
+   The Go `failOrRetryUnit` behavior is modeled instead at the RUNNING stage
+   via `UnitFinish .WorkerError` (Go: the reconcile pass reads a completed
+   worker's error — swarm.go L462-475 error-prefixed StateDetail,
+   L496-502 failed/timed-out/killed — and calls `failOrRetryUnit`; the
+   dispatch-time stillActive guard is L543-548) — a different, later point in
+   the lifecycle.
 -/
 import Teamwork.Model.State
 import Teamwork.Model.Transition
@@ -151,7 +161,7 @@ inductive UnitOutcome where
   deriving DecidableEq, Repr
 
 /-- Independent-auditor verdict for a synthesis attempt. Go ground truth:
-verdictPassed (goal.go L687-694) — output contains "VERDICT: PASS" (and not
+verdictPassed (goal.go L687-693) — output contains "VERDICT: PASS" (and not
 "VERDICT: FAIL"). The auditor runs inside swarmCollectTool (swarm.go L896-931,
 AuditorEnabled default true, config.go L78-84); the model splits it into the
 predecessor event `RecordAuditorVerdict` so the ordering "audit before
@@ -166,8 +176,9 @@ inductive AuditorVerdict where
 workerId, retries, id) are elided per the header note 5: Title/Prompt/TypeName/
 Workspace/Model/ResultPath/Summary/Error/timestamps carry no protocol-invariant
 content. `workerId` is the `spawnedBy` link: the mgr.Invoke result id
-(swarm.go L457/L550-551), cleared on (auto-)retry (L429) and on manual retry
-(L1072); it is RETAINED on done/failed for the ledger trail, as in Go. -/
+(swarm.go L551 `u.WorkerID = res.ID`), cleared on (auto-)retry (L429), on
+hard-fail (L438), and on manual retry (L1071); it is RETAINED on done for the
+ledger trail, as in Go. -/
 structure SwarmUnit where
   id : String
   status : UnitStatus
@@ -179,7 +190,7 @@ structure SwarmUnit where
 
 /-- Full /swarm protocol state: extends the verified Teamwork state so the
 mode flags (`orchestrator.teamworkActive` / `orchestrator.swarmActive`,
-mutually exclusive via deactivateOtherModes, state.go L335-353) and the agent
+mutually exclusive via deactivateOtherModes, state.go L335-354) and the agent
 list (which hosts swarm worker agents) are inherited unchanged.
 `swarmActive` mirrors `activeMode == "swarm" && board.Active`: Go keeps
 activeMode and board.Active as two flags but every swarm transition moves them
@@ -260,7 +271,7 @@ def mapTeamwork (s : State) (f : Teamwork.Model.State → Teamwork.Model.State) 
 /-- Protocol events. Each constructor cites its Go anchor; see the file header
 for the full anchor table. -/
 inductive Event where
-  /-- `/swarm <objective>` (registerSwarmCommand L1015 -> startSwarm L227).
+  /-- `/swarm <objective>` (registerSwarmCommand default route L1019-1020 -> startSwarm L227).
   Config limits are event payload because Go reads them from config at start
   (L232-236). HARDENING: guard requires both mode flags false, while Go's
   startSwarm tears the previous mode down via deactivateOtherModes (L228) and
@@ -290,7 +301,7 @@ inductive Event where
   requires an active session, mutates nothing. The finalize path
   (swarm_collect with synthesis) is `SynthesizeSwarm`. -/
   | CollectUnits
-  /-- `/swarm retry-failed` (L1023-1026 -> retrySwarmUnits L1030): requeue the
+  /-- `/swarm retry-failed` (L1010-1011 -> retrySwarmUnits L1030): requeue the
   SAME failed unit IN PLACE (L1064-1077: Pending, Retries = 0, WorkerID/Error
   cleared) and reactivate an inactive board (L1079-1083). Go-faithful: no new
   unit id is ever minted (deviation 2). HARDENING: requires ¬teamworkActive
@@ -313,7 +324,7 @@ inductive Event where
   `Pass` to have been recorded (L895 anchor; verdictPassed goal.go L687).
   Effect: synthesized := true, board/activeMode cleared (L944/L948). -/
   | SynthesizeSwarm
-  /-- `/swarm stop` (L1017-1019 -> stopSwarm L283-315): deactivate
+  /-- `/swarm stop` (L986-987 -> stopSwarm L283-315): deactivate
   (board.Active = false L293, activeMode = "" L297) and kill running workers
   (L285-307). FAITHFUL QUIRK: unit statuses are NOT changed — running units
   stay "running" on an inactive board (Go never rewrites them). -/
@@ -447,7 +458,7 @@ def dispatchUnitsEffect (s : State) (ids : List String) : State :=
 
 /-- Dispatch one unit (tick step 2, L550-560): unit Pending -> Running with
 the fresh worker; the worker agent is spawned via the Teamwork effect
-(spawnAgent, role Worker, parent none — SilentParent, L556). N29: a unit
+(spawnAgent, role Worker, parent none — SilentParent, L535). N29: a unit
 mutation clears the recorded auditor verdict. -/
 def dispatchUnitEffect (s : State) (unitId : String) (workerId : String) : State :=
   let s1 := setUnit s unitId
@@ -721,7 +732,7 @@ def failS1 : State := unitFailEffect demoS3 "u1" "w1"
 example : ¬ step failS1 .SynthesizeSwarm (synthesizeEffect failS1) :=
   fun h => absurd h.1 (by decide)
 
-/-- Mode exclusivity (deactivateOtherModes, state.go L335-353): with an active
+/-- Mode exclusivity (deactivateOtherModes, state.go L335-354): with an active
 teamwork session, StartSwarm is blocked (HARDENING — Go would tear teamwork
 down instead; deviation 4). -/
 def twActive : State :=

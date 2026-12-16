@@ -147,11 +147,16 @@ only for the Auditor role (teamwork_gates.go L246-250, enforced by `gateRecordGu
 This is ledger WELL-FORMEDNESS, not a claim that every milestone iteration passes:
 `gateIterationPassed` can be un-passed by a later REJECT on the same (milestone,
 iteration), and a merge performed before such a REJECT stays merged (Go never retroactively
-unmerges). T4 note: BFS should check whether any guarded trace reaches a state with a
-recorded PASS for (ms, iter) followed by a REJECT for the same pair.
+unmerges). T4 note (GAP, honestly recorded in Correspondence.md): the T3 directive to have
+BFS check whether any guarded trace reaches a state with a recorded PASS for (ms, iter)
+followed by a REJECT for the same pair is NOT implemented by the T4 explorer — only the
+CLEAN⇒Auditor well-formedness companion is verified. The check is vacuous for the merge
+consequence under explorer under-approximation A3 (no worktree-registration event, so
+`mergeGuard` never fires), but the ledger-state check itself is implementable and remains
+an open follow-up GAP, not a verified property.
 
 SPEC HARDENING — NOT A GO GUARANTEE (board N11): Go's merge tool enforces NO ledger check
-in code; the unanimous 3-role rule is prompt-level only (`skip_verify`, teamwork.go L728).
+in code; the unanimous 3-role rule is prompt-level only (`skip_verify`, teamwork.go L756).
 The model's `mergeGuard` promotes the rule to a hard guard; this invariant must not be
 transcribed as a property of the Go implementation. -/
 def GateUnanimity (s : State) : Prop :=
@@ -178,8 +183,10 @@ OR an explicit witness event). The Go-reachable Done-marking paths are TWO:
 These two are Go-faithful quirks (BugLedger material). The third witness disjunct,
 `TaskCreate` of an already-Done task with unsatisfied dependencies
 (`taskCreateGuard` checks only active ∧ fresh id), is a MODEL-ONLY allowance: Go's
-`team_task_create` hardcodes Status "pending" (teamwork.go ~L595), so Go can never
-create an already-Done task. The disjunct is kept for event-space completeness (a
+`team_task_create` hardcodes Status "pending" (teamwork.go ~L595), so that tool never
+creates an already-Done task; only the /teamwork seed path (L138-149) can carry Done,
+and seeded tasks are dep-free (PlanStepSnapshot has no DependsOn —
+desktop_facade.go:200-204). The disjunct is kept for event-space completeness (a
 permissive superset with no Go guarantee); it is NOT a Go quirk or BugLedger item. -/
 def DependencySafeDone (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.status = .Done → depsSatisfied s.tasks t = true

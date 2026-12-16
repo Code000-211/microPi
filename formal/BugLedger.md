@@ -9,7 +9,13 @@
 
 ## Protocol Findings
 
-- (e) Watchdog restart cap bypassable by repeated Invoke failure (found in M2 model review, verified against source): watchdogTick increments Restarts only on successful mgr.Invoke (teamwork.go L453), so if Invoke fails repeatedly while the orchestrator is terminal/stalled, Restarts stays 0 and the maxTeamworkRestarts=3 cap (teamwork.go L414) never engages — an unbounded restart-attempt loop is reachable. Severity: medium. The Lean model reproduces this (race-2 failure outcome: zero orchestrators while active, restarts stay 0). Suggested guard: increment Restarts (or a separate attempt counter) before Invoke, or stop retrying after N consecutive failures.
+- (e) Watchdog restart cap bypassable by repeated Invoke failure (found in M2 model review, verified against source): watchdogTick increments Restarts only on successful mgr.Invoke (teamwork.go L453), so if Invoke fails repeatedly while the orchestrator is terminal/stalled, Restarts stays 0 and the maxTeamworkRestarts=3 cap (teamwork.go L414) never engages — an unbounded restart-attempt loop is reachable. Severity: medium.
+  Severity consistency (M4 minor N44): (g-2b) rates the SAME cap-bypass mechanism
+  high; the two ratings capture different facets of one defect — (e) rates the
+  transient window (a zero-orchestrator session a later nudge may still heal),
+  (g-2b) rates the worst-case consequence (the loop never re-spawns: permanent
+  zero live orchestrators on an active session). (g-2b) high governs.
+  The Lean model reproduces this (race-2 failure outcome: zero orchestrators while active, restarts stay 0). Suggested guard: increment Restarts (or a separate attempt counter) before Invoke, or stop retrying after N consecutive failures.
 
 Note for T6: merge-unanimity and victory-coverage guards in the Lean model are SPEC HARDENINGS, not Go code-level guarantees (team_merge_worktree skip_verify bypasses the verifier gate, teamwork.go L756; unanimity and coverage are prompt-level). Correspondence.md must mark them accordingly.
 
@@ -28,13 +34,17 @@ deliberately does not enumerate all orphan sources, and neither does this
 ledger.
 
 - (f) Race 1 — Spawn-vs-TTL orphan (Spawn interleaves with the idle-TTL exit).
-  Trace (model, Transition.lean `race1S0..race1S2`, each edge `decide`-proved
-  against `step`): StartTeamwork orch -> TurnFinish orch (orch Idle) ->
-  SpawnVsTtlRace orch->c1: the child is Spawned Running while the parent goes
+  Trace (model, Transition.lean `race1S0..race1S2`, each committed edge
+  `decide`-proved against `step`): StartTeamwork orch -> orch Idle ->
+  SpawnVsTtlRace orch->wLate: the child is Spawned Running while the parent goes
   Terminal, leaving a Running child under a Terminal parent
-  (`orphanedRunningChild`). The GUARDED TTL exit is blocked while a descendant
+  (`orphanedRunningChild`). Attribution note (M4 minor): `race1S1` is defined
+  via `setPhase` — the S0->S1 TurnFinish edge is `decide`-provable but is not a
+  committed example; and the committed race edge names the child `wLate`, while
+  the T4 explorer's ground instance uses `c1` for the same interleaving. The
+  GUARDED TTL exit is blocked while a descendant
   is alive (HasActiveDescendants check, manager.go L1460, inside the runLoop
-  idle-TTL branch L1455-1462), but an unguarded Spawn (Invoke, manager.go L379)
+  idle-TTL branch L1457-1462), but an unguarded Spawn (Invoke, manager.go L379)
   landing between that check and the instance removal (manager.go L1354) slips
   the child past it. Invariant affected: NoOrphans (relativized by
   `noOrphans_preservation`; witness `orphansIntroducedBetween`). Severity:
@@ -49,7 +59,7 @@ ledger.
   L297; progress suppression via HasRunningDescendants/blocked tasks).
   - (g-2a) restartSuccess: old orchestrator killed (teamwork.go L437
     `mgr.Kill(orchID)`) but its descendants are NOT reaped — the replacement
-    Invoke (teamwork.go L439-445) succeeds, slot moves to the new id and
+    Invoke (teamwork.go L440-447) succeeds, slot moves to the new id and
     Restarts++ (teamwork.go L450-453), while the old orch's children stay under
     a Terminal parent. Invariant: NoOrphans (relativized). Severity: medium.
   - (g-2b) restartFailure: Invoke FAILS after the kill (teamwork.go L437 kill,
@@ -66,20 +76,22 @@ ledger.
     NoOrphans-adjacent (replacement killed post-Invoke); state signature:
     active=false, slot still names the dead old orchestrator. Severity: medium.
   Go anchors: coding/workflows/teamwork.go L297 (watchdogTick), L414 (cap),
-  L437 (Kill), L439-445 (Invoke), L450-453 (stillActive/Restarts++),
+  L437 (Kill), L440-447 (Invoke), L450-453 (stillActive/Restarts++),
   L460-462 (!stillActive kill).
 
 - (h) Race 3 — message-at-boundary drain (model trace `race3S0..race3S2`,
-  `step`-proved). Trace: StartTeamwork orch -> TurnFinish orch (Idle) ->
+  `step`-proved). Trace: StartTeamwork orch -> orch Idle ->
   DrainBoundaryMessage: a "turn report" arrives at the exact TTL boundary of the
-  idle orchestrator; the one-shot boundary drain (manager.go L1464-1473,
+  idle orchestrator; the one-shot boundary drain (manager.go L1464-1474,
   `select { case msg := <-inst.inbox: ... default: return }`) processes at most
   one message, and a message landing in the window after the drain stays in the
   inbox of an instance that is removed at manager.go L1354 — never drained
-  again. Invariant affected: NoOrphans / `orphanedMessages` (terminal inbox
-  non-empty). Severity: medium — silent loss of a turn report; the parent never
+  again. Attribution note (M4 minor): as in (f), `race3S1` is defined via
+  `setPhase`; the TurnFinish edge to Idle is `decide`-provable but not a
+  committed example. Invariant affected: NoOrphans / `orphanedMessages`
+  (terminal inbox non-empty). Severity: medium — silent loss of a turn report; the parent never
   sees the completion message. Go anchors: coding/subagents/manager.go
-  L1464-1473 (one-shot drain, `default: return` at L1473), L1476-1488 (inbox
+  L1464-1474 (one-shot drain; `default:` at L1473, `return` at L1474), L1476-1488 (inbox
   wake branch), L1354 (instance removal).
 
 - (i) Kill-with-pending-inbox orphan (model trace `killOrphanS0..killOrphanS3`,

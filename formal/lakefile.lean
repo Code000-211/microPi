@@ -35,7 +35,8 @@ lean_exe «sexp-test» where
 
 /-- Spec coverage manifest generator: `lake exe spec-manifest` validates the
 `Spec.lean` registry against the Lean environment and writes
-`spec_manifest.json` (deterministic; drift-checked in CI). -/
+`spec_manifest.csexp` (canonical c-sexp + scoped content hashes;
+deterministic, drift-checked in CI). -/
 lean_exe «spec-manifest» where
   srcDir := "."
   root := `SpecManifest

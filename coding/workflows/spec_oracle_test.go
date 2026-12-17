@@ -425,8 +425,52 @@ func decodeOracleAutoresearchState(t *testing.T, fixtureID string, initial specs
 		st.Sessions = append(st.Sessions, decodeOracleSession(t, fixtureID, entry))
 	}
 	st.ActiveBranch = oracleFieldString(t, fixtureID, initial, "activeBranch")
+	st.Escalations = oracleDecodeEscalations(t, fixtureID, initial)
 	st.TeamworkActive, st.SwarmActive = decodeOracleOrchestratorFlags(t, fixtureID, toState)
 	return st, toState
+}
+
+// oracleDecodeEscalations decodes the :escalations field (slice L4 schema
+// pin): a required list of (Escalation :summary <string> :directions
+// (<string>*)) records; empty renders ().
+func oracleDecodeEscalations(t *testing.T, fixtureID string, initial specsexp.List) []AutoresearchEscalation {
+	t.Helper()
+	term, ok := oracleField(initial, "escalations")
+	if !ok {
+		t.Fatalf("fixture %s: AutoresearchState is missing :escalations", fixtureID)
+	}
+	list, ok := term.(specsexp.List)
+	if !ok {
+		t.Fatalf("fixture %s: :escalations must be a list, got %v", fixtureID, term)
+	}
+	out := make([]AutoresearchEscalation, 0, len(list))
+	for _, el := range list {
+		entry, ok := el.(specsexp.List)
+		if !ok {
+			t.Fatalf("fixture %s: escalations entry must be a list, got %v", fixtureID, el)
+		}
+		if head, ok := firstSymbol(entry); !ok || head != "Escalation" {
+			t.Fatalf("fixture %s: escalations entry must be an (Escalation ...) record, got %v", fixtureID, entry)
+		}
+		e := AutoresearchEscalation{Summary: oracleFieldString(t, fixtureID, entry, "summary")}
+		dirsTerm, ok := oracleField(entry, "directions")
+		if !ok {
+			t.Fatalf("fixture %s: Escalation is missing :directions", fixtureID)
+		}
+		dirsList, ok := dirsTerm.(specsexp.List)
+		if !ok {
+			t.Fatalf("fixture %s: :directions must be a list, got %v", fixtureID, dirsTerm)
+		}
+		for _, d := range dirsList {
+			s, ok := d.(specsexp.String)
+			if !ok {
+				t.Fatalf("fixture %s: :directions entry must be a string, got %v", fixtureID, d)
+			}
+			e.Directions = append(e.Directions, string(s))
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // oracleDecodeRuns decodes the :runs list of an (AutoresearchState ...) form.

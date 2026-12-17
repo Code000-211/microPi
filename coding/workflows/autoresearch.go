@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,11 @@ const (
 	// autoresearchBranchPrefix is the branch convention from Karpathy's
 	// autoresearch/program.md (A0 anchor table header).
 	autoresearchBranchPrefix = "autoresearch/"
+	// plateauThreshold mirrors Model.lean plateauThreshold (µPi addition,
+	// documented deviation — Karpathy defines none; Model.lean note 16): a
+	// state with plateauStreak at or above this value is "at plateau" for the
+	// escalate guard.
+	plateauThreshold = 3
 )
 
 // AutoresearchDirection is the direction of the primary metric
@@ -78,6 +84,17 @@ type AutoresearchRun struct {
 	LogStatus    AutoresearchLogStatus `json:"logStatus,omitempty"`
 }
 
+// AutoresearchEscalation is a surveyed escalation record (Model.lean
+// Escalation; µPi addition, note 16 — Karpathy defines none): the agent's
+// terminal report when it runs out of ideas — a map, not a question (tenet 4).
+// Summary describes the stuck mechanism; Directions lists candidate next
+// moves. The escalate guard requires Directions non-empty at plateau, so a
+// recorded escalation at plateau is always surveyed.
+type AutoresearchEscalation struct {
+	Summary    string   `json:"summary"`
+	Directions []string `json:"directions"`
+}
+
 // AutoresearchSession is a per-branch session record (Model.lean Session).
 // µPi keeps one open session per branch tag; Closed marks a session ended by
 // ClearAutoresearch (the D2 branch-scoping fix, AR-BRANCH-SCOPED-CLEAR).
@@ -111,6 +128,10 @@ type AutoresearchState struct {
 	BudgetStop      bool                  `json:"budgetStop"` // Model.lean budgetExhausted: one-way opaque stop (note 12)
 	Sessions        []AutoresearchSession `json:"sessions"`
 	ActiveBranch    string                `json:"activeBranch,omitempty"`
+	// Escalations holds the surveyed escalation records appended by the
+	// Escalate event (Model.lean note 16). Declared last so existing field
+	// order (persistence + oracle encode order) is untouched.
+	Escalations []AutoresearchEscalation `json:"escalations"`
 
 	TeamworkActive bool `json:"-"` // environment mirror of the teamwork mode flag
 	SwarmActive    bool `json:"-"` // environment mirror of the swarm mode flag
@@ -163,6 +184,85 @@ func autoresearchHasOpenSessionOn(s AutoresearchState, branch string) bool {
 		}
 	}
 	return false
+}
+
+// plateauStreak mirrors Model.lean plateauStreak (note 16; derived signal,
+// no state field): the number of TRAILING logged runs of the CURRENT segment
+// whose status is not keep. Folded from the LEDGER TAIL, stopping at the
+// first keep — a trailing streak must not count runs on the far side of a
+// keep. Runs outside the current segment or not Logged are skipped (the Lean
+// model filters first, exactly as segmentLoggedCount reads the ledger). A
+// Logged run with no status (only constructible by direct construction) counts
+// as != keep.
+func plateauStreak(s AutoresearchState) int {
+	streak := 0
+	for i := len(s.Runs) - 1; i >= 0; i-- {
+		r := s.Runs[i]
+		if r.Segment != s.Segment || r.Stage != AutoresearchStageLogged {
+			continue
+		}
+		if r.LogStatus == AutoresearchKeep {
+			break
+		}
+		streak++
+	}
+	return streak
+}
+
+// autoresearchBestMetric mirrors Model.lean bestMetric (AR-BEST-METRIC): the
+// direction-aware fold over the KEPT runs' parsed metrics (Lower folds with
+// min, Higher with max — OMP's findBestKeptMetric, state.ts:56-70).
+// DERIVED, not stored: no state field. ok is false when no kept run has a
+// parsed metric (Lean: none). Runs without a metric are skipped (unreachable
+// for keep-logged runs under AR-KEEP-CLEAN, but the fold must stay total).
+func autoresearchBestMetric(s AutoresearchState) (best int, ok bool) {
+	ok = false
+	for _, r := range s.Runs {
+		if r.Stage != AutoresearchStageLogged || r.LogStatus != AutoresearchKeep || r.ParsedMetric == nil {
+			continue
+		}
+		m := *r.ParsedMetric
+		switch {
+		case !ok:
+			best, ok = m, true
+		case s.MetricDirection == AutoresearchLower && m < best:
+			best = m
+		case s.MetricDirection == AutoresearchHigher && best < m:
+			best = m
+		}
+	}
+	return best, ok
+}
+
+// autoresearchMetricImproves mirrors Model.lean metricImproves: the
+// direction-aware STRICT improvement test (Lower needs m < best, Higher needs
+// best < m). An equal metric is NOT an improvement — a keep at the current
+// best must carry a justification (note 17, T2 finding M1).
+func autoresearchMetricImproves(dir AutoresearchDirection, best, m int) bool {
+	if dir == AutoresearchLower {
+		return m < best
+	}
+	return best < m
+}
+
+// autoresearchKeepJustificationOK mirrors Model.lean keepJustificationOK
+// (note 17): a keep needs no justification when there is no prior kept run
+// with a parsed metric (the first keep — nothing to improve on); otherwise it
+// must either STRICTLY improve the direction-aware best or carry a
+// justification. "Prior" = every kept run of the ledger: the run being logged
+// is Completed (guard), so it is not among the kept runs yet. The
+// justification is event-local: the effect does not persist it. A nil
+// justification is Lean's none; "" is some "" and counts as present, exactly
+// as in Lean.
+func autoresearchKeepJustificationOK(s AutoresearchState, r AutoresearchRun, justification *string) bool {
+	best, hasBest := autoresearchBestMetric(s)
+	if !hasBest {
+		return true
+	}
+	if r.ParsedMetric == nil {
+		return justification != nil
+	}
+	return autoresearchMetricImproves(s.MetricDirection, best, *r.ParsedMetric) || justification != nil
 }
 
 // autoresearchSetRun mirrors Model.lean setRun: rewrite ALL runs with the
@@ -236,9 +336,14 @@ func runCompleteGuard(s AutoresearchState, runID string) bool {
 // (iter-2 hardening: the cap counts the current segment's logged runs, so
 // logging an old-segment run would bypass that segment's cap); keep-gate — D3
 // fix (note 4): `keep` requires exit 0 AND a parsed primary metric (OMP only
-// warns, log-experiment.ts:96, :154-158); cap (note 5): when a cap is set,
-// the segment's logged count must be strictly below it.
-func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus) bool {
+// warns, log-experiment.ts:96, :154-158); keep-justification gate (note 17):
+// a `keep` must additionally have no prior kept run to improve on, STRICTLY
+// improve the direction-aware best, or carry a justification
+// (autoresearchKeepJustificationOK); cap (note 5): when a cap is set, the
+// segment's logged count must be strictly below it. The justification is
+// event-local (nil = Lean none; a missing event argument decodes to none) and
+// the effect does not persist it.
+func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus, justification *string) bool {
 	if !s.SessionOpened {
 		return false
 	}
@@ -246,7 +351,8 @@ func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLo
 	if !found || r.Stage != AutoresearchStageCompleted || r.Segment != s.Segment {
 		return false
 	}
-	if status == AutoresearchKeep && (r.ExitCode == nil || *r.ExitCode != 0 || r.ParsedMetric == nil) {
+	if status == AutoresearchKeep && (r.ExitCode == nil || *r.ExitCode != 0 || r.ParsedMetric == nil ||
+		!autoresearchKeepJustificationOK(s, r, justification)) {
 		return false
 	}
 	if s.MaxIterations != nil && autoresearchSegmentLoggedCount(s) >= *s.MaxIterations {
@@ -269,6 +375,15 @@ func continueLoopGuard(s AutoresearchState) bool {
 
 // stopAutoresearchGuard mirrors Model.lean stopAutoresearchGuard (mode on).
 func stopAutoresearchGuard(s AutoresearchState) bool { return s.SessionOpened }
+
+// escalateGuard mirrors Model.lean escalateGuard (note 16): mode on, and — at
+// plateau (plateauStreak >= plateauThreshold) — the escalation must carry
+// directions (a map, not a bare question); below the threshold any escalation
+// passes. The directions are event payload, so the guard takes them (as
+// runExperimentGuard takes the run id).
+func escalateGuard(s AutoresearchState, directions []string) bool {
+	return s.SessionOpened && (plateauStreak(s) < plateauThreshold || len(directions) > 0)
+}
 
 // clearAutoresearchGuard mirrors Model.lean clearAutoresearchGuard
 // (AR-BRANCH-SCOPED-CLEAR, note 6): an open session exists on the target
@@ -407,6 +522,21 @@ func stopAutoresearchEffect(s AutoresearchState) AutoresearchState {
 	out := s
 	out.SessionOpened = false
 	out.ArmedResume = false
+	return out
+}
+
+// escalateEffect mirrors Model.lean escalateEffect (note 16): terminal like
+// `off` — mode off and resume disarmed (an escalation ends the session, it is
+// not a pause; mirrors stopAutoresearchEffect's disarm) — and appends the
+// surveyed record to escalations. The session records and the run ledger stay
+// for re-entry: the ledger is the raw evidence the escalation's directions map
+// over.
+func escalateEffect(s AutoresearchState, summary string, directions []string) AutoresearchState {
+	out := s
+	out.SessionOpened = false
+	out.ArmedResume = false
+	out.Escalations = append(append([]AutoresearchEscalation(nil), s.Escalations...),
+		AutoresearchEscalation{Summary: summary, Directions: slices.Clone(directions)})
 	return out
 }
 

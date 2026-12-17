@@ -207,6 +207,7 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(initExperimentTool(pi))
 		pi.RegisterTool(runExperimentTool(pi))
 		pi.RegisterTool(logExperimentTool(pi))
+		pi.RegisterTool(escalateTool(pi))
 		pi.RegisterTool(updateNotesTool(pi))
 
 		// Register workflow slash commands.

@@ -378,7 +378,7 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "update_notes"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -415,6 +415,7 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["init_experiment"] = true
 		want["run_experiment"] = true
 		want["log_experiment"] = true
+		want["escalate"] = true
 		want["update_notes"] = true
 	}
 

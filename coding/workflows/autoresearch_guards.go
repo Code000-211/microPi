@@ -32,6 +32,8 @@ package workflows
 //	                      (cross-branch-clear; clear-no-session-block)
 //	BudgetExhausted    -> budgetExhaustedGuard / budgetExhaustedEffect
 //	                      (autoresearch-budget-stop)
+//	Escalate          -> escalateGuard / escalateEffect (slice G1, L4
+//	                      fixtures; :summary + :directions record appended)
 //
 // UpdateNotes, NewSegment and StopAutoresearch carry no fixtures yet but are
 // mapped for totality, so a future fixture on them cannot silently drop out
@@ -127,7 +129,31 @@ func autoresearchStateToCsexp(st AutoresearchState, toState specsexp.Term) (spec
 		specsexp.Keyword("budgetExhausted"), specsexp.Bool(st.BudgetStop),
 		specsexp.Keyword("sessions"), sessions,
 		specsexp.Keyword("activeBranch"), specsexp.String(st.ActiveBranch),
+		// :escalations (slice L4 schema pin, Model.lean note 16) encodes LAST —
+		// after activeBranch — byte-matching the Lean encoder's field order
+		// (SpecOracle.lean encodeAutoresearchState); empty renders ().
+		specsexp.Keyword("escalations"), autoresearchEscalationsToCsexp(st.Escalations),
 	}, nil
+}
+
+// autoresearchEscalationsToCsexp encodes the escalation records (slice G1,
+// Model.lean note 16): (Escalation :summary <string> :directions
+// (<bare-string>*)), keyword fields in declaration order, byte-matching the
+// Lean encoder (SpecOracle.lean encodeEscalation) per fixtures/README.md.
+func autoresearchEscalationsToCsexp(escalations []AutoresearchEscalation) specsexp.Term {
+	out := make(specsexp.List, 0, len(escalations))
+	for _, e := range escalations {
+		dirs := make(specsexp.List, 0, len(e.Directions))
+		for _, d := range e.Directions {
+			dirs = append(dirs, specsexp.String(d))
+		}
+		out = append(out, specsexp.List{
+			specsexp.Symbol("Escalation"),
+			specsexp.Keyword("summary"), specsexp.String(e.Summary),
+			specsexp.Keyword("directions"), dirs,
+		})
+	}
+	return out
 }
 
 // autoresearchRunToCsexp encodes one Run record (README field order: id,
@@ -182,6 +208,9 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 	}
 	switch string(head) {
 	case "StartAutoresearch":
+		if err := oracleCheckKnownArgs(event, "goal"); err != nil {
+			return nil, err
+		}
 		goal, err := oracleArgString(event, "goal")
 		if err != nil {
 			return nil, err
@@ -191,6 +220,9 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(startAutoresearchEffect(st, goal), toState)
 	case "InitExperiment":
+		if err := oracleCheckKnownArgs(event, "direction", "cap"); err != nil {
+			return nil, err
+		}
 		dirSym, err := oracleArgSymbol(event, "direction")
 		if err != nil {
 			return nil, err
@@ -208,6 +240,9 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(initExperimentEffect(st, direction, capVal), toState)
 	case "NewSegment":
+		if err := oracleCheckKnownArgs(event, "baseline"); err != nil {
+			return nil, err
+		}
 		baseline, err := oracleArgString(event, "baseline")
 		if err != nil {
 			return nil, err
@@ -217,6 +252,9 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(newSegmentEffect(st, baseline), toState)
 	case "RunExperiment":
+		if err := oracleCheckKnownArgs(event, "runId"); err != nil {
+			return nil, err
+		}
 		runID, err := oracleArgString(event, "runId")
 		if err != nil {
 			return nil, err
@@ -226,6 +264,9 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(runExperimentEffect(st, runID), toState)
 	case "RunComplete":
+		if err := oracleCheckKnownArgs(event, "runId", "exitCode", "parsedMetric"); err != nil {
+			return nil, err
+		}
 		runID, err := oracleArgString(event, "runId")
 		if err != nil {
 			return nil, err
@@ -243,6 +284,13 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(runCompleteEffect(st, runID, exitCode, parsedMetric), toState)
 	case "LogExperiment":
+		// :justification is optional (missing or `none` = none, Model.lean
+		// note 17) and decoded through the known-args pin: unknown args error,
+		// never silently ignored (T2 finding m4). The effect stays
+		// justification-free — the justification is event-local.
+		if err := oracleCheckKnownArgs(event, "runId", "status", "justification"); err != nil {
+			return nil, err
+		}
 		runID, err := oracleArgString(event, "runId")
 		if err != nil {
 			return nil, err
@@ -255,11 +303,18 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		if err != nil {
 			return nil, err
 		}
-		if !logExperimentGuard(st, runID, status) {
+		justification, err := oracleArgOptString(event, "justification")
+		if err != nil {
+			return nil, err
+		}
+		if !logExperimentGuard(st, runID, status, justification) {
 			return specsexp.Bool(false), nil
 		}
 		return autoresearchStateToCsexp(logExperimentEffect(st, runID, status), toState)
 	case "UpdateNotes":
+		if err := oracleCheckKnownArgs(event, "body"); err != nil {
+			return nil, err
+		}
 		body, err := oracleArgString(event, "body")
 		if err != nil {
 			return nil, err
@@ -269,16 +324,25 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(updateNotesEffect(st, body), toState)
 	case "ContinueLoop":
+		if err := oracleCheckKnownArgs(event); err != nil {
+			return nil, err
+		}
 		if !continueLoopGuard(st) {
 			return specsexp.Bool(false), nil
 		}
 		return autoresearchStateToCsexp(continueLoopEffect(st), toState)
 	case "StopAutoresearch":
+		if err := oracleCheckKnownArgs(event); err != nil {
+			return nil, err
+		}
 		if !stopAutoresearchGuard(st) {
 			return specsexp.Bool(false), nil
 		}
 		return autoresearchStateToCsexp(stopAutoresearchEffect(st), toState)
 	case "ClearAutoresearch":
+		if err := oracleCheckKnownArgs(event, "branch"); err != nil {
+			return nil, err
+		}
 		branch, err := oracleArgString(event, "branch")
 		if err != nil {
 			return nil, err
@@ -288,10 +352,29 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		}
 		return autoresearchStateToCsexp(clearAutoresearchEffect(st, branch), toState)
 	case "BudgetExhausted":
+		if err := oracleCheckKnownArgs(event); err != nil {
+			return nil, err
+		}
 		if !budgetExhaustedGuard(st) {
 			return specsexp.Bool(false), nil
 		}
 		return autoresearchStateToCsexp(budgetExhaustedEffect(st), toState)
+	case "Escalate":
+		if err := oracleCheckKnownArgs(event, "summary", "directions"); err != nil {
+			return nil, err
+		}
+		summary, err := oracleArgString(event, "summary")
+		if err != nil {
+			return nil, err
+		}
+		directions, err := oracleArgStringList(event, "directions")
+		if err != nil {
+			return nil, err
+		}
+		if !escalateGuard(st, directions) {
+			return specsexp.Bool(false), nil
+		}
+		return autoresearchStateToCsexp(escalateEffect(st, summary, directions), toState)
 	default:
 		return nil, fmt.Errorf("autoresearch oracle: unknown event %q (pinned set: Model.lean Event constructors)", head)
 	}
@@ -402,6 +485,96 @@ func oracleArgTerm(l specsexp.List, key string) (specsexp.Term, bool) {
 		}
 	}
 	return nil, false
+}
+
+// oracleCheckKnownArgs mirrors SpecOracle.lean checkKnownArgs (slice L4, T2
+// finding m4): every keyword of an autoresearch event argument list must be in
+// the pinned argument set (fixtures/README.md event table); an unknown or
+// typo'd keyword is a hard ERROR, never silently ignored. Keyword positions
+// are the even offsets of the argument list (event[1:]); odd offsets are
+// values, type-checked by the field decoders.
+func oracleCheckKnownArgs(l specsexp.List, allowed ...string) error {
+	head, _ := oracleTermHeadSymbol(l)
+	for i := 1; i < len(l); i += 2 {
+		kw, ok := l[i].(specsexp.Keyword)
+		if !ok {
+			return fmt.Errorf("autoresearch oracle: event %s: expected keyword arguments, got %v", head, l[i])
+		}
+		known := false
+		for _, a := range allowed {
+			if string(kw) == a {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return fmt.Errorf("autoresearch oracle: event %s: unknown argument :%s (unknown args error, never ignored)", head, kw)
+		}
+	}
+	return nil
+}
+
+// oracleArgOptionalTerm returns the term following the given keyword, and ok
+// = false when the keyword is ABSENT (an optional event argument, e.g. the
+// LogExperiment :justification). A keyword present WITHOUT a value is a hard
+// error, mirroring SpecOracle.lean fieldOptStr ("has no value") — never
+// silently decoded as absent.
+func oracleArgOptionalTerm(l specsexp.List, key string) (specsexp.Term, bool, error) {
+	for i, el := range l {
+		if kw, ok := el.(specsexp.Keyword); ok && string(kw) == key {
+			if i+1 >= len(l) {
+				return nil, false, fmt.Errorf("autoresearch oracle: :%s has no value", key)
+			}
+			return l[i+1], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// oracleArgOptString decodes an optional Option String event argument:
+// ABSENT decodes to nil (Go none), the `none` symbol decodes to nil, and any
+// other bare string is some s (Model.lean note 17; mirrors decodeOptStr').
+// An empty string is some "" — present, distinct from none, as in Lean.
+func oracleArgOptString(l specsexp.List, key string) (*string, error) {
+	v, ok, err := oracleArgOptionalTerm(l, key)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	switch tv := v.(type) {
+	case specsexp.Symbol:
+		if tv == "none" {
+			return nil, nil
+		}
+	case specsexp.String:
+		s := string(tv)
+		return &s, nil
+	}
+	return nil, fmt.Errorf("autoresearch oracle: :%s must be none or a string, got %v", key, v)
+}
+
+// oracleArgStringList decodes a bare-string list event argument (Escalate's
+// :directions); every element must be a string term.
+func oracleArgStringList(l specsexp.List, key string) ([]string, error) {
+	v, ok := oracleArgTerm(l, key)
+	if !ok {
+		return nil, fmt.Errorf("autoresearch oracle: event is missing :%s", key)
+	}
+	list, ok := v.(specsexp.List)
+	if !ok {
+		return nil, fmt.Errorf("autoresearch oracle: :%s must be a list, got %v", key, v)
+	}
+	out := make([]string, 0, len(list))
+	for _, el := range list {
+		s, ok := el.(specsexp.String)
+		if !ok {
+			return nil, fmt.Errorf("autoresearch oracle: :%s must contain bare strings, got %v", key, el)
+		}
+		out = append(out, string(s))
+	}
+	return out, nil
 }
 
 func oracleArgString(l specsexp.List, key string) (string, error) {

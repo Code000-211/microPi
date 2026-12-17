@@ -11,6 +11,7 @@ import (
 
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/internal/speccov"
+	"github.com/MichaelKinsy/PiG/internal/specsexp"
 )
 
 // µPi: /autoresearch B1 unit tests. Guard fixtures mirror the Model.lean demo
@@ -87,12 +88,12 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		forced.SessionOpened = true
 		forced = runExperimentEffect(forced, "r3")
 		forced = runCompleteEffect(forced, "r3", 0, arIntPtr(8))
-		if logExperimentGuard(forced, "r3", AutoresearchDiscard) {
+		if logExperimentGuard(forced, "r3", AutoresearchDiscard, nil) {
 			t.Fatal("over-cap log must be blocked even with mode forced on")
 		}
 		// Cap re-supply (note 5): re-init without a cap clears it.
 		recapped := initExperimentEffect(forced, AutoresearchLower, nil)
-		if !logExperimentGuard(recapped, "r3", AutoresearchDiscard) {
+		if !logExperimentGuard(recapped, "r3", AutoresearchDiscard, nil) {
 			t.Fatal("re-init without cap must lift the cap")
 		}
 	})
@@ -126,12 +127,12 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		s := runExperimentEffect(base, "r1")
 		s = runCompleteEffect(s, "r1", 0, arIntPtr(5))
 		s = newSegmentEffect(s, "base42") // r1 stays on segment 0, current segment is 1
-		if logExperimentGuard(s, "r1", AutoresearchDiscard) {
+		if logExperimentGuard(s, "r1", AutoresearchDiscard, nil) {
 			t.Fatal("old-segment completed run must not pass the new segment's cap gate")
 		}
 		s = runExperimentEffect(s, "r2")
 		s = runCompleteEffect(s, "r2", 0, arIntPtr(4))
-		if !logExperimentGuard(s, "r2", AutoresearchDiscard) {
+		if !logExperimentGuard(s, "r2", AutoresearchDiscard, nil) {
 			t.Fatal("same-segment run must log fine after NewSegment")
 		}
 	})
@@ -141,23 +142,23 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		// Dirty run: exit 1, no parsed metric (keepS3).
 		s = runExperimentEffect(s, "r1")
 		s = runCompleteEffect(s, "r1", 1, nil)
-		if logExperimentGuard(s, "r1", AutoresearchKeep) {
+		if logExperimentGuard(s, "r1", AutoresearchKeep, nil) {
 			t.Fatal("keep on a dirty run must be blocked (D3 hardening)")
 		}
-		if !logExperimentGuard(s, "r1", AutoresearchCrash) {
+		if !logExperimentGuard(s, "r1", AutoresearchCrash, nil) {
 			t.Fatal("crash on the same run must be accepted")
 		}
 		s = logExperimentEffect(s, "r1", AutoresearchCrash)
 		// Exit 0 but no parsed primary metric (keepS6): keep still blocked.
 		s = runExperimentEffect(s, "r2")
 		s = runCompleteEffect(s, "r2", 0, nil)
-		if logExperimentGuard(s, "r2", AutoresearchKeep) {
+		if logExperimentGuard(s, "r2", AutoresearchKeep, nil) {
 			t.Fatal("keep without a parsed primary metric must be blocked")
 		}
 		// Clean run (keepS8): gate passes.
 		s = runExperimentEffect(s, "r3")
 		s = runCompleteEffect(s, "r3", 0, arIntPtr(5))
-		if !logExperimentGuard(s, "r3", AutoresearchKeep) {
+		if !logExperimentGuard(s, "r3", AutoresearchKeep, nil) {
 			t.Fatal("clean run keep must pass the gate")
 		}
 	})
@@ -229,7 +230,7 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		}
 		s = stopAutoresearchEffect(s)
 		if initExperimentGuard(s) || updateNotesGuard(s) || runExperimentGuard(s, "r9") ||
-			newSegmentGuard(s) || logExperimentGuard(s, "r9", AutoresearchKeep) || continueLoopGuard(s) ||
+			newSegmentGuard(s) || logExperimentGuard(s, "r9", AutoresearchKeep, nil) || continueLoopGuard(s) ||
 			budgetExhaustedGuard(s) || stopAutoresearchGuard(s) {
 			t.Fatal("all mode-gated guards must be false with the mode off")
 		}
@@ -617,5 +618,204 @@ func TestAutoresearchControllerLifecycle(t *testing.T) {
 	teardown.deactivateOtherModes("goal")
 	if teardown.activeMode != "" || teardown.autoresearch.SessionOpened {
 		t.Fatal("deactivateOtherModes must stop autoresearch")
+	}
+}
+
+// TestAutoresearchPlateauEscalation covers the slice G1 additions (Model.lean
+// note 16/17): the plateau streak, the escalate guard/effect, and the
+// justification keep-gate. Guards: plateauStreak folds from the LEDGER TAIL of
+// the CURRENT segment (a trailing streak must not count runs past a keep);
+// escalate requires directions at plateau and disarms like `off`; a keep that
+// does not STRICTLY improve the direction-aware best metric needs a
+// justification (a tie is not an improvement, T2 finding M1).
+func TestAutoresearchPlateauEscalation(t *testing.T) {
+	arLogged := func(id string, segment int, status AutoresearchLogStatus, metric *int) AutoresearchRun {
+		return AutoresearchRun{ID: id, Segment: segment, Stage: AutoresearchStageLogged, LogStatus: status, ParsedMetric: metric}
+	}
+	arStr := func(s string) *string { return &s }
+	base := AutoresearchState{SessionOpened: true, Goal: "g", MetricDirection: AutoresearchLower}
+	lower := func(v int) *int { return &v }
+
+	t.Run("plateauStreak folds from the ledger tail", func(t *testing.T) {
+		s := base
+		s.Segment = 1
+		s.Runs = []AutoresearchRun{
+			arLogged("old", 0, AutoresearchDiscard, lower(9)),            // other segment: skipped
+			arLogged("c", 1, AutoresearchCrash, lower(9)),                // trailing streak: 3
+			arLogged("d", 1, AutoresearchDiscard, lower(9)),              //               2
+			arLogged("k", 1, AutoresearchKeep, lower(1)),                 // keep: stop
+			arLogged("b", 1, AutoresearchDiscard, lower(9)),              // past the keep: NOT counted
+			{ID: "pending", Segment: 1, Stage: AutoresearchStagePending}, // not logged: skipped
+		}
+		if got := plateauStreak(s); got != 1 {
+			t.Fatalf("plateauStreak = %d, want 1 (tail fold stops at the keep)", got)
+		}
+		s.Runs = s.Runs[:3]
+		if got := plateauStreak(s); got != 2 {
+			t.Fatalf("plateauStreak = %d, want 2 (other-segment run skipped)", got)
+		}
+		// None (only direct construction) counts as != keep.
+		noStatus := arLogged("n", 1, "", nil)
+		noStatus.LogStatus = ""
+		s.Runs = append(s.Runs[:3], noStatus)
+		if got := plateauStreak(s); got != 3 {
+			t.Fatalf("plateauStreak = %d, want 3 (no status counts as != keep)", got)
+		}
+	})
+
+	t.Run("escalate guard requires directions at plateau", func(t *testing.T) {
+		if !escalateGuard(base, nil) {
+			t.Fatal("escalation below the plateau threshold passes without directions")
+		}
+		if !escalateGuard(base, []string{"a"}) {
+			t.Fatal("escalation with directions passes")
+		}
+		s := base
+		s.Segment = 1
+		s.Runs = []AutoresearchRun{arLogged("a", 1, AutoresearchDiscard, nil), arLogged("b", 1, AutoresearchCrash, nil), arLogged("c", 1, AutoresearchChecksFailed, nil)}
+		if plateauStreak(s) < plateauThreshold {
+			t.Fatal("test precondition: three non-keep logged runs must be at plateau")
+		}
+		if escalateGuard(s, nil) {
+			t.Fatal("escalation at plateau without directions must be blocked")
+		}
+		if !escalateGuard(s, []string{"a"}) {
+			t.Fatal("escalation at plateau with directions must pass")
+		}
+		if escalateGuard(AutoresearchState{}, nil) {
+			t.Fatal("escalateGuard must be false with the mode off")
+		}
+	})
+
+	t.Run("escalate effect is terminal and surveyed", func(t *testing.T) {
+		s := base
+		s.Segment = 1
+		s.ArmedResume = true
+		s.PendingInput = true
+		s.Runs = []AutoresearchRun{arLogged("a", 1, AutoresearchDiscard, lower(5))}
+		s.Sessions = []AutoresearchSession{{Branch: "autoresearch/x", Closed: false}}
+		before := s
+		out := escalateEffect(s, "stuck on the parser", []string{"sweep grammar"})
+		if out.SessionOpened || out.ArmedResume {
+			t.Fatal("escalateEffect must turn the mode off and disarm the resume (T1 finding M1)")
+		}
+		if len(out.Escalations) != 1 || out.Escalations[0].Summary != "stuck on the parser" ||
+			len(out.Escalations[0].Directions) != 1 || out.Escalations[0].Directions[0] != "sweep grammar" {
+			t.Fatalf("escalateEffect must append the surveyed record: %+v", out.Escalations)
+		}
+		// Runs and session records stay for re-entry; the input state is
+		// untouched (the append copies the record slice).
+		if len(out.Runs) != 1 || out.Runs[0].ID != "a" || len(out.Sessions) != 1 || out.Sessions[0].Branch != "autoresearch/x" {
+			t.Fatal("escalateEffect must leave the ledger and sessions untouched")
+		}
+		if before.Escalations != nil || before.SessionOpened != true {
+			t.Fatal("escalateEffect must not mutate the input state")
+		}
+	})
+
+	t.Run("keep-gate justification (note 17)", func(t *testing.T) {
+		completed := func(id string, segment int, metric int) AutoresearchRun {
+			return AutoresearchRun{ID: id, Segment: segment, Stage: AutoresearchStageCompleted, ExitCode: lower(0), ParsedMetric: lower(metric)}
+		}
+		// The first keep of the ledger needs no justification (no prior kept
+		// run with a parsed metric — nothing to improve on).
+		s := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchLower, Segment: 0}
+		s.Runs = []AutoresearchRun{completed("r1", 0, 5)}
+		if !logExperimentGuard(s, "r1", AutoresearchKeep, nil) {
+			t.Fatal("the first keep must pass without a justification")
+		}
+		// Lower direction: a TIE at the best (5) is not an improvement.
+		s2 := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchLower, Segment: 1}
+		s2.Runs = []AutoresearchRun{arLogged("r1", 0, AutoresearchKeep, lower(5)), completed("r2", 1, 5)}
+		if logExperimentGuard(s2, "r2", AutoresearchKeep, nil) {
+			t.Fatal("a tie at the best metric must be blocked without a justification")
+		}
+		if !logExperimentGuard(s2, "r2", AutoresearchKeep, arStr("tie at best, simpler code")) {
+			t.Fatal("a tie WITH a justification must pass")
+		}
+		// some "" is present (Lean Option semantics: distinct from none).
+		if !logExperimentGuard(s2, "r2", AutoresearchKeep, arStr("")) {
+			t.Fatal(`some empty-string justification is present (Lean some "" semantics) and must pass`)
+		}
+		// Strict improvement passes without a justification.
+		s3 := s2
+		s3.Runs = append([]AutoresearchRun(nil), s2.Runs...)
+		s3.Runs[1] = completed("r2", 1, 4)
+		if !logExperimentGuard(s3, "r2", AutoresearchKeep, nil) {
+			t.Fatal("a strict improvement (lower 4 < best 5) must pass without a justification")
+		}
+		// Higher direction: strictness folds the other way (best < m).
+		s4 := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchHigher, Segment: 0}
+		s4.Runs = []AutoresearchRun{arLogged("r1", 0, AutoresearchKeep, arIntPtr(7)),
+			{ID: "r2", Stage: AutoresearchStageCompleted, ExitCode: arIntPtr(0), ParsedMetric: arIntPtr(9)}}
+		if !logExperimentGuard(s4, "r2", AutoresearchKeep, nil) {
+			t.Fatal("higher direction: 9 > best 7 must pass without a justification")
+		}
+		s4.Runs[1] = AutoresearchRun{ID: "r2", Stage: AutoresearchStageCompleted, ExitCode: arIntPtr(0), ParsedMetric: arIntPtr(7)}
+		if logExperimentGuard(s4, "r2", AutoresearchKeep, nil) {
+			t.Fatal("higher direction: a tie at best 7 must be blocked without a justification")
+		}
+		// bestMetric folds direction-aware over kept runs with parsed metrics.
+		best, ok := autoresearchBestMetric(AutoresearchState{MetricDirection: AutoresearchHigher,
+			Runs: []AutoresearchRun{arLogged("a", 0, AutoresearchKeep, arIntPtr(3)), arLogged("b", 0, AutoresearchDiscard, arIntPtr(99)), arLogged("c", 0, AutoresearchKeep, arIntPtr(7))}})
+		if !ok || best != 7 {
+			t.Fatalf("bestMetric(higher) = %d/%v, want 7/true", best, ok)
+		}
+		_, ok = autoresearchBestMetric(AutoresearchState{Runs: []AutoresearchRun{arLogged("a", 0, AutoresearchDiscard, arIntPtr(1))}})
+		if ok {
+			t.Fatal("bestMetric must be none when no kept run has a parsed metric")
+		}
+	})
+}
+
+// TestAutoresearchEscalateEffectCopiesDirections guards the G1 fix-commit M1:
+// escalateEffect must NOT alias the caller's directions slice. The recorded
+// escalation stores a copy, so mutating the caller's slice (or its elements)
+// after the call cannot change what the state persists — a shared backing
+// array would let a later caller edit corrupt the recorded survey.
+func TestAutoresearchEscalateEffectCopiesDirections(t *testing.T) {
+	dirs := []string{"sweep grammar", "shrink the eval"}
+	out := escalateEffect(AutoresearchState{SessionOpened: true}, "stuck", dirs)
+	if len(out.Escalations) != 1 {
+		t.Fatalf("want one escalation, got %d", len(out.Escalations))
+	}
+	dirs[0] = "mutated after the call"
+	dirs[1] = "also mutated"
+	if out.Escalations[0].Directions[0] != "sweep grammar" || out.Escalations[0].Directions[1] != "shrink the eval" {
+		t.Fatalf("recorded escalation aliases the caller's directions slice: %v", out.Escalations[0].Directions)
+	}
+	// Appending through the original slice must not grow the record either.
+	dirs = append(dirs, "extra")
+	if len(out.Escalations[0].Directions) != 2 || dirs[2] != "extra" {
+		t.Fatalf("recorded escalation grew with the caller's append: %v", out.Escalations[0].Directions)
+	}
+}
+
+// TestAutoresearchOracleKeywordWithoutValueErrors guards the G1 fix-commit
+// M2: the oracle decoder must hard-error on a keyword PRESENT WITHOUT VALUE
+// (e.g. a trailing :justification), mirroring SpecOracle.lean fieldOptStr
+// ("has no value"). A malformed event must never silently decode as absent
+// (none) — that would mask a malformed fixture instead of failing the
+// differential.
+func TestAutoresearchOracleKeywordWithoutValueErrors(t *testing.T) {
+	if _, err := oracleArgOptString(specsexp.List{specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"), specsexp.Keyword("status"), specsexp.Symbol("keep"),
+		specsexp.Keyword("justification")}, "justification"); err == nil || !strings.Contains(err.Error(), "has no value") {
+		t.Fatalf("dangling :justification must be a 'has no value' error, got %v", err)
+	}
+	// End to end through the oracle step: the malformed event errors instead
+	// of stepping with a silently-absent justification.
+	st := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchLower}
+	st.Runs = []AutoresearchRun{{ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(1)}}
+	_, err := autoresearchOracleStep(st, specsexp.List{specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"), specsexp.Keyword("status"), specsexp.Symbol("keep"),
+		specsexp.Keyword("justification")}, nil)
+	if err == nil || !strings.Contains(err.Error(), "has no value") {
+		t.Fatalf("oracle step must reject the dangling keyword, got %v", err)
+	}
+	// Absent keyword still decodes as none (the fix must not over-error).
+	v, err := oracleArgOptString(specsexp.List{specsexp.Symbol("LogExperiment")}, "justification")
+	if v != nil || err != nil {
+		t.Fatalf("absent :justification must decode as nil/nil, got %v/%v", v, err)
 	}
 }

@@ -517,6 +517,11 @@ type logExperimentParams struct {
 	Description string `json:"description,omitempty"`
 	RunID       string `json:"run_id,omitempty"`
 	Metric      *int   `json:"metric,omitempty"`
+	// Justification is the optional keep justification (Model.lean note 17):
+	// a nil pointer is none (argument absent), a non-nil pointer — including
+	// the empty string — is some s. Event-local: read by the guard, not
+	// persisted to the state (logExperimentEffect is justification-free).
+	Justification *string `json:"justification,omitempty"`
 }
 
 func logExperimentTool(pi extension.API) extension.ToolDefinition {
@@ -524,7 +529,8 @@ func logExperimentTool(pi extension.API) extension.ToolDefinition {
 		Name:  "log_experiment",
 		Label: "Log Experiment",
 		Description: "Log the result of the latest completed run (keep|discard|crash|checks_failed). " +
-			"`keep` is gated: it requires exit 0 and a parsed primary metric, and logging at the segment cap stops the mode.",
+			"`keep` is gated: it requires exit 0 and a parsed primary metric, a keep that does not strictly improve the best kept metric " +
+			"must pass `justification`, and logging at the segment cap stops the mode.",
 		PromptSnippet: "Log the outcome of the latest autoresearch run.",
 		Parameters: json.RawMessage(`{
   "type": "object",
@@ -533,7 +539,8 @@ func logExperimentTool(pi extension.API) extension.ToolDefinition {
     "status": {"type": "string", "enum": ["keep", "discard", "crash", "checks_failed"], "description": "run outcome"},
     "description": {"type": "string", "description": "short run description"},
     "run_id": {"type": "string", "description": "run to log (defaults to the latest completed run in this segment)"},
-    "metric": {"type": "number", "description": "agent-reported primary metric (warn-only if it differs from the parsed value)"}
+    "metric": {"type": "number", "description": "agent-reported primary metric (warn-only if it differs from the parsed value)"},
+    "justification": {"type": "string", "description": "required when keeping without a strict improvement of the best kept metric (a tie is not an improvement)"}
   }
 }`),
 		ExecutionMode: "sequential",
@@ -591,9 +598,9 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 			return fail(errors.New("no completed run available; call run_experiment first"))
 		}
 	}
-	if !logExperimentGuard(st, runID, status) {
+	if !logExperimentGuard(st, runID, status, p.Justification) {
 		ctrl.mu.Unlock()
-		return fail(fmt.Errorf("log_experiment blocked: %s", autoresearchLogBlockReason(st, runID, status)))
+		return fail(fmt.Errorf("log_experiment blocked: %s", autoresearchLogBlockReason(st, runID, status, p.Justification)))
 	}
 	run, runFound := autoresearchFindRun(st, runID)
 	// OMP warns but does not block when the reported metric differs from the
@@ -633,7 +640,7 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 
 // autoresearchLogBlockReason explains a blocked logExperimentGuard by
 // re-checking its conjuncts in guard order.
-func autoresearchLogBlockReason(st AutoresearchState, runID string, status AutoresearchLogStatus) string {
+func autoresearchLogBlockReason(st AutoresearchState, runID string, status AutoresearchLogStatus, justification *string) string {
 	if !st.SessionOpened {
 		return "autoresearch mode is off"
 	}
@@ -651,9 +658,113 @@ func autoresearchLogBlockReason(st AutoresearchState, runID string, status Autor
 		if run.ExitCode == nil || *run.ExitCode != 0 || run.ParsedMetric == nil {
 			return "keep requires a clean run: exit 0 and a parsed primary metric (D3 keep-gate)"
 		}
+		if !autoresearchKeepJustificationOK(st, run, justification) {
+			best, _ := autoresearchBestMetric(st)
+			return fmt.Sprintf("keep must strictly improve the best kept metric (%d, direction %s) or carry a justification: a tie is not an improvement", best, st.MetricDirection)
+		}
 	}
 	if st.MaxIterations != nil && autoresearchSegmentLoggedCount(st) >= *st.MaxIterations {
 		return fmt.Sprintf("segment cap reached (%d >= %d)", autoresearchSegmentLoggedCount(st), *st.MaxIterations)
+	}
+	return "guard blocked"
+}
+
+// escalateParams: the Escalate event payload (Model.lean note 16). Summary is
+// the stuck mechanism; Directions maps it to candidate next moves — required
+// by the guard at plateau (plateauStreak >= plateauThreshold).
+type escalateParams struct {
+	Summary    string   `json:"summary"`
+	Directions []string `json:"directions,omitempty"`
+}
+
+func escalateTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:  "escalate",
+		Label: "Escalate",
+		Description: "Terminal escalation when the run ideas are exhausted (mode off, resume disarmed, like `off`). " +
+			"Records a surveyed Escalation: `summary` describes the stuck mechanism and `directions` lists candidate next moves. " +
+			"At plateau (a trailing streak of non-keep logged runs), `directions` is required.",
+		PromptSnippet: "Escalate out of a plateaued autoresearch run with a surveyed direction map.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "required": ["summary"],
+  "properties": {
+    "summary": {"type": "string", "description": "what the run is stuck on (the mechanism, not a question)"},
+    "directions": {"type": "array", "items": {"type": "string"}, "description": "candidate next moves; required at plateau"}
+  }
+}`),
+		ExecutionMode: "sequential",
+		DefaultActive: new(false),
+		Execute: func(ctx context.Context, _ string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			return escalateExecute(pi, ctx, params)
+		},
+	}
+}
+
+func escalateExecute(pi extension.API, ctx context.Context, params json.RawMessage) (extension.AgentToolResult, error) {
+	fail := func(err error) (extension.AgentToolResult, error) { return extension.AgentToolResult{}, err }
+	var p escalateParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return fail(fmt.Errorf("invalid params: %w", err))
+	}
+	p.Summary = strings.TrimSpace(p.Summary)
+	if p.Summary == "" {
+		return fail(errors.New("summary must not be empty"))
+	}
+	ctrl, err := controllerFromCtx(ctx, pi)
+	if err != nil {
+		return fail(err)
+	}
+
+	ctrl.mu.Lock()
+	if ctrl.autoresearch == nil {
+		ctrl.mu.Unlock()
+		return fail(errors.New("autoresearch mode is not active; use /autoresearch <goal> first"))
+	}
+	st := *ctrl.autoresearch
+	if !escalateGuard(st, p.Directions) {
+		ctrl.mu.Unlock()
+		return fail(fmt.Errorf("escalate blocked: %s", autoresearchEscalateBlockReason(st, p.Directions)))
+	}
+	st = escalateEffect(st, p.Summary, p.Directions)
+	ctrl.autoresearch = &st
+	ctrl.persistAutoresearchLocked()
+	if ctrl.activeMode == "autoresearch" {
+		// Escalate is terminal like `off` (escalateEffect disarms the resume):
+		// clear the active mode or it sticks and the tools stay active (M8).
+		ctrl.activeMode = ""
+	}
+	// syncActiveWorkflowTools and notify take c.mu themselves; release it first.
+	ctrl.mu.Unlock()
+	ctrl.syncActiveWorkflowTools()
+	ctrl.notify()
+
+	// The message counts the LEDGED runs of the current segment, matching what
+	// it says (M5): logged runs only, not the whole ledger.
+	logged := 0
+	for _, r := range st.Runs {
+		if r.Segment == st.Segment && r.Stage == AutoresearchStageLogged {
+			logged++
+		}
+	}
+	return autoresearchToolResult(fmt.Sprintf("Escalated after %d logged runs in segment %d: "+
+		"recorded and stopped autoresearch mode. The run ledger and sessions stay for re-entry.", logged, st.Segment), map[string]any{
+		"escalations": len(st.Escalations),
+		"modeOff":     true,
+		"segment":     st.Segment,
+		"directions":  len(p.Directions),
+	}), nil
+}
+
+// autoresearchEscalateBlockReason explains a blocked escalateGuard by
+// re-checking its conjuncts in guard order.
+func autoresearchEscalateBlockReason(st AutoresearchState, directions []string) string {
+	if !st.SessionOpened {
+		return "autoresearch mode is off"
+	}
+	if len(directions) == 0 {
+		return fmt.Sprintf("at plateau (%d non-keep logged runs in this segment >= %d): escalation requires directions — "+
+			"a map of candidate next moves, not a bare question", plateauStreak(st), plateauThreshold)
 	}
 	return "guard blocked"
 }

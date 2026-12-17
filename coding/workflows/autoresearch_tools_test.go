@@ -465,7 +465,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		ctrl.mu.Lock()
 		st := *ctrl.autoresearch
 		ctrl.mu.Unlock()
-		if !logExperimentGuard(st, "r1", AutoresearchDiscard) {
+		if !logExperimentGuard(st, "r1", AutoresearchDiscard, nil) {
 			t.Fatal("discard must pass: only the keep-gate's exitCode conjunct can block")
 		}
 		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
@@ -701,7 +701,7 @@ type fakeToolSyncAPI struct {
 func (f *fakeToolSyncAPI) GetActiveTools() []string          { return append([]string(nil), f.active...) }
 func (f *fakeToolSyncAPI) SetActiveTools(toolNames []string) { f.active = toolNames }
 
-// TestAutoresearchToolRegistrationWiring verifies the four tools are gated by
+// TestAutoresearchToolRegistrationWiring verifies the five tools are gated by
 // the autoresearch mode through syncActiveWorkflowTools.
 func TestAutoresearchToolRegistrationWiring(t *testing.T) {
 	_, _, ctrl := autoresearchToolSetup(t, harnessGood)
@@ -709,13 +709,13 @@ func TestAutoresearchToolRegistrationWiring(t *testing.T) {
 	ctrl.pi = pi
 
 	_ = ctrl.startAutoresearch("g")
-	for _, name := range []string{"init_experiment", "run_experiment", "log_experiment", "update_notes"} {
+	for _, name := range []string{"init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes"} {
 		if !containsString(pi.active, name) {
 			t.Fatalf("tool %s not active while autoresearch mode is on: %v", name, pi.active)
 		}
 	}
 	ctrl.stopAutoresearch("")
-	for _, name := range []string{"init_experiment", "run_experiment", "log_experiment", "update_notes"} {
+	for _, name := range []string{"init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes"} {
 		if containsString(pi.active, name) {
 			t.Fatalf("tool %s still active after the mode stopped: %v", name, pi.active)
 		}
@@ -780,6 +780,98 @@ func TestAutoresearchLoadArtifactsModeHijackGate(t *testing.T) {
 		c.loadArtifacts()
 		if c.activeMode != "autoresearch" {
 			t.Fatalf("activeMode = %q, want autoresearch when no other mode is active", c.activeMode)
+		}
+	})
+}
+
+// TestAutoresearchEscalateTool covers the escalate tool path (slice G1,
+// Model.lean note 16): plateau escalation without directions blocks with the
+// guard error shape, the surveyed escalation records, turns the mode off and
+// disarms the resume (terminal, mirrors stop), and the tie-keep gate admits a
+// justification (note 17). No speccov calls: the L3 rows for the escalation
+// and justification lines are .gap until slice G5 flips them.
+func TestAutoresearchEscalateTool(t *testing.T) {
+	tool := escalateTool(nil)
+
+	t.Run("plateau escalation without directions blocks, with directions records", func(t *testing.T) {
+		_, ctx, ctrl := autoresearchToolSetup(t, "")
+		_ = ctrl.startAutoresearch("g")
+		// Seed a plateau: three non-keep logged runs of the current segment.
+		for _, id := range []string{"a", "b", "c"} {
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: id, Segment: 0, Stage: AutoresearchStageLogged, LogStatus: AutoresearchDiscard,
+			})
+		}
+		_, err := autoresearchExec(t, ctx, tool, `{"summary":"stuck on the parser"}`)
+		if err == nil || !strings.Contains(err.Error(), "escalate blocked: at plateau") {
+			t.Fatalf("want plateau block, got %v", err)
+		}
+		res, err := autoresearchExec(t, ctx, tool, `{"summary":"stuck on the parser","directions":["sweep grammar","shrink the eval"]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Content[0].(ai.TextContent).Text, "recorded and stopped") {
+			t.Fatalf("unexpected result: %v", res.Content)
+		}
+		ctrl.mu.Lock()
+		st := *ctrl.autoresearch
+		mode := ctrl.activeMode
+		ctrl.mu.Unlock()
+		if st.SessionOpened || st.ArmedResume {
+			t.Fatal("escalate must turn the mode off and disarm the resume")
+		}
+		if mode != "" {
+			t.Fatalf("active mode must be cleared (escalate is terminal like off), got %q", mode)
+		}
+		if len(st.Escalations) != 1 || st.Escalations[0].Summary != "stuck on the parser" || len(st.Escalations[0].Directions) != 2 {
+			t.Fatalf("escalation record not persisted: %+v", st.Escalations)
+		}
+	})
+
+	t.Run("escalate requires a summary and an active mode", func(t *testing.T) {
+		_, ctx, _ := autoresearchToolSetup(t, "")
+		if _, err := autoresearchExec(t, ctx, tool, `{"summary":"  ","directions":["x"]}`); err == nil {
+			t.Fatal("empty summary must be rejected")
+		}
+		if _, err := autoresearchExec(t, ctx, tool, `{"summary":"x"}`); err == nil || !strings.Contains(err.Error(), "not active") {
+			t.Fatalf("want inactive-mode error, got %v", err)
+		}
+	})
+}
+
+// TestAutoresearchKeepJustificationTool covers the log_experiment
+// justification path (slice G1, Model.lean note 17): a tie at the best kept
+// metric blocks without a justification and passes with one; the
+// justification is event-local (not persisted).
+func TestAutoresearchKeepJustificationTool(t *testing.T) {
+	tool := logExperimentTool(nil)
+
+	t.Run("tie keep blocked without, admitted with justification", func(t *testing.T) {
+		_, ctx, ctrl := autoresearchToolSetup(t, "")
+		_ = ctrl.startAutoresearch("minimize val_bpb")
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r1", Segment: 0, Stage: AutoresearchStageLogged, LogStatus: AutoresearchKeep, ExitCode: intPtr(0), ParsedMetric: intPtr(5),
+		})
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r2", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(5),
+		})
+		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r2"}`)
+		if err == nil || !strings.Contains(err.Error(), "justification") {
+			t.Fatalf("want tie-keep block, got %v", err)
+		}
+		if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r2","justification":"tie at the best metric, simpler code"}`); err != nil {
+			t.Fatalf("justified tie keep must be allowed: %v", err)
+		}
+		run := autoresearchRunState(t, ctrl, "r2")
+		if run.Stage != AutoresearchStageLogged || run.LogStatus != AutoresearchKeep {
+			t.Fatalf("run = %+v, want logged/keep", run)
+		}
+		// Event-local: the persisted state carries no justification field.
+		ctrl.mu.Lock()
+		st := *ctrl.autoresearch
+		ctrl.mu.Unlock()
+		if len(st.Runs) != 2 {
+			t.Fatalf("unexpected ledger: %+v", st.Runs)
 		}
 	})
 }

@@ -70,7 +70,7 @@ func TestAutoresearchBeforeSettleTable(t *testing.T) {
 	// spec-coverage (B5): the decision-table cases below pin the settle hook
 	// against continueLoopGuard (Model.lean notes 7, 9, 10, 12); calls stay at
 	// the top level (runtime catalog records t.Name()).
-	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:f66313025a60")
+	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:e9c4ffd26bad")
 	speccov.SatisfiesLeanClaim(t, "AR-NUDGE-BOUNDED:06a819cff7d3")
 	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
 	cases := []struct {

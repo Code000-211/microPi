@@ -206,10 +206,14 @@ def specItems : List SpecItem :=
   -- preservation theorems (incl. AR-CAP-BOUNDED-INITIAL) + the explorer
   -- witness + the swarm-composition family. The guard/effect/loop rows are
   -- covered: the B1-B3 Go witnesses carry satisfies_lean_claim call sites in
-  -- coding/workflows. AR-BEST-METRIC stays a gap (no Go mechanism: the
-  -- direction-aware best-metric fold was never wired), AR-SUCC-SOUND is the
-  -- model-level explorer witness (no Go counterpart by design), and the
-  -- compose family stays deferred (plan.md "Deferred").
+  -- coding/workflows. AR-BEST-METRIC stays a gap in flip-prep (the Lean-side
+  -- direction-aware best-metric fold exists since L2 in Model.lean; the Go
+  -- mechanism + witness arrive at G1/G5), AR-SUCC-SOUND is the model-level
+  -- explorer witness (no Go counterpart by design), and the compose family
+  -- stays deferred (plan.md "Deferred"). The researcher-clause rows
+  -- (L3 slice: AR-ESCALATION-SURVEYED, AR-PLATEAU-LEDGER_LOCAL,
+  -- AR-KEEP-JUSTIFIED) are Lean-side lemmas proven in L2; their Go
+  -- mechanisms arrive at G1/G2 and the flips happen at G5.
   , { id := "AR-ONE-PENDING"
       leanName := `Autoresearch.AR_ONE_PENDING
       go := "runExperimentGuard no-Pending-in-flight conjunct (coding/workflows/autoresearch.go)"
@@ -278,10 +282,28 @@ def specItems : List SpecItem :=
       reason := "scoped by ClearScopedTo: the theorem quantifies over traces whose ClearAutoresearch events all target the stated branch (other-branch clears never occur in such a trace), not arbitrary clears; hardens the OMP cross-branch clear defect (BugLedger (l)); witness: the xbS* guard fixture" }
   , { id := "AR-BEST-METRIC"
       leanName := `Autoresearch.AR_BEST_METRIC
-      go := "no Go mechanism yet: the direction-aware best-metric fold over kept runs was never wired (RESULTS.md renders the run ledger only)"
+      go := "no Go mechanism yet: the Lean-side direction-aware fold bestMetric/bestMetricOf (Model.lean) exists since L2; the Go fold + satisfies_lean_claim witness arrive at G1/G5 (RESULTS.md renders the run ledger only)"
       tests := []
       status := .gap
-      reason := "no Go mechanism: the best-metric fold is not implemented (Phase 2 B2 wired the tool guards/effects and metric parsing, not the fold); no Go tests" }
+      reason := "flip-prep (L3): the Lean mechanism now EXISTS (L2, Model.lean: direction-aware bestMetricOf fold over kept runs' parsed metrics, feeding the keep-gate justification fragment keepJustificationOK); the Go mechanism (direction-aware fold in coding/workflows) and the satisfies_lean_claim witness arrive at G1/G5; no Go tests yet" }
+  , { id := "AR-ESCALATION-SURVEYED"
+      leanName := `Autoresearch.AR_ESCALATION_SURVEYED
+      go := "no Go mechanism yet: the escalate tool + escalateGuard/escalateEffect Go wiring arrive at G1/G2 (coding/workflows/autoresearch.go, autoresearch_tools.go)"
+      tests := []
+      status := .gap
+      reason := "Lean-side lemma proven in L2 (guard-local: an Escalate step taken at plateau must carry at least one candidate direction - a surveyed artifact, not a bare question); the Go escalate mechanism arrives at G1/G2 and the satisfies_lean_claim witness at G5" }
+  , { id := "AR-PLATEAU-LEDGER_LOCAL"
+      leanName := `Autoresearch.AR_PLATEAU_LEDGER_LOCAL
+      go := "no Go mechanism yet: plateauStreak is derived in the Lean model (Model.lean); the Go streak mechanism arrives at G1; the non-terminal half is witnessed Go-side at G5"
+      tests := []
+      status := .gap
+      reason := "Lean-side lemma (L2), corrected statement form per the T2 gate: the streak is unchanged for every event outside {LogExperiment, NewSegment}; NewSegment resets it to 0 (the segment bump empties the per-segment Logged filter); LogExperiment changes it only via the keep-reset insertion rule; the lemma is per-step and carries the standing ledger hypotheses runsInCurrentSegment/noDupRunIds (no StepStar corollary yet, T2 finding m3); the non-terminal half (plateau is a stimulus, not a terminal: no settle hook branch reads the streak) is witnessed Go-side" }
+  , { id := "AR-KEEP-JUSTIFIED"
+      leanName := `Autoresearch.AR_KEEP_JUSTIFIED
+      go := "no Go mechanism yet: the extended keep conjunct with the optional :justification parameter arrives at G1/G2 (logExperimentGuard, coding/workflows/autoresearch.go)"
+      tests := []
+      status := .gap
+      reason := "Lean-side lemma (L2): a non-improving (strict metricImproves) keep requires a justification; guard-local by design - the justification is event-local (a LogExperiment event argument; the effect does not persist it), so the witness is the guard-local keepJustificationOK check; Go mechanism + satisfies_lean_claim witness at G1/G5" }
   , { id := "AR-SUCC-SOUND"
       leanName := `Autoresearch.successors_sound
       go := "bounded explorer soundness bridge (Lean witness: successors_sound at formal/Autoresearch/Explore.lean); run the witness with lake env lean Autoresearch/Explore.lean -- it is a runnable script, NOT a lake exe: lake exe explore runs only the Teamwork/Swarm root driver and never executes this witness"

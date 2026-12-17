@@ -81,6 +81,9 @@ def specSurfaceNames : List Name :=
   , `Autoresearch.AR_MODE_EXCLUSIVITY
   , `Autoresearch.AR_BRANCH_SCOPED_CLEAR
   , `Autoresearch.AR_BEST_METRIC
+  , `Autoresearch.AR_ESCALATION_SURVEYED
+  , `Autoresearch.AR_PLATEAU_LEDGER_LOCAL
+  , `Autoresearch.AR_KEEP_JUSTIFIED
   , `Autoresearch.successors_sound
   , `Autoresearch.cSwarmInv_preserved
   , `Autoresearch.cSwarmInv_reachable

@@ -43,7 +43,7 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 	speccov.SatisfiesLeanClaim(t, "AR-ONE-PENDING:b7b8d0195912")
 	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
 	speccov.SatisfiesLeanClaim(t, "AR-KEEP-CLEAN:bf01a2b43c52")
-	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:f66313025a60")
+	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:e9c4ffd26bad")
 	speccov.SatisfiesLeanClaim(t, "AR-NUDGE-BOUNDED:06a819cff7d3")
 	speccov.SatisfiesLeanClaim(t, "AR-MODE-EXCLUSIVITY-START:cd3d7c54a5e1")
 	speccov.SatisfiesLeanClaim(t, "AR-BRANCH-SCOPED-CLEAR:bb0aab0e56a8")

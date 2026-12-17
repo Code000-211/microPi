@@ -2073,4 +2073,10 @@ example : segmentLoggedCount (initExperimentEffect capS7 .Lower (some 1)) = segm
   segmentLoggedCount_initExperimentEffect capS7 .Lower (some 1)
 example : segmentLoggedCount capS7 = 2 := by decide
 
+/-- A3 instantiation of baseline_of_step: the NewSegment step of the baseline demo
+writes the baseline; every other step preserves it. -/
+example : ∃ base, (.NewSegment "base123" : Event) = .NewSegment base :=
+  baseline_of_step (s := happyS10) (e := .NewSegment "base123") (s' := segS1)
+    ⟨by decide, rfl⟩ (by decide)
+
 end Autoresearch

@@ -47,7 +47,7 @@ The first build of an extension compiles the SDK and takes the longest. A build 
 ## State across a reload
 
 - A reload after an edit starts a new process for the extension: package-level variables start again. In step 6 the count is 1.
-- A reload with no edit keeps the process and calls `Extension()` again: package-level variables keep their values, and what the factory creates starts again ([D70](../../parity/DIVERGENCES.md)). A variable that `Extension()` declares and its handlers capture is such a value. PiG shows the `Reloading` and `Reloaded` lines and no build line.
+- A reload with no edit keeps the process and calls `Extension()` again: package-level variables keep their values, and what the factory creates starts again (D70). A variable that `Extension()` declares and its handlers capture is such a value. PiG shows the `Reloading` and `Reloaded` lines and no build line.
 - Keep state that must survive in the session. State that belongs to no session goes in a file below `~/.pig/state/<extension-id>/`.
 - The session, its messages and the model stay.
 - Listeners on the [event bus](event-bus.md) and views that the extension mounted end with the reload. The new factory registers them again.

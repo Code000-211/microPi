@@ -31,8 +31,7 @@ Security problems: never in a public issue. See [SECURITY.md](SECURITY.md). Ever
    go test ./internal/codingagent/... ./internal/docsearch/   # or the packages you changed
    ```
 
-   `gofmt -l .` must print nothing. Some parity tests compare with Pi and need its npm package and Node
-   (`make parity-deps`); without them they fail the same way before and after your change.
+   `gofmt -l .` must print nothing.
 4. Add a test that fails without your change. For a change to what `upi` does end to end, also run the e2e suite:
    `cd tests/e2e && GOWORK=off go test .`
 5. If it can affect speed or memory, include before/after numbers (Buffon, or a benchmark of the code you changed).

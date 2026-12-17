@@ -105,7 +105,7 @@ The Go, Rust and Python runtimes route their event bus through the host and key 
 
 Integration tests in `coding/cli`, faux provider, hermetic:
 
-1. **Equality with `pig --mode rpc`.** One connection runs the script of an existing rpc scenario; its event stream equals the stdout of `pig --mode rpc` for the same script, under the comparator the rpc family uses (`compareJSONResults` in `test/parity/runner/asserts.go`, or its normalization copied if the import does not fit).
+1. **Equality with `pig --mode rpc`.** One connection runs the script of an existing rpc scenario; its event stream equals the stdout of `pig --mode rpc` for the same script, under the comparator the rpc family used (`compareJSONResults`, retired with the parity machinery; reimplement its normalization).
 2. **Concurrency.** Three connections prompt at once; each receives its own events only; disconnecting one leaves the others running; the server exits on SIGTERM with `128 + 15` after `session_shutdown` reached every session's extension.
 3. **Shared cells.** A Go factory and a Node factory extension are configured. With one, two and three connections the process tree holds exactly one Go cell process and one Node cell process. A tool that returns a per-instance counter returns independent values per connection. `pi.events` emitted in one connection do not reach another. A virtual model registered in one connection is not listed in another. `session_shutdown` reaches an instance only when its connection closes. The cell processes exit after the last connection closes.
 4. **Crash recovery.** The shared Node process is killed while two connections are live; both sessions' instances restart and answer a tool call; the process count returns to one.

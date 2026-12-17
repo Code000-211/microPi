@@ -18,15 +18,12 @@ SPDX-License-Identifier: MIT
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/MichaelKinsy/PiG?sort=semver)](https://github.com/MichaelKinsy/PiG/releases)
 [![Pi pin 1.6.0](https://img.shields.io/badge/Pi%20pin-1.6.0-8A2BE2)](https://github.com/earendil-works/pi/releases/tag/v1.6.0)
-[![Pi port progress](.github/badges/parity-coverage.svg)](test/parity/generated/coverage.md)
 [![Follow PiG on X](https://img.shields.io/badge/X-%40PiGCodingAgent-000000?logo=x&logoColor=white)](https://x.com/PiGCodingAgent)
 [![Join r/PiGCodingAgent](https://img.shields.io/badge/Reddit-r%2FPiGCodingAgent-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/PiGCodingAgent/)
 
 PiG is [Pi](https://github.com/earendil-works/pi), the minimal and extensible coding agent for the terminal, rebuilt in Go as one native binary. The binary needs no Node.js. Pi's TypeScript extensions run on your Node.js 22.13 or newer through PiG's compatible runtime modules, and [extension API parity](docs/extension-api-parity.md) lists the differences. You can also write extensions in Go, Rust, Python, or Common Lisp, and bundle extensions, skills, and prompts into a Piglet: one named agent you can share or build into its own executable.
 
-PiG is a pre-stable 0.x release. Core paths are ported and checked against Pi 1.6.0 with paired parity scenarios; edge cases are still hardening. See the [port status](test/parity/generated/coverage.md) and [file map](docs/parity/PORT_MAP.md) for current scope and evidence.
-
-If PiG behaves differently from Pi, that is either a bug or a documented divergence. Windows support is a preview.
+PiG is a pre-stable 0.x release. Core paths are ported from Pi 1.6.0; edge cases are still hardening. µPi retired the Pi fidelity contract on 2026-12-17: upstream divergence made the parity apparatus (paired scenarios, the pinned oracle, the divergence and port-map gates) moot, and PiG no longer checks its behavior against Pi's. Windows support is a preview.
 
 ## Install
 
@@ -71,13 +68,13 @@ cd /path/to/project
 pig
 ```
 
-Interactive `/login` masks secret input by default. Turn off **Mask secret input** in `/settings` to restore Pi's plain-text typing and submitted input (D80). See [login privacy](docs/site/docs/providers.md#authentication).
+Interactive `/login` masks secret input by default. Turn off **Mask secret input** in `/settings` to restore Pi's plain-text typing and submitted input. See [login privacy](docs/site/docs/providers.md#authentication).
 
 The [documentation](https://pi-in-go.dev/docs/latest) covers everything else, starting with the [quickstart](https://pi-in-go.dev/docs/latest/quickstart). You can also ask PiG to explain itself.
 
 ## Serve many sessions
 
-`pig --mode rpc --listen <path>` serves one RPC session per connection on the Unix socket at `<path>`, with Pi's RPC protocol unchanged on each connection (D232). It is new in PiG 0.8.0 and not in PiG 0.7.0, and Pi has no equivalent.
+`pig --mode rpc --listen <path>` serves one RPC session per connection on the Unix socket at `<path>`, with Pi's RPC protocol unchanged on each connection. It is new in PiG 0.8.0 and not in PiG 0.7.0, and Pi has no equivalent.
 
 - There is no default socket path: `--listen` requires one, `--mode rpc`, and a path that does not exist. A path longer than a socket address holds (104 bytes on macOS, 108 on Linux) is refused.
 - The socket has mode 0600 from the moment the path exists and **has no authentication**: any process that runs as your user, and root, can connect and drive a full session with the server's credentials, tools and approvals. Put the socket in a directory only you can reach, such as `$XDG_RUNTIME_DIR`.
@@ -89,7 +86,7 @@ See [serving many sessions](docs/site/docs/rpc.md#serve-many-sessions) for the p
 
 ## Upstream Pi
 
-Pi is the reference implementation. PiG follows Pi's behavior and design unless a Go constraint or an approved product-neutral requirement makes a difference necessary.
+Pi is the reference implementation PiG was ported from. µPi retired the Pi fidelity contract on 2026-12-17, so PiG no longer treats Pi's behavior as a contract; upstream remains the source of the ported designs.
 
 Use the upstream project for Pi itself:
 
@@ -108,21 +105,7 @@ PiG is maintained as an independent open-source project. Project decisions, issu
 
 ## Compatibility philosophy
 
-PiG adds a Go implementation to the Pi ecosystem and follows the Pi reference implementation.
-
-- Preserve observable compatibility with Pi.
-- Treat the pinned Pi release as the reference behavior.
-- Minimize unnecessary divergence.
-- Record each intentional user-visible or interoperability difference.
-- Prefer changes that reduce the cost of the next upstream sync.
-- Share generally useful findings with the broader ecosystem when the contribution route permits it.
-
-The pinned Pi release is 1.6.0 at commit `faac585884ae2c013a6b1400f3e9e77f10b34bac`. The pin names the behavior oracle. It does not claim that every upstream change is already ported: [`test/parity/generated/coverage.md`](test/parity/generated/coverage.md) reports verified behavior, and the upgrade ledgers under [`test/parity/upstream-sync/`](test/parity/upstream-sync/) list each upstream change and its disposition.
-
-PiG's current package scope covers Pi's agent, AI, coding-agent, and TUI
-packages. It does not implement Pi's experimental remote Session packages or
-its standalone telemetry and evaluation packages. See
-[`docs/parity/PORT_MAP.md`](docs/parity/PORT_MAP.md) for the exact boundary.
+PiG adds a Go implementation to the Pi ecosystem. µPi retired the Pi fidelity contract on 2026-12-17: upstream divergence made the parity apparatus moot, so PiG no longer preserves observable compatibility with a pinned Pi release and no longer records divergences against it. PiG still shares generally useful findings with the broader ecosystem when the contribution route permits it.
 
 ## Project facts
 
@@ -130,8 +113,6 @@ its standalone telemetry and evaluation packages. See
 - Go module: `github.com/MichaelKinsy/PiG`
 - Configuration root: `~/.pig/`, or `PIG_HOME`
 - Agent directory: `~/.pig/agent`, or `PIG_CODING_AGENT_DIR`
-- Pi version pin: [`.upstream/pin`](.upstream/pin) (a release tag or a pinned commit; `PI_UPSTREAM_REF=<tag|commit>` overrides it for one run, `make pin-bump` moves it)
-- Local upstream mirror: `.upstream/current/`
 - Main verification gate: `make check`
 - Full verification and coverage refresh: `make verify`
 
@@ -149,7 +130,6 @@ its standalone telemetry and evaluation packages. See
 | `internal/`   | Private implementation used by Stock PiG. External modules cannot import it.       |
 | `extensions/` | Go, Rust, Python, Common Lisp, and declaration-only TypeScript extension SDKs.     |
 | `piglets/`    | Explicit agent compositions such as PiG Standard and Pig Porter.                   |
-| `test/parity/`     | Pinned Pi correspondence, scenarios, inventories, and generated evidence.          |
 | `test/`      | Integration, extension-conformance, clean-repository, and upstream-contract tests. |
 | `docs/`       | Maintainer references and the static public documentation site.                    |
 | `examples/`   | Small extension and embedding examples.                                            |
@@ -157,8 +137,7 @@ its standalone telemetry and evaluation packages. See
 
 PiG aligns public package boundaries with Pi's `agent`, `ai`, `coding-agent`,
 and `tui` packages. Go files within a package follow cohesive implementation
-responsibilities instead of mirroring TypeScript file mechanics. `docs/parity/PORT_MAP.md`
-records every source correspondence.
+responsibilities instead of mirroring TypeScript file mechanics.
 
 ## Stock PiG and compositions
 
@@ -255,11 +234,11 @@ Requirements:
 - Go 1.27.4
 - Git
 - macOS 13 or later for native macOS builds
-- Node.js 24.22.2 and npm 12.2.1 for parity tooling
+- Node.js 24.22.2 and npm 12.2.1 for the TypeScript extension tooling
 - Python 3.12 for Python SDK tests, and CPython 3.11 for `make test-sdk-py-311`, which `make check` runs (`PIG_SDK_PY_311` names the interpreter; the default is `python3.11`)
 - Rust 1.97.1 for Rust SDK tests
 - SBCL 2.6.9 for Lisp SDK tests (`make test-sdk-lisp`, which `make check` runs; `pig setup` reports it, and `PIG_SBCL` names another executable)
-- tmux for terminal parity tests on Unix
+- tmux for terminal tests on Unix
 
 Build the binary:
 
@@ -268,32 +247,15 @@ go build -o bin/pig ./cmd/pig
 ./bin/pig version
 ```
 
-Prepare the exact Pi comparator and source mirror:
-
-```bash
-make upstream-mirror
-```
-
 Run the main local gate:
 
 ```bash
 make check
 ```
 
-The `upstream-mirror` target installs the Pi comparator of the pin: the lockfile-pinned package for a release tag, or a build of the pinned commit. It retrieves the exact Pi source and verifies its commit against [`.upstream/pin`](.upstream/pin).
-
 ## Contract model
 
-- `.upstream/current/` is the local source-language mirror.
-- Go code is the target implementation.
-- [`docs/parity/PORT_MAP.md`](docs/parity/PORT_MAP.md) maps tracked upstream files.
-- `test/parity/scenarios/` records observed behavior.
-- [`test/parity/generated/coverage.md`](test/parity/generated/coverage.md) reports generated verification status.
-- [`docs/parity/DIVERGENCES.md`](docs/parity/DIVERGENCES.md) records intentional differences.
-- [`AGENTS.md`](AGENTS.md) defines maintenance rules.
-- [`Makefile`](Makefile) defines build, test, parity, and release gates.
-
-A ported row means that code exists. It does not prove behavioral compatibility. A non-deferred scenario must exercise and assert the mapped behavior.
+The fidelity contract was retired on 2026-12-17: the port map, the paired parity scenarios, the generated coverage reports and the divergence ledger went with it. Go code is the target implementation; [`AGENTS.md`](AGENTS.md) defines maintenance rules and [`Makefile`](Makefile) defines build, test, and release gates.
 
 ## Extensions
 
@@ -302,7 +264,7 @@ PiG supports Go, Rust, Python, Common Lisp, and Node extension factories through
 Each language needs its toolchain on your `PATH`: Go, Cargo for Rust, Python 3, SBCL 2.6.9 for Common Lisp, or Node.js 22.13 or newer for TypeScript and JavaScript. `pig setup` reports what is missing. PiG compiles Rust and Lisp extensions on your machine.
 
 Node extensions use Pi's TypeScript extension API. PiG supplies compatible
-runtime modules. Node.js is the default runtime. The `extensionsTypescriptRuntime` setting or `PIG_TS_RUNTIME` selects another runtime that an extension or Piglet installed, such as the Bun runtime that PiG Standard installs on command (D19). The declaration-only package in `extensions/sdk-ts` adds types
+runtime modules. Node.js is the default runtime. The `extensionsTypescriptRuntime` setting or `PIG_TS_RUNTIME` selects another runtime that an extension or Piglet installed, such as the Bun runtime that PiG Standard installs on command. The declaration-only package in `extensions/sdk-ts` adds types
 for PiG-only extension capabilities without replacing Pi's TypeScript runtime.
 
 Start with:

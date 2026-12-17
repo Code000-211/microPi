@@ -56,7 +56,7 @@ PiG keeps Go package boundaries close to the packages of the Pi monorepo:
 
 Private command-line implementation stays under `internal/codingagent`. PiG does not copy TypeScript `src` directories or barrel modules because those are npm package mechanics.
 
-`docs/parity/PORT_MAP.md` defines the exact package scope and the port status of each file.
+The port ledger `docs/parity/PORT_MAP.md`, which defined the exact package scope and the port status of each file, was retired with the parity machinery.
 
 ## User entity map
 

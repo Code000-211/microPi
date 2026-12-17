@@ -1,6 +1,6 @@
 # Development
 
-PiG is a parity-bound Go implementation of upstream Pi. Read the repository instructions before changing behavior.
+PiG is a Go implementation of upstream Pi. µPi retired the Pi fidelity contract on 2026-12-17. Read the repository instructions before changing behavior.
 
 ## Requirements
 
@@ -34,11 +34,9 @@ go build -o bin/pig ./cmd/pig
 
 Do not use `go install ./cmd/pig` in a development checkout. Keep test and candidate binaries under the repository `bin/` directory or another explicit temporary path.
 
-After editing `coding/extension/host/subprocess/runtime-node/`, run `go generate ./coding/extension/host/subprocess` before a direct `go build`. Commit both `runtime-node.pack` and `runtime_node_digest_generated.go` with the source changes. The archive holds the same runtime files in a few solid zstd blocks (`noderuntimepack`); its generated content digest keys the immutable runtime cache. `make pig`, `make build`, `make install`, and `make parity-bin` regenerate it automatically. The blocks are written by the pinned zstd command at its highest level (22), like every other embedded frame (`automation/ci/install-zstd.sh` builds it; `internal/zstdblob`); a block of the archive on disk that already decodes to the same bytes is kept, so those targets need the command only after a runtime source changed. `TestNodeRuntimeArchiveMatchesSources` rejects added, removed, or changed source files that are missing from the archive.
+After editing `coding/extension/host/subprocess/runtime-node/`, run `go generate ./coding/extension/host/subprocess` before a direct `go build`. Commit both `runtime-node.pack` and `runtime_node_digest_generated.go` with the source changes. The archive holds the same runtime files in a few solid zstd blocks (`noderuntimepack`); its generated content digest keys the immutable runtime cache. `make pig`, `make build` and `make install` regenerate it automatically. The blocks are written by the pinned zstd command at its highest level (22), like every other embedded frame (`automation/ci/install-zstd.sh` builds it; `internal/zstdblob`); a block of the archive on disk that already decodes to the same bytes is kept, so those targets need the command only after a runtime source changed. `TestNodeRuntimeArchiveMatchesSources` rejects added, removed, or changed source files that are missing from the archive.
 
-`make generate` vendors Pi's runtime for this host from the installed pinned Pi (`make vendor-pi-dist`, which needs `make parity-deps`) and then packs it (`make node-runtime`). `make vendor-pi-dist-drift` and `make node-runtime-drift` fail when either step is stale, and CI's bookkeeping job runs both. The observation oracles (`automation/gen/regenerate-observation-oracles.sh`) are recordings under a pinned Node, not derivations. `make generate` does not re-record them, and their timestamps are not drift.
-
-`make generate` vendors Pi's runtime for this host from the installed pinned Pi (`make vendor-pi-dist`, which needs `make parity-deps`) and then packs it (`make node-runtime`). `make vendor-pi-dist-drift` and `make node-runtime-drift` fail when either step is stale, and CI's bookkeeping job runs both. The observation oracles (`automation/gen/regenerate-observation-oracles.sh`) are recordings under a pinned Node, not derivations. `make generate` does not re-record them, and their timestamps are not drift.
+`make generate` packs the Node runtime for this host (`make node-runtime`); vendoring Pi's runtime from the installed pinned Pi was removed with the parity apparatus. `make node-runtime-drift` fails when the pack is stale. The observation oracles (`automation/gen/regenerate-observation-oracles.sh`) are recordings under a pinned Node, not derivations. `make generate` does not re-record them, and their timestamps are not drift.
 
 ## Release version
 
@@ -50,30 +48,22 @@ Use `SET_VERSION_ARGS=--release-modules` only on an unpublished release branch t
 
 See [`docs/project/RELEASING.md`](https://github.com/MichaelKinsy/PiG/blob/main/docs/project/RELEASING.md) for candidate renaming and publication rules.
 
-## Mirror upstream
+## Upstream mirror
 
-PiG compares against one Pi build. The upstream pin is one setting, `.upstream/pin`: a release tag or a pinned pi-mono commit. PiG 0.5.0 pinned the Pi release of its own `.upstream/pin`.
-
-```bash
-make upstream-mirror
-```
-
-This target installs the lockfile-pinned Pi comparator. It retrieves the pinned source and verifies its commit identity. `PI_UPSTREAM_REF=<tag|commit>` overrides the pin for one run. `make pin-bump PI_UPSTREAM_REF=<tag|commit>` moves the pin and regenerates every file derived from it. A commit pin builds its Pi oracle from source.
+PiG was ported from one pinned Pi build. The pin, the upstream mirror and the Pi comparator were removed on 2026-12-17 with the rest of the parity apparatus; PiG is maintained as its own implementation.
 
 ## Model catalog generation
 
-The model catalog is Pi's: the data Pi's own catalog generator (`packages/ai/catalog/generate.ts`, `generate-models` before `build` in Pi) makes from live models.dev, OpenRouter, Vercel AI Gateway, NVIDIA NIM and Radius responses. It is not the frozen snapshot the published `@earendil-works/pi-ai` 1.5.2 package ships (that snapshot is the day Pi built its release). PiG commits the responses of one live fetch, `automation/gen/catalog-source/responses.tar.gz`, and `meta.json` beside it: the fetch time, every URL with its status and sha256, the sha256 of the archive, and the Pi commit whose generator is run over it (the pin) and the Pi commit of the three provider catalog files (`pi-overlay/`) that Pi main changed after the pin. The catalog now in the tree was fetched at the `fetchedAt` of that file. `make model-catalogs` (part of `make generate`) reads only that recording and is offline: `cmd/gen-models -replay-source` ports Pi's generator over it, the oracle Pi's own generator runs over the same recording (`automation/pin/oracle.py` installs its output into the oracle's `pi-ai` and the bundle `pi` runs), the script requires the two outputs to be identical (every file, every byte), and `cmd/gen-models -src` emits the Go catalogs from the oracle's barrel and shards. The parity scenarios therefore compare PiG with a Pi that holds the same data.
+The model catalog is Pi's: the data Pi's own catalog generator (`packages/ai/catalog/generate.ts`, `generate-models` before `build` in Pi) makes from live models.dev, OpenRouter, Vercel AI Gateway, NVIDIA NIM and Radius responses. It is not the frozen snapshot the published `@earendil-works/pi-ai` 1.5.2 package ships (that snapshot is the day Pi built its release). PiG commits the responses of one live fetch, `automation/gen/catalog-source/responses.tar.gz`, and `meta.json` beside it: the fetch time, every URL with its status and sha256, the sha256 of the archive, and the Pi commit whose generator is run over it (the pin) and the Pi commit of the three provider catalog files (`pi-overlay/`) that Pi main changed after the pin. The catalog now in the tree was fetched at the `fetchedAt` of that file. `cmd/gen-models` reads only that recording and is offline: `-replay-source` ports Pi's generator over it, and `-src` emits the Go catalogs from a catalog barrel and shards.
 
 A refresh is a reviewed data change, not a side effect of a build. To refresh near the cut:
 
-1. `make model-catalogs-live` fetches live (the only target that does), replaces the recording, rebuilds the oracle over it and regenerates the Go catalogs (about 2 minutes plus the oracle build).
-2. `make vendor-pi-dist vendor-sdk-ts-pin-declarations generate` regenerates the vendored Node shims (which carry the data), `extensions/sdk-ts/pi-pin.d.ts` and every derived file (about 8 minutes).
-3. Review `git diff --stat` and the model list: models removed, models added, changed limits and prices (the diff of `ai/catalog_records` and `test/parity/interfaces/pig-go.json` is not readable; compare `automation/gen/catalog-source/meta.json` and the data of the oracle with the previous commit's). A removed model that is a default (`defaultModelPerProvider`) or that a test restores from a session must be handled in that test.
-4. Re-run: `go test ./ai/... ./cmd/gen-models ./coding ./coding/extension ./internal/codingagent/...`, the `model-resolver-selector`, `model-runtime-store-catalog` and `providers-registry` parity families, `make test-sdk-ts`, `make model-data-check`, the size rows (`TestReleaseBinarySizeGate`; the data moves the binaries), then the lane precheck. Pinned values in tests come from Pi's own tests at the pinned Pi commit or from the oracle's data, never from the Go output. A refresh needs no test edit: the one differential test (the Go generator equals Pi's generator over the recording) and the tests that read the oracle's data follow the recording, and a test that needs a model of fixed values uses a hand-written `zz-fixture` model.
+1. A live fetch replaces the recording and regenerates the Go catalogs with `cmd/gen-models` (the only step that reads the network).
+2. Regenerate the committed outputs the recording feeds: the Go catalogs under `ai/catalog_records` and the files `cmd/gen-models` writes.
+3. Review `git diff --stat` and the model list: models removed, models added, changed limits and prices (the diff of `ai/catalog_records` is not readable; compare `automation/gen/catalog-source/meta.json` and the fetched data with the previous commit's). A removed model that is a default (`defaultModelPerProvider`) or that a test restores from a session must be handled in that test.
+4. Re-run: `go test ./ai/... ./cmd/gen-models ./coding ./coding/extension ./internal/codingagent/...`, `make test-sdk-ts`, the size rows (`TestReleaseBinarySizeGate`; the data moves the binaries), then the lane precheck. Pinned values in tests come from Pi's own tests or from the fetched data, never from the Go output. A refresh needs no test edit: a test that needs a model of fixed values uses a hand-written `zz-fixture` model.
 
-When the pin moves (`make pin-bump`), the recording must be refreshed too: the oracle refuses a recording whose `piCommit` is not the pin, and the overlay is re-taken from Pi at the new pin (the overlay is empty when the pin's generator already has those files).
-
-`cmd/gen-models -src <models.generated.js> -out <file>` translates a Pi catalog barrel into Go; `automation/gen/generate-model-catalogs.sh` runs it on the oracle's barrel.
+`cmd/gen-models -src <models.generated.js> -out <file>` translates a Pi catalog barrel into Go; `automation/gen/generate-model-catalogs.sh` runs it.
 
 The command also exposes the ported models.dev Fireworks and Qwen Token Plan generation stages. Use `--json-only --json-output <directory>` to inspect their JSON catalogs without changing the committed Go catalog. Add `--strict` to reject an Individual model list that loses a required tool-capable model before publishing output. Other upstream network-provider stages and TypeScript publication are not implemented by this mode. Without `--json-only`, this mode writes the selected stages to `-out`; use a separate output file, not the complete committed catalog.
 
@@ -94,12 +84,6 @@ Run the deterministic main gate:
 make check
 ```
 
-Run declared scenario durability and regenerate coverage at the end of a parity loop:
-
-```bash
-make verify
-```
-
 Other focused commands include:
 
 ```bash
@@ -108,10 +92,6 @@ make vet
 make lint
 make test
 make port-lint
-make lint-scenarios
-make parity-fast
-make parity
-make coverage
 make docs-drift
 make changelog-check
 make bug-ledger-check
@@ -135,16 +115,7 @@ The optional `Live providers` workflow runs nightly on `main` and uses the prote
 
 ## Parity workflow
 
-For a behavior change:
-
-1. read the corresponding source in `.upstream/current/`;
-2. identify the observable contract;
-3. reproduce the behavior in Pi and PiG;
-4. add or identify a regression test;
-5. fix the lowest shared source;
-6. record an intentional difference in `docs/parity/DIVERGENCES.md` only when required;
-7. run the focused and cross-family scenarios;
-8. run the complete gate.
+µPi retired the Pi fidelity contract on 2026-12-17 and removed the parity workflow with it: there is no upstream mirror to read, no divergence ledger to record in, and no paired scenarios to run. Behavior changes are reviewed against the repository's own tests.
 
 Fix root causes instead of hiding failures with timeouts, retries, sleeps, skips, or weaker comparisons.
 

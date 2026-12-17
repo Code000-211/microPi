@@ -114,7 +114,7 @@ On Bun, an extension runs on JavaScriptCore instead of V8. Observable difference
 - `util.inspect` and `console.log` format some values differently. Bun prints a repeated reference to an object as `[Circular *1]` where Node prints the object again, and with `depth: 0` Bun prints a `URL` as `URL [Object]` where Node prints its fields.
 - `Function.prototype.toString` returns the source as Bun's transpiler printed it, so whitespace and line breaks can differ from the file.
 - `node:v8` `Serializer` and `Deserializer` throw `NotImplementedError`. `v8.serialize`, `structuredClone` and `pi.events` work, and a value that cannot be cloned fails with Bun's `DataCloneError` text.
-- `/reload` evaluates an edited ES module extension (`.mjs`, or `.js` under `"type": "module"`) and its importers again, as on Node ([D93](../../parity/DIVERGENCES.md)). On Bun the module evaluated again keeps its URL: `import.meta.url` carries no `pig-reload` query.
+- `/reload` evaluates an edited ES module extension (`.mjs`, or `.js` under `"type": "module"`) and its importers again, as on Node (D93). On Bun the module evaluated again keeps its URL: `import.meta.url` carries no `pig-reload` query.
 
 An extension that depends on V8 behavior should run on Node: set `PIG_TS_RUNTIME=node` or remove the `extensionsTypescriptRuntime` setting.
 

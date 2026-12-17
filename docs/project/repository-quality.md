@@ -402,6 +402,9 @@ pinned to the published nested module hashes.
 
 ## Pig Porter standard
 
+> Removal note: Pig Porter and its procedure authority were retired with the
+> parity apparatus; this section remains the record of the standard it had.
+
 Pig Porter has one procedure authority:
 
 ```text
@@ -522,6 +525,11 @@ shared gates. Worker reports are findings, not merge evidence. Workers do not
 stage, commit, push, rebase, reset, clean, or change repository visibility.
 
 ## Initial-publication cleanup map
+
+> Removal note: this map is the record of the initial-publication audit. The
+> parity paths it names (`test/parity/**`, `test/upstream-parity`,
+> `docs/parity/PORT_MAP.md` and the rest) have since been deleted entirely
+> with the parity apparatus.
 
 ### Keep
 

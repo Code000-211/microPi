@@ -101,6 +101,11 @@ func Factory() extension.ExtensionFactory {
 			if block, reason := ctrl.checkTeamworkSentinelToolCall(evt.ToolName, evt.Input); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
+			// µPi G4: ask_question is blocked while /autoresearch runs — a
+			// blocking question would stall the unattended loop.
+			if block, reason := ctrl.checkAutoresearchAskQuestionToolCall(evt.ToolName); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
 			return extension.ToolCallEventResult{}, nil
 		})
 

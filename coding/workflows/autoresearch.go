@@ -823,6 +823,31 @@ func renderAutoresearchResultsMarkdown(st *AutoresearchState) string {
 
 // ─── Controller lifecycle (command-driven effects) ──────────────────────────
 
+// autoresearchAskQuestionBlockReason is the redirect returned when
+// ask_question is blocked while /autoresearch is active. It must carry the
+// doctrine: findings go to notes, directions go through escalate, interactivity
+// returns via /autoresearch off, and NEVER STOP applies to unattended runs
+// (Karpathy program.md; tenet 4: escalation is a surveyed artifact, not a
+// question).
+const autoresearchAskQuestionBlockReason = "ask_question is blocked while /autoresearch is active: NEVER STOP applies to unattended runs. Write findings to notes (update_notes), record directions via the escalate tool, or stop the mode with /autoresearch off to ask interactively."
+
+// checkAutoresearchAskQuestionToolCall blocks ask_question while the
+// autoresearch mode is on. A blocking question stalls an unattended loop, so
+// the unattended-run semantics are enforced at the tool layer instead of hoped
+// for; the redirect sends findings to notes, directions to escalate, and
+// interactivity to /autoresearch off. Mode off leaves ask_question untouched.
+func (c *Controller) checkAutoresearchAskQuestionToolCall(toolName string) (bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeMode != "autoresearch" {
+		return false, ""
+	}
+	if strings.EqualFold(strings.TrimSpace(toolName), "ask_question") {
+		return true, autoresearchAskQuestionBlockReason
+	}
+	return false, ""
+}
+
 // autoresearchStateLocked snapshots the live state with the environment-set
 // mode-flag mirrors populated, so the pure guards see the orchestrator state.
 func (c *Controller) autoresearchStateLocked() AutoresearchState {

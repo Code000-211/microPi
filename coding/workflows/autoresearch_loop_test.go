@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/extension/extensiontest"
 	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
@@ -510,6 +511,68 @@ func TestAutoresearchSettleLoopNoDeadlock(t *testing.T) {
 	arArmSettleState(ctrl)
 	if _, handled := ctrl.onAutoresearchBeforeSettle(ctx, arSettleEvent(extension.AgentActivityCompleted)); handled {
 		t.Fatal("hook must stay quiet after the budget stop")
+	}
+}
+
+// TestAutoresearchAskQuestionBlock guards the G4 ask_question block: a
+// tool_call event for ask_question must be blocked with the doctrine redirect
+// (notes for findings, escalate for directions, /autoresearch off, NEVER STOP
+// applies to unattended runs) while the mode is on, and untouched while it is
+// off. This is the tool-layer enforcement of the unattended-run guarantee;
+// without it a blocking question stalls the loop (the cram incident class).
+func TestAutoresearchAskQuestionBlock(t *testing.T) {
+	_, ctx, ctrl := autoresearchToolSetup(t, "")
+	// Drive the real workflows tool_call handler through a recording fake so
+	// the test emits a tool_call event the way the host would; Fake does not
+	// implement ReadOnlyTransparentToolCallRegistrar, so the factory's
+	// OnToolCall fallback lands here.
+	pi := extensiontest.NewFake()
+	if err := Factory()(pi); err != nil {
+		t.Fatal(err)
+	}
+	if len(pi.OnToolCallHandlers) == 0 {
+		t.Fatal("workflows factory registered no tool_call handler")
+	}
+	handler := pi.OnToolCallHandlers[0]
+	emit := func(name string) extension.ToolCallEventResult {
+		t.Helper()
+		res, err := handler(ctx, extension.CustomToolCallEvent{ToolName: name, Input: map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// Mode off: ask_question untouched.
+	if res := emit("ask_question"); res.Block {
+		t.Fatalf("ask_question blocked while mode off: %+v", res)
+	}
+
+	// Mode on: blocked with a redirect carrying the doctrine markers.
+	ctrl.mu.Lock()
+	ctrl.activeMode = "autoresearch"
+	ctrl.mu.Unlock()
+	res := emit("ask_question")
+	if !res.Block {
+		t.Fatal("ask_question must be blocked while /autoresearch mode is on")
+	}
+	for _, m := range []string{"notes", "escalate", "/autoresearch off", "NEVER STOP", "unattended"} {
+		if !strings.Contains(res.Reason, m) {
+			t.Fatalf("redirect reason missing marker %q: %q", m, res.Reason)
+		}
+	}
+
+	// Other tools stay untouched while the mode is on.
+	if res := emit("run_experiment"); res.Block {
+		t.Fatalf("run_experiment must be untouched while mode on: %+v", res)
+	}
+
+	// Mode off again: untouched.
+	ctrl.mu.Lock()
+	ctrl.activeMode = ""
+	ctrl.mu.Unlock()
+	if res := emit("ask_question"); res.Block {
+		t.Fatalf("ask_question blocked after mode off: %+v", res)
 	}
 }
 

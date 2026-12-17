@@ -9,7 +9,9 @@ through the ACTUAL Lean model functions (`Teamwork.Model`) so the fixtures'
 
 The decoders here pin the fixture encoding to the model constructors
 (`GateEntry`, `Task`, `Watchdog`, `State` in `Teamwork/Model/State.lean`;
-guards/effects in `Teamwork/Model/Transition.lean`). Note there is no
+guards/effects in `Teamwork/Model/Transition.lean`; plus the Hub model
+(`Job`, `Waiter`, `HubMessage`, `Hub.State` in `Hub/State.lean`; guards/effects
+in `Hub/Transition.lean`, 'Hardened wait' S4/T4). Note there is no
 `:maxRestarts` field anywhere — `State.lean` reads the constant
 `maxTeamworkRestarts` directly.
 
@@ -17,6 +19,8 @@ Run from `formal/`: `lake build Fixtures` (reads `./fixtures` relative to the cw
 -/
 import Sexp
 import Teamwork.Model.State
+import Hub.State
+import Hub.Transition
 import Teamwork.Model.Transition
 
 open Teamwork.Model
@@ -136,6 +140,40 @@ private def decodeVerdict (s : String) : Except String Verdict :=
   | "Reject" => .ok .Reject
   | "Fail" => .ok .Fail
   | _ => .error s!"unknown Verdict symbol {s} (fixtures never emit PASS; see ORACLE_DESIGN.md)"
+
+/-! ## Hub model enum decoders ('Hardened wait' S4/T4) -/
+
+def decodeHubJobStatus (s : String) : Except String Hub.JobStatus :=
+  match s with
+  | "Running" => .ok .Running
+  | "Idle" => .ok .Idle
+  | "Terminal" => .ok .Terminal
+  | _ => .error s!"unknown Hub.JobStatus symbol {s}"
+
+def decodeHubJobKind (s : String) : Except String Hub.JobKind :=
+  match s with
+  | "Bash" => .ok .Bash
+  | "Subagent" => .ok .Subagent
+  | _ => .error s!"unknown Hub.JobKind symbol {s}"
+
+def decodeHubReporter (s : String) : Except String Hub.Reporter :=
+  match s with
+  | "None" => .ok .None
+  | "Wait" => .ok .Wait
+  | "Bash" => .ok .Bash
+  | "Message" => .ok .Message
+  | _ => .error s!"unknown Hub.Reporter symbol {s}"
+
+/-- Option Nat encoding: `none` symbol or a bare non-negative integer
+(the README's Option String rule extended to Nat; hub waiter `deadline`). -/
+private def decodeOptNat (t : Sexp.Sexp) : Except String (Option Nat) :=
+  match t with
+  | .sym "none" => .ok none
+  | .int n =>
+      match n.toNat? with
+      | some k => .ok (some k)
+      | none => .error s!"Option Nat: negative integer {n}"
+  | _ => .error "Option Nat: expected `none` or a non-negative integer"
 
 /-! ## Record decoders (keyword fields mirror State.lean declaration order) -/
 
@@ -272,6 +310,78 @@ def decodeState (t : Sexp.Sexp) : Except String State :=
              worktrees := wtrs.toList, victoryConfirmed := vc }
   | _ => .error "State: expected a list"
 
+/-! ## Hub model record decoders ('Hardened wait' S4/T4) -/
+
+/-- Hub mailbox message (Hub.HubMessage): keyword fields mirror the
+State.lean declaration order. -/
+def decodeHubMessage (t : Sexp.Sexp) : Except String Hub.HubMessage :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "HubMessage"
+      let i ← fieldStr items "id"
+      let snd ← fieldStr items "sender"
+      let rcv ← fieldStr items "recipient"
+      let b ← fieldStr items "body"
+      pure { id := i, sender := snd, recipient := rcv, body := b }
+  | _ => .error "HubMessage: expected a list"
+
+/-- Hub job row (Hub.Job). -/
+def decodeHubJob (t : Sexp.Sexp) : Except String Hub.Job :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "Job"
+      let i ← fieldStr items "id"
+      let ks ← fieldSym items "kind"
+      let k ← decodeHubJobKind ks
+      let own ← fieldStr items "owner"
+      let sts ← fieldSym items "status"
+      let st ← decodeHubJobStatus sts
+      let rs ← fieldSym items "reporter"
+      let r ← decodeHubReporter rs
+      let pr ← fieldBool items "pendingReport"
+      let adT ← field items "addressed"
+      let ad ← match adT with
+        | .list ms => do pure (← ms.mapM decodeHubMessage)
+        | _ => .error "addressed: expected a list"
+      pure { id := i, kind := k, owner := own, status := st, reporter := r,
+             pendingReport := pr, addressed := ad.toList }
+  | _ => .error "Job: expected a list"
+
+/-- Registered wait (Hub.Waiter); `deadline` uses the Option Nat encoding. -/
+def decodeHubWaiter (t : Sexp.Sexp) : Except String Hub.Waiter :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "Waiter"
+      let own ← fieldStr items "owner"
+      let scT ← field items "scope"
+      let sc ← decodeStringList scT "scope"
+      let dlT ← field items "deadline"
+      let dl ← decodeOptNat dlT
+      let pk ← fieldBool items "parked"
+      let wk ← fieldBool items "woken"
+      pure { owner := own, scope := sc, deadline := dl, parked := pk, woken := wk }
+  | _ => .error "Waiter: expected a list"
+
+/-- Full hub state (Hub.State). -/
+def decodeHubState (t : Sexp.Sexp) : Except String Hub.State :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "HubState"
+      let jbT ← field items "jobs"
+      let jbs ← match jbT with
+        | .list xs => do pure (← xs.mapM decodeHubJob)
+        | _ => .error "jobs: expected a list"
+      let wtT ← field items "waiters"
+      let wts ← match wtT with
+        | .list xs => do pure (← xs.mapM decodeHubWaiter)
+        | _ => .error "waiters: expected a list"
+      let msT ← field items "messages"
+      let msgs ← match msT with
+        | .list xs => do pure (← xs.mapM decodeHubMessage)
+        | _ => .error "messages: expected a list"
+      pure { jobs := jbs.toList, waiters := wts.toList, messages := msgs.toList }
+  | _ => .error "HubState: expected a list"
+
 /-! ## Initial sorts and fixture evaluation -/
 
 /-- The `initial` sort of a fixture: which Lean domain it decodes into. -/
@@ -280,6 +390,7 @@ inductive SortVal where
   | tasks (ts : List Task)
   | watchdog (wd : Watchdog)
   | state (s : State)
+  | hub (s : Hub.State)
 
 def decodeSort (name : String) (t : Sexp.Sexp) : Except String SortVal :=
   match name with
@@ -299,7 +410,8 @@ def decodeSort (name : String) (t : Sexp.Sexp) : Except String SortVal :=
       pure (SortVal.tasks tks.toList)
   | "Watchdog" => SortVal.watchdog <$> decodeWatchdog t
   | "State" => SortVal.state <$> decodeState t
-  | n => .error s!"unknown initial sort {n} (pinned: Ledger, Tasks, Watchdog, State)"
+  | "HubState" => SortVal.hub <$> decodeHubState t
+  | n => .error s!"unknown initial sort {n} (pinned: Ledger, Tasks, Watchdog, State, HubState)"
 
 private def requireLedger (sv : SortVal) (name : String) : Except String (List GateEntry) :=
   match sv with
@@ -342,6 +454,78 @@ private def subForm (items : Array Sexp.Sexp) (i : Nat) (name : String) : Except
       | _ => .error s!"({name} ...): expected head symbol"
   | _ => .error s!"missing sub-form ({name} ...)"
 
+/-- Evaluate one Hub model event through the actual Hub model functions: a
+blocked guard yields `(outcome false)` (README blocked-event convention); a
+passing guard yields `(outcome (HubState ...))` compared against the effect
+state (canonical-term equality, as in the Teamwork event path). -/
+private def evalHubEvent (st : Hub.State) (n : String) (args : Array Sexp.Sexp)
+    (expected : Sexp.Sexp) (sortName : String) : Except String Unit := do
+  let checkEffect (s' : Hub.State) : Except String Unit := do
+    let expSv ← decodeExpectedSort sortName expected
+    match expSv with
+    | .hub expSt =>
+        if s' != expSt then
+          .error s!"{n}: model outcome does not match the fixture's expected state"
+        else
+          .ok ()
+    | _ => .error s!"{n}: expected outcome must be a (HubState ...)"
+  match n with
+  | "SpawnJob" => do
+      let jt ← match args[0]? with
+        | some jt => .ok jt
+        | none => .error "SpawnJob: missing job argument"
+      let j ← decodeHubJob jt
+      if Hub.spawnJobGuard st j = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.spawnJob st j)
+  | "EndJob" => do
+      let jid ← fieldStr args "jid"
+      if Hub.endJobGuard st jid = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.endJobEffect st jid)
+  | "AgentMessage" => do
+      let sender ← fieldStr args "sender"
+      let to ← fieldStr args "to"
+      let body ← fieldStr args "body"
+      if Hub.agentMessageGuard st to = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.agentMessageEffect st sender to body)
+  | "UserInput" => do
+      let to ← fieldStr args "to"
+      if Hub.userInputGuard st to = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.userInputEffect st to)
+  | "WaitBegin" => do
+      let owner ← fieldStr args "owner"
+      let scT ← field args "scope"
+      let scope ← decodeStringList scT "scope"
+      let dur ← fieldNat args "dur"
+      if Hub.waitBeginGuard st owner scope dur = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.waitBeginEffect st owner scope dur)
+  | "WaitTimeout" => do
+      let owner ← fieldStr args "owner"
+      if Hub.waitTimeoutGuard st owner = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.waitTimeoutEffect st owner)
+  | "Claim" => do
+      let claimer ← fieldStr args "claimer"
+      let scT ← field args "scope"
+      let scope ← decodeStringList scT "scope"
+      let byS ← fieldSym args "byR"
+      let byR ← decodeHubReporter byS
+      if Hub.claimGuard st claimer scope = false then
+        checkBoolOutcome expected false
+      else
+        checkEffect (Hub.claimEffect st claimer scope byR)
+  | _ => .error s!"unknown Hub event {n}"
+
 /-- Evaluate one fixture's probe/event through the real model functions and
 compare with the fixture's `(expected ...)`. -/
 private def evalFixture (sv : SortVal) (sortName evName : String)
@@ -367,29 +551,38 @@ private def evalFixture (sv : SortVal) (sortName evName : String)
       let wd ← requireWatchdog sv evName
       checkBoolOutcome expected (restartCapReached { initialState with watchdog := wd })
   | n => do
-      -- Protocol event (Event constructor, capitalized): requires a State sort.
-      let st ← match sv with
-        | .state s => .ok s
-        | _ => .error s!"event {n}: requires a (State ...) initial sort"
+      -- Hub model event ('Hardened wait' S4/T4): requires a (HubState ...) sort.
       match n with
-      | "GateRecord" => do
-          let ms ← fieldStr args "milestone"
-          let it ← fieldNat args "iteration"
-          let rs ← fieldSym args "role"
-          let r ← decodeGateRole rs
-          let vs ← fieldSym args "verdict"
-          let v ← decodeVerdict vs
-          let _ ← ensure (gateRecordGuard st ms it r v = true)
-            "GateRecord: guard blocked; a blocked-event fixture must expect (outcome false)"
-          let expSv ← decodeExpectedSort sortName expected
-          match expSv with
-          | .state expSt =>
-              if gateRecord st ms it r v != expSt then
-                .error "GateRecord: model outcome does not match the fixture's expected state"
-              else
-                .ok ()
-          | _ => .error "GateRecord: expected outcome must be a (State ...)"
-      | _ => .error s!"unknown probe or event {n} (pinned set: README.md)"
+      | "SpawnJob" | "EndJob" | "AgentMessage" | "UserInput"
+      | "WaitBegin" | "WaitTimeout" | "Claim" =>
+          let hs ← match sv with
+            | .hub s => .ok s
+            | _ => .error s!"event {n}: requires a (HubState ...) initial sort"
+          evalHubEvent hs n args expected sortName
+      | _ => do
+          -- Protocol event (Event constructor, capitalized): requires a State sort.
+          let st ← match sv with
+            | .state s => .ok s
+            | _ => .error s!"event {n}: requires a (State ...) initial sort"
+          match n with
+          | "GateRecord" => do
+              let ms ← fieldStr args "milestone"
+              let it ← fieldNat args "iteration"
+              let rs ← fieldSym args "role"
+              let r ← decodeGateRole rs
+              let vs ← fieldSym args "verdict"
+              let v ← decodeVerdict vs
+              let _ ← ensure (gateRecordGuard st ms it r v = true)
+                "GateRecord: guard blocked; a blocked-event fixture must expect (outcome false)"
+              let expSv ← decodeExpectedSort sortName expected
+              match expSv with
+              | .state expSt =>
+                  if gateRecord st ms it r v != expSt then
+                    .error "GateRecord: model outcome does not match the fixture's expected state"
+                  else
+                    .ok ()
+              | _ => .error "GateRecord: expected outcome must be a (State ...)"
+          | _ => .error s!"unknown probe or event {n} (pinned set: README.md)"
 
 /-- Run one fixture: decode, evaluate through the real model functions, and
 compare with the fixture's `(expected ...)`. Returns the claim id. -/
@@ -434,7 +627,9 @@ def runFixture (t : Sexp.Sexp) : Except String String :=
 def pinnedFixtureIds : Array String :=
   #["gate-unanimous-pass", "gate-reject-blocks", "deps-blocked-pending-dep",
     "deps-ok-after-dep-done", "restart-under-cap", "restart-cap-reached",
-    "gate-record-approve"]
+    "gate-record-approve",
+    "hub-incident-post-fix", "hub-bug-a", "hub-bug-b",
+    "hub-f5-reporter-blocked"]
 
 /-- Parse, schema-check, and model-verify every fixture; throw on any failure. -/
 def runCorpus : IO Unit := do

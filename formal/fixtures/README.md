@@ -42,6 +42,7 @@ capitalized symbols.
 | `(Tasks ...)` | `List Task` | zero or more `(Task ...)` |
 | `(Watchdog ...)` | `Watchdog` | one `(Watchdog :restartCount <int>)` |
 | `(State ...)` | `State` | full state encoding, below |
+| `(HubState ...)` | `Hub.State` | full hub state encoding, below |
 
 There is deliberately **no `:maxRestarts` field anywhere**: `State.lean`
 dropped it and reads the constant `maxTeamworkRestarts := 3` directly. A
@@ -65,6 +66,27 @@ Record encodings (keyword fields, all fields required, in declaration order):
 - `OrchestratorSlot` = `(OrchestratorSlot :agent <opt-str> :teamworkActive <bool> :swarmActive <bool>)`.
 - `Objective` = `(Objective :requirements (<string>*) :covered (<string>*))`.
 - `WorktreeRec` = `(WorktreeRec :branch <string> :subagentId <string> :merged <bool>)`.
+
+Hub model records (`Hub/State.lean`, 'Hardened wait' S4/T4), same keyword
+convention, declaration-order fields:
+
+- `HubMessage` = `(HubMessage :id <string> :sender <string> :recipient <string> :body <string>)`.
+- `Job` = `(Job :id <string> :kind <sym> :owner <string> :status <sym>
+  :reporter <sym> :pendingReport <bool> :addressed (<HubMessage>*))`,
+  `kind` ∈ `Bash | Subagent`, `status` ∈ `Running | Idle | Terminal`,
+  `reporter` ∈ `None | Wait | Bash | Message`.
+- `Waiter` = `(Waiter :owner <string> :scope (<string>*) :deadline <opt-nat>
+  :parked <bool> :woken <bool>)`.
+- `HubState` = `(HubState :jobs (<Job>*) :waiters (<Waiter>*) :messages (<HubMessage>*))`.
+
+**Option Nat encoding** (`:deadline`): `none` (the symbol) for `none`, or a
+non-negative integer for `some n`. Same `none`-symbol convention as Option
+String.
+
+**Root token vs hub address**: the ownership token `""` (root session) is a
+bare empty string; the hub address `"root"` appears only inside `HubMessage`
+fields. The two are never conflated (plan: root ownership token `""` vs hub
+addressing `"root"`).
 
 **Option String encoding**: `none` (the symbol) for `none`, or a bare quoted
 string for `some "x"`. This applies uniformly (`:assignee`, `:parent`,
@@ -99,6 +121,25 @@ upper-case):
    `StartTeamwork` are nondeterministic and out of scope (plan §Out of
    scope; ORACLE_DESIGN.md §5).
 
+3. **Hub protocol event** ('Hardened wait' S4/T4) — head symbol is a
+   `Hub.Event` constructor requiring a `(HubState ...)` initial sort, with
+   keyword arguments mirroring the constructor fields:
+
+   | Event | Arguments | Lean guard / effect |
+   |---|---|---|
+   | `SpawnJob` | positional `(Job ...)` | `spawnJobGuard` / `spawnJob` |
+   | `EndJob` | `:jid <string>` | `endJobGuard` / `endJobEffect` |
+   | `AgentMessage` | `:sender <string> :to <string> :body <string>` | `agentMessageGuard` / `agentMessageEffect` |
+   | `UserInput` | `:to <string>` | `userInputGuard` / `userInputEffect` |
+   | `WaitBegin` | `:owner <string> :scope (<string>*) :dur <int>` | `waitBeginGuard` / `waitBeginEffect` |
+   | `WaitTimeout` | `:owner <string>` | `waitTimeoutGuard` / `waitTimeoutEffect` |
+   | `Claim` | `:claimer <string> :scope (<string>*) :byR <sym>` | `claimGuard` / `claimEffect` |
+
+   All hub events are deterministic (each event has one effect), like the
+   Teamwork events used here. A blocked hub guard yields `(outcome false)`
+   (the README blocked-event convention above), e.g. `Claim ""` while any
+   waiter is parked (F5, `hub-f5-reporter-blocked`).
+
 ## Expected
 
 `(expected (outcome <x>))` where `<x>` is:
@@ -120,6 +161,10 @@ upper-case):
 | `restart-under-cap.csexp` | probe, guard-false | `restartCount 2 < 3` ⇒ cap not reached |
 | `restart-cap-reached.csexp` | probe, guard-true | `restartCount 3 ≥ maxTeamworkRestarts` ⇒ cap reached |
 | `gate-record-approve.csexp` | deterministic transition | `GateRecord` on an active session appends one ledger entry; expected is the full resulting `(State ...)` |
+| `hub-incident-post-fix.csexp` | deterministic transition | the sub7/bg2/sub8 incident: `EndJob bg2` wakes sub8's parked scoped waiter (`parked false`, `woken true`); pre-fix counterexample documented in `Hub/Transition.lean` |
+| `hub-bug-a.csexp` | deterministic transition | Bug A: `UserInput ""` wakes root's parked waiter |
+| `hub-bug-b.csexp` | deterministic transition | Bug B: addressed `AgentMessage` to sub8 wakes its parked waiter and records a claimable addressed entry (`msg1`) |
+| `hub-f5-reporter-blocked.csexp` | blocked transition | F5: root's `Claim ""` is guard-blocked while a scoped (sub8) waiter is parked, even though the parked waiter's scope excludes the report |
 
 ### Substitution note for the plan's `restart-under-cap` example
 
@@ -143,7 +188,11 @@ value (3), so the cap is fully exercised from the fixture side.
   asserts write→parse→write byte idempotence, and runs each fixture's
   probe/event through the real Lean model functions
   (`gateIterationPassed`, `anyGatePassed`, `depsSatisfied`, `restartCapReached`,
-  `gateRecordGuard`/`gateRecord`), failing the build on any mismatch. It must
+  `gateRecordGuard`/`gateRecord` from `Teamwork.Model`; and for hub fixtures the
+  `Hub` guards/effects `spawnJobGuard`/`spawnJob`, `endJobGuard`/`endJobEffect`,
+  `agentMessageGuard`/`agentMessageEffect`, `userInputGuard`/`userInputEffect`,
+  `waitBeginGuard`/`waitBeginEffect`, `waitTimeoutGuard`/`waitTimeoutEffect`,
+  `claimGuard`/`claimEffect`), failing the build on any mismatch. It must
   run with `formal/` as the working directory (it reads `./fixtures`). Note
   lake does not track the fixture files as build inputs, so after editing a
   fixture force a re-check with `rm -f .lake/build/lib/lean/Fixtures.olean`.

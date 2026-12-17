@@ -40,7 +40,8 @@ inductive SpecStatus
   deriving BEq, Repr
 
 structure SpecItem where
-  /-- Stable spec ID, `TW-<NAME>` (teamwork) or `SW-<NAME>` (swarm). Go tests
+  /-- Stable spec ID, `TW-<NAME>` (teamwork) or `SW-<NAME>` (swarm)
+  or `HU-<NAME>` (background-job hub). Go tests
   reference it via `// spec: <ID>` doc-comment markers. -/
   id : String
   /-- Fully-qualified name of the existing Lean theorem. -/
@@ -54,6 +55,7 @@ structure SpecItem where
   reason : Option String := none
 
 /-! ## Registry — seeded 1:1 from Correspondence.md §1 (teamwork) and §2 (swarm)
+-- and §11 (hub).
 
 Formatting note: each instance's opening brace stays on the same line as the
 list delimiter — Lean 4.37's parser mishandles a multi-line `{ ... }`
@@ -178,4 +180,26 @@ def specItems : List SpecItem :=
       tests := []
       status := .gap
       reason := "teardown not refusal (deviation 4, section 5 H); no Go test of mode exclusivity (P)" }
+  -- §11 background-job hub ('Hardened wait' S4/T4): wait/scoped-wait/claim proofs
+  , { id := "HU-WAIT-WELL-DEFINED"
+      leanName := `Hub.waitWellDefined_preservation
+      go := "WaitTool.Execute P1 gate + computeWaitScope + Manager.WaitAndTakeUnreportedScoped registration (codingagent/tools/wait.go, codingagent/jobs/jobs.go)"
+      tests := ["TestHubSpecWaitScopedBindingPreserved"]
+      status := .covered }
+  , { id := "HU-INTERRUPT-COVERAGE"
+      leanName := `Hub.interruptCoverage_preservation
+      go := "Manager.WakeAgent + Manager.SendMessage audience wakes + InteractiveMode.wakeUserInput (codingagent/jobs/jobs.go, codingagent/jobs/hub.go, codingagent/interactive_transcript.go)"
+      tests := ["TestHubSpecInterruptCoverageWakesAudience"]
+      status := .covered }
+  , { id := "HU-NO-SCOPED-STEAL"
+      leanName := `Hub.noScopedSteal_preservation
+      go := "Manager.takeUnreportedIfNoWaiters F5 any-parked-waiter block + JobReporter.report (codingagent/jobs/jobs.go)"
+      tests := ["TestHubSpecNoScopedStealReporterBlocked"]
+      status := .covered }
+  , { id := "HU-SUCC-SOUND"
+      leanName := `Hub.Explore.successors_sound
+      go := "bounded hub explorer soundness bridge (formal/Hub/Explore.lean, lake exe explore)"
+      tests := []
+      status := .gap
+      reason := "model-level witness: explored edges are Hub.step edges; no Go counterpart by design, mirroring TW-SUCC-SOUND/SW-SUCC-SOUND" }
   ]

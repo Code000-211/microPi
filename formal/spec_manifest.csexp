@@ -8,6 +8,84 @@
   (
     (
       :id
+      "HU-INTERRUPT-COVERAGE"
+      :lean
+      "Hub.interruptCoverage_preservation"
+      :hash
+      "86d94b063e5c2192"
+      :ref
+      "HU-INTERRUPT-COVERAGE:86d94b063e5c"
+      :go
+      "Manager.WakeAgent + Manager.SendMessage audience wakes + InteractiveMode.wakeUserInput (codingagent/jobs/jobs.go, codingagent/jobs/hub.go, codingagent/interactive_transcript.go)"
+      :tests
+      (
+        "TestHubSpecInterruptCoverageWakesAudience"
+      )
+      :status
+      "covered"
+      :reason
+      ""
+    )
+    (
+      :id
+      "HU-NO-SCOPED-STEAL"
+      :lean
+      "Hub.noScopedSteal_preservation"
+      :hash
+      "47c35379f8cf06ec"
+      :ref
+      "HU-NO-SCOPED-STEAL:47c35379f8cf"
+      :go
+      "Manager.takeUnreportedIfNoWaiters F5 any-parked-waiter block + JobReporter.report (codingagent/jobs/jobs.go)"
+      :tests
+      (
+        "TestHubSpecNoScopedStealReporterBlocked"
+      )
+      :status
+      "covered"
+      :reason
+      ""
+    )
+    (
+      :id
+      "HU-SUCC-SOUND"
+      :lean
+      "Hub.Explore.successors_sound"
+      :hash
+      "7993b6bbac4fc080"
+      :ref
+      "HU-SUCC-SOUND:7993b6bbac4f"
+      :go
+      "bounded hub explorer soundness bridge (formal/Hub/Explore.lean, lake exe explore)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "model-level witness: explored edges are Hub.step edges; no Go counterpart by design, mirroring TW-SUCC-SOUND/SW-SUCC-SOUND"
+    )
+    (
+      :id
+      "HU-WAIT-WELL-DEFINED"
+      :lean
+      "Hub.waitWellDefined_preservation"
+      :hash
+      "c64b8a9828b159dc"
+      :ref
+      "HU-WAIT-WELL-DEFINED:c64b8a9828b1"
+      :go
+      "WaitTool.Execute P1 gate + computeWaitScope + Manager.WaitAndTakeUnreportedScoped registration (codingagent/tools/wait.go, codingagent/jobs/jobs.go)"
+      :tests
+      (
+        "TestHubSpecWaitScopedBindingPreserved"
+      )
+      :status
+      "covered"
+      :reason
+      ""
+    )
+    (
+      :id
       "SW-AUDITOR-BEFORE-SYNTH"
       :lean
       "Swarm.SwarmAuditorBeforeSynthesis"

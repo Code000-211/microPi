@@ -64,7 +64,11 @@ def specSurfaceNames : List Name :=
   , `Swarm.SwarmRetryNoDuplicate
   , `Swarm.SwarmAuditorBeforeSynthesis
   , `Swarm.SwarmModeExclusivity
-  , `Swarm.successors_sound ]
+  , `Swarm.successors_sound
+  , `Hub.waitWellDefined_preservation
+  , `Hub.interruptCoverage_preservation
+  , `Hub.noScopedSteal_preservation
+  , `Hub.Explore.successors_sound ]
 
 /-- Modules whose environments are loaded for validation. -/
 def specImportModules : Array Import :=
@@ -73,7 +77,9 @@ def specImportModules : Array Import :=
   , { module := `Teamwork.Explore }
   , { module := `Swarm.Proofs }
   , { module := `Swarm.Invariants }
-  , { module := `Swarm.Explore }]
+  , { module := `Swarm.Explore }
+  , { module := `Hub.Transition }
+  , { module := `Hub.Explore }]
 
 def statusString : SpecStatus → String
   | .covered => "covered"

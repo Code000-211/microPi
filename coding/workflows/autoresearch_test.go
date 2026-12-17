@@ -629,6 +629,14 @@ func TestAutoresearchControllerLifecycle(t *testing.T) {
 // does not STRICTLY improve the direction-aware best metric needs a
 // justification (a tie is not an improvement, T2 finding M1).
 func TestAutoresearchPlateauEscalation(t *testing.T) {
+	// spec-coverage (G5): the streak mechanism (ledger-local fold) and the
+	// direction-aware best-metric fold. Calls stay at the top level (runtime
+	// catalog records t.Name(); subtest names would be dangling by
+	// construction). The non-terminal half of the plateau row and the
+	// escalation tool path are witnessed by TestAutoresearchBeforeSettleTable
+	// / TestAutoresearchEscalateTool and the fixture differential.
+	speccov.SatisfiesLeanClaim(t, "AR-PLATEAU-LEDGER_LOCAL:6d062813b599")
+	speccov.SatisfiesLeanClaim(t, "AR-BEST-METRIC:64c015ef546e")
 	arLogged := func(id string, segment int, status AutoresearchLogStatus, metric *int) AutoresearchRun {
 		return AutoresearchRun{ID: id, Segment: segment, Stage: AutoresearchStageLogged, LogStatus: status, ParsedMetric: metric}
 	}

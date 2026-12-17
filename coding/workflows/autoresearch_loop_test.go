@@ -201,6 +201,42 @@ func TestAutoresearchBeforeSettleTable(t *testing.T) {
 			},
 		},
 		{
+			// Guards the AR-PLATEAU-LEDGER_LOCAL non-terminal half AT THE HOOK:
+			// any plateau-terminal regression in onAutoresearchBeforeSettle (a
+			// branch that reads plateauStreak to stop the loop) must fail this
+			// case. Plateau conditions escalation only; it never terminates
+			// (tenet 3). Armed, at streak == threshold, cap NOT reached — the
+			// plateau-continue-ok semantics (nudge 0->1) on the Go hook side.
+			name:        "plateau is not terminal: armed continue at plateauStreak >= threshold",
+			outcome:     extension.AgentActivityCompleted,
+			wantHandled: true,
+			setup: func(t *testing.T, ctrl *Controller) {
+				arArmSettleState(ctrl)
+				arSettleMutate(ctrl, func(st *AutoresearchState) {
+					st.Segment = 1
+					st.Runs = []AutoresearchRun{
+						{ID: "a", Segment: 1, Stage: AutoresearchStageLogged, LogStatus: AutoresearchDiscard},
+						{ID: "b", Segment: 1, Stage: AutoresearchStageLogged, LogStatus: AutoresearchDiscard},
+						{ID: "c", Segment: 1, Stage: AutoresearchStageLogged, LogStatus: AutoresearchCrash},
+					}
+				})
+			},
+			check: func(t *testing.T, ctrl *Controller, res extension.AgentBeforeSettleEventResult) {
+				// The continue path never touches the ledger, so the streak is
+				// still the seeded one: the precondition held at the decision.
+				if got := plateauStreak(arState(ctrl)); got < plateauThreshold {
+					t.Fatalf("plateauStreak = %d, want >= %d (precondition must hold at the hook decision)", got, plateauThreshold)
+				}
+				if res.Continue == nil || !*res.Continue {
+					t.Fatal("the hook must CONTINUE at plateau (plateau is a stimulus, not a terminal)")
+				}
+				st := arState(ctrl)
+				if !st.SessionOpened || st.ArmedResume || st.NudgeCount != 1 {
+					t.Fatalf("state after the plateau continue = %+v, want session open, arm consumed, nudge 0->1", st)
+				}
+			},
+		},
+		{
 			name:    "budget stop blocks the resume (note 12)",
 			outcome: extension.AgentActivityCompleted,
 			setup: func(t *testing.T, ctrl *Controller) {

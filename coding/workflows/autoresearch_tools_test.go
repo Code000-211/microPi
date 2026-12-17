@@ -788,9 +788,12 @@ func TestAutoresearchLoadArtifactsModeHijackGate(t *testing.T) {
 // Model.lean note 16): plateau escalation without directions blocks with the
 // guard error shape, the surveyed escalation records, turns the mode off and
 // disarms the resume (terminal, mirrors stop), and the tie-keep gate admits a
-// justification (note 17). No speccov calls: the L3 rows for the escalation
-// and justification lines are .gap until slice G5 flips them.
+// justification (note 17).
 func TestAutoresearchEscalateTool(t *testing.T) {
+	// spec-coverage (G5): the surveyed-escalation row flipped at G5; the
+	// plateau-block assertion below is its witness (the guard/effect unit
+	// subtests live in TestAutoresearchPlateauEscalation).
+	speccov.SatisfiesLeanClaim(t, "AR-ESCALATION-SURVEYED:a857a75fc9a2")
 	tool := escalateTool(nil)
 
 	t.Run("plateau escalation without directions blocks, with directions records", func(t *testing.T) {
@@ -844,6 +847,10 @@ func TestAutoresearchEscalateTool(t *testing.T) {
 // metric blocks without a justification and passes with one; the
 // justification is event-local (not persisted).
 func TestAutoresearchKeepJustificationTool(t *testing.T) {
+	// spec-coverage (G5): the justification keep-gate row flipped at G5; the
+	// tool-path tie block/admit below is its witness (guard-level subtests
+	// live in TestAutoresearchPlateauEscalation).
+	speccov.SatisfiesLeanClaim(t, "AR-KEEP-JUSTIFIED:c31a167636da")
 	tool := logExperimentTool(nil)
 
 	t.Run("tie keep blocked without, admitted with justification", func(t *testing.T) {

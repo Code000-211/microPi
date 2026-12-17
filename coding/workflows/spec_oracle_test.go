@@ -62,6 +62,8 @@ var specOracleMappedClaims = []string{
 	"autoresearch-cross-segment-log-block",
 	"autoresearch-double-pending-block",
 	"autoresearch-duplicate-run-id-block",
+	"autoresearch-escalation-surveyed-ok",
+	"autoresearch-escalation-unsurveyed-block",
 	"autoresearch-happy-complete",
 	"autoresearch-happy-init",
 	"autoresearch-happy-keep",
@@ -70,8 +72,11 @@ var specOracleMappedClaims = []string{
 	"autoresearch-keep-gate-dirty-block",
 	"autoresearch-keep-gate-exit-block",
 	"autoresearch-keep-gate-no-metric-block",
+	"autoresearch-keep-justified-ok",
+	"autoresearch-keep-unjustified-block",
 	"autoresearch-log-crash-dirty",
 	"autoresearch-nudge-cap-block",
+	"autoresearch-plateau-continue-ok",
 	"autoresearch-stale-arm-block",
 }
 

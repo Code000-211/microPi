@@ -63,8 +63,27 @@ Theorem map (id : statement : key lemma chain):
   `keptMetrics_eq_map`.
   OMP: `coding/orchestrator/state.ts:56-70` (findBestKeptMetric),
   `results-data.ts:15,:30`.
+- AR-ESCALATION-SURVEYED : an `Escalate` step taken from a state at plateau carries at
+  least one candidate direction — the escalation is a surveyed map of next directions,
+  not a bare question
+  : `escalateGuard` facts (`Model.lean`), guard-local over a single step.
+  OMP: µPi addition (plan note 16, tenet 4); `escalateGuard` (`Model.lean`).
+- AR-PLATEAU-LEDGER_LOCAL : `plateauStreak` is a ledger-derived signal: every event leaves
+  it unchanged except `NewSegment` (the segment bump empties the per-segment `Logged`
+  filter, resetting the streak to 0) and `LogExperiment` (the keep-reset insertion fold
+  over the reversed ledger)
+  : `plateauStreak_congr_of_filter`, `logExperimentGuard_findRun`,
+  `runCompleteGuard_findRun`, `filter_length_le_one_of_noDupRunIds`; hypotheses
+  `runsInCurrentSegment` and `noDupRunIds` are the model's standing ledger invariants.
+  OMP: plan note 16 (M3 edge kept explicit: `logStatus = none` is not a keep).
+- AR-KEEP-JUSTIFIED : a `keep` passing the extended log gate is justified — no prior kept
+  run with a parsed metric, or the logged run strictly improves the direction-aware best,
+  or the event carries a justification
+  : `logExperimentGuard` facts + `keepJustificationOK`, guard-local (the justification is
+  event-local; the effect does not persist it).
+  OMP: plan note 17 (L2 keep-gate justification fragment); `keepJustificationOK` (`Model.lean`).
 
-Strategy notes. Every theorem is proved by tail-first induction on `StepStar`
+Strategy notes. The multi-step theorems are proved by tail-first induction on `StepStar`
 (`induction h` with `| refl` and `| tail h₁ h₂ ih`), exactly the pattern of
 `Swarm/Proofs.lean`. Where the induction needs the middle state of a `tail` step
 (named explicitly via `| @tail s₁ s₂ s₃ e h₁ h₂ ih =>`), that is noted per theorem.
@@ -290,7 +309,7 @@ theorem keepRunsClean_of_step {s s' : State} {e : Event} (h : step s e s')
         rw [← hrx, hsel] at hst hkeep
         rw [← hrx, hsel]
         exact hk x hx hst hkeep
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨hg, rfl⟩ := h
       obtain ⟨r0, hr0, _⟩ := logExperimentGuard_findRun hg
       intro r hrM hst hkeep
@@ -316,7 +335,7 @@ theorem keepRunsClean_of_step {s s' : State} {e : Event} (h : step s e s')
         rw [← hrx, hsel] at hkeep
         rw [← hrx, hsel]
         have hstatus : status = .keep := by simpa using hkeep
-        have hguard : logExperimentGuard s runId .keep = true := by
+        have hguard : logExperimentGuard s runId .keep justification = true := by
           rw [← hstatus]; exact hg
         obtain ⟨r1, hr1, _, _, hexit, hmet⟩ := logExperimentGuard_keep_clean hguard
         -- The guard's run `r1` and the effect's run `r0` are the same record.
@@ -393,16 +412,16 @@ This is the provable form of AR-CAP-BOUNDED. The unconditional count bound
 smaller cap (`init-experiment.ts:105-112` re-supply path) and preserves count 2
 under cap 1. -/
 def logGateHolds (s : State) : Prop :=
-  (∀ (runId : String) (status : LogStatus) (cap : Nat),
-      logExperimentGuard s runId status = true → s.maxIterations = some cap →
+  (∀ (runId : String) (status : LogStatus) (j : Option String) (cap : Nat),
+      logExperimentGuard s runId status j = true → s.maxIterations = some cap →
         segmentLoggedCount s < cap) ∧
-  (∀ (runId : String) (status : LogStatus),
-      logExperimentGuard s runId status = true →
+  (∀ (runId : String) (status : LogStatus) (j : Option String),
+      logExperimentGuard s runId status j = true →
         ∃ r, findRun s runId = some r ∧ r.stage = .Completed ∧ r.segment = s.segment)
 
 theorem logGateHolds_of_state (s : State) : logGateHolds s :=
-  ⟨fun _ _ _cap hg hmax => logExperimentGuard_cap hg hmax,
-   fun _ _ hg => logExperimentGuard_findRun hg⟩
+  ⟨fun _ _ _ _cap hg hmax => logExperimentGuard_cap hg hmax,
+   fun _ _ _ hg => logExperimentGuard_findRun hg⟩
 
 /-- **AR-CAP-BOUNDED (log-gate form).** The log-gate property holds at every state
 reachable along any trace.
@@ -460,7 +479,7 @@ theorem AR_RESUME_ARMED {a b : State} (h : StepStar a b) :
         ((∃ dir cap, e = .InitExperiment dir cap) ∨
          (∃ runId, e = .RunExperiment runId) ∨
          (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-         (∃ runId st, e = .LogExperiment runId st))) := by
+         (∃ runId st j, e = .LogExperiment runId st j))) := by
   constructor
   · intro s hs
     exact continueLoopGuard_armed hs
@@ -490,7 +509,7 @@ example : ∃ (t₁ t₂ : State) (e : Event),
     ((∃ dir cap, e = .InitExperiment dir cap) ∨
      (∃ runId, e = .RunExperiment runId) ∨
      (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-     (∃ runId st, e = .LogExperiment runId st)) :=
+     (∃ runId st j, e = .LogExperiment runId st j)) :=
   (AR_RESUME_ARMED traceHappyInit).2 (by decide) (by decide)
 #eval happyS2.armedResume
 
@@ -750,48 +769,12 @@ example : (∀ x : Session, x ∈ xbS5.sessions → x.branch ≠ "autoresearch/o
     (by decide)
 #eval xbS6.sessions.map (fun x => (x.branch, x.closed))
 
-/-! ## AR-BEST-METRIC -/
+/-! ## AR-BEST-METRIC
 
-/-- The runs whose log status is `keep` and whose stage is `Logged`. The best metric
-is derived from exactly these runs (OMP: `findBestKeptMetric`). -/
-def keptRuns (s : State) : List Run :=
-  s.runs.filter (fun r => r.stage == .Logged && r.logStatus == some .keep)
-
-/-- Direction-aware extreme: `Lower` folds with `min` (Karpathy `val_bpb`), `Higher`
-with `max`. -/
-def metricExtreme (dir : MetricDirection) (acc m : Int) : Int :=
-  match dir with
-  | .Lower => min acc m
-  | .Higher => max acc m
-
-/-- The recorded best metric as a fold over the kept runs' parsed metrics. This is
-DERIVED, not stored: `State` carries no best-metric field; consumers recompute it
-from `runs` exactly as OMP's `findBestKeptMetric` does. Returns `none` when no kept
-run has a metric. -/
-def bestMetricOf (dir : MetricDirection) (metrics : List Int) : Option Int :=
-  match metrics with
-  | [] => none
-  | m :: ms => some (ms.foldl (metricExtreme dir) m)
-
-/-- The parsed metrics of the kept runs, in list order (runs without a metric are
-skipped; AR-KEEP-CLEAN makes that case unreachable for keep-logged runs). Written
-as explicit recursion because this environment is Lean-core only (`List.bind` is
-not available). -/
-def keptMetricsAux (rs : List Run) : List Int :=
-  match rs with
-  | [] => []
-  | r :: rs' =>
-      match r.parsedMetric with
-      | some m => m :: keptMetricsAux rs'
-      | none => keptMetricsAux rs'
-
-def keptMetrics (s : State) : List Int :=
-  keptMetricsAux (keptRuns s)
-
-/-- The derived best metric of a state: the direction-aware fold over kept runs'
-parsed metrics. -/
-def bestMetric (s : State) : Option Int :=
-  bestMetricOf s.metricDirection (keptMetrics s)
+The derived best-metric fold (`keptRuns`, `metricExtreme`, `bestMetricOf`,
+`keptMetricsAux`, `keptMetrics`, `bestMetric`) is defined in `Model.lean`:
+the extended keep gate (Model note 17) reads it at guard time, and Model
+cannot import this file. The theorems over it stay here. -/
 
 theorem keptMetric_some {s : State} (hk : keepRunsClean s) {r : Run}
     (hr : r ∈ keptRuns s) : r.parsedMetric ≠ none := by
@@ -872,5 +855,311 @@ example : bestMetric happyS11 = some 110 := by
   decide
 #eval bestMetric happyS11
 #eval keptMetrics happyS11
+
+/-! ## L2: escalation survey, plateau ledger locality, keep justification
+
+The plan's L2 slice. `AR_ESCALATION_SURVEYED` and `AR_KEEP_JUSTIFIED` are
+guard-local: they read the guard hypothesis of a single step. `AR_PLATEAU_LEDGER_LOCAL`
+establishes `plateauStreak` as a ledger-derived signal: every event leaves it
+unchanged except `NewSegment` (the segment bump empties the per-segment filter,
+resetting the streak to 0) and `LogExperiment` (the keep-reset insertion rule).
+-/ 
+
+/-- An `Option` that is not `none` is `some` of a value (reads the parsed metric off a
+clean keep record). -/ 
+theorem exists_eq_some_of_ne_none {α : Type} {o : Option α} (h : o ≠ none) :
+    ∃ a, o = some a := by
+  cases o with
+  | none => exact absurd rfl h
+  | some a => exact ⟨a, rfl⟩
+
+/-- **AR-ESCALATION-SURVEYED.** An `Escalate` step taken from a state at plateau
+must carry at least one candidate direction: the escalation is a surveyed artifact
+(a map of next directions), not a bare question. Guard-local.
+
+OMP anchor: µPi addition (plan note 16, tenet 4); `escalateGuard` (`Model.lean`):
+`sessionOpened && (plateauStreak < plateauThreshold || directions != [])`.
+
+Strategy: the step reduces to `escalateGuard s ds = true`. At plateau
+(`plateauThreshold <= plateauStreak s`) the `<` disjunct is `decide`-false, so
+`directions != []` must hold; were `ds = []`, the guard would reduce to `false`.
+-/ 
+theorem AR_ESCALATION_SURVEYED {s s' : State} {summary : String} {ds : List String}
+    (h : step s (.Escalate summary ds) s')
+    (hplateau : plateauThreshold <= plateauStreak s) :
+    ds ≠ [] := by
+  obtain ⟨hg, _⟩ := h
+  have hnot : ¬(plateauStreak s < plateauThreshold) := by omega
+  have hdec : decide (plateauStreak s < plateauThreshold) = false :=
+    decide_eq_false hnot
+  intro hnil
+  rw [hnil] at hg
+  have hguard : escalateGuard s [] = false := by
+    have hbne : (([] : List String) != []) = false := by decide
+    simp only [escalateGuard, hdec, hbne, Bool.false_or, Bool.and_false]
+  rw [hguard] at hg
+  exact absurd hg (by decide)
+
+/-- **AR-KEEP-JUSTIFIED.** A `keep` that passes the extended log gate is justified:
+either there is no prior kept run with a parsed metric (the first keep — nothing to
+improve on), the logged run STRICTLY improves the direction-aware best, or the event
+carries a justification. Guard-local: the justification is event-local (the effect
+does not persist it), so this is the reachable form of the keep-gate contract.
+
+OMP anchor: plan note 17 (L2 keep-gate justification fragment); `keepJustificationOK`
+(`Model.lean`).
+
+Strategy: unfold the guard chain to the keep conjunct, reduce `.keep != .keep` to
+`false`, read `keepJustificationOK s r j = true`, and case-split on `bestMetric s`
+and `r.parsedMetric` (the latter is `some` by the clean-record conjunct). -/ 
+theorem AR_KEEP_JUSTIFIED {s : State} {runId : String} {j : Option String}
+    (h : logExperimentGuard s runId .keep j = true) :
+    ∃ r m, findRun s runId = some r ∧ r.parsedMetric = some m ∧
+      (bestMetric s = none ∨
+       (∃ b, bestMetric s = some b ∧ metricImproves s.metricDirection b m = true) ∨
+       j ≠ none) := by
+  obtain ⟨r, hr, _, _⟩ := logExperimentGuard_findRun h
+  -- walk the guard chain to the keep conjunct
+  simp only [logExperimentGuard, hr] at h
+  rw [Bool.and_eq_true] at h
+  obtain ⟨_, h1⟩ := h
+  rw [Bool.and_eq_true] at h1
+  obtain ⟨h2, _⟩ := h1
+  rw [Bool.and_eq_true] at h2
+  obtain ⟨_, hkeep⟩ := h2
+  -- hkeep : (.keep != .keep || ((r.exitCode == some 0 && r.parsedMetric != none) &&
+  --          keepJustificationOK s r j)) = true
+  have hfalse : (LogStatus.keep != LogStatus.keep) = false := by decide
+  have hred : ((r.exitCode == some 0 && r.parsedMetric != none) &&
+      keepJustificationOK s r j) = true := by
+    simp only [hfalse, Bool.false_or] at hkeep
+    exact hkeep
+  rw [Bool.and_eq_true] at hred
+  obtain ⟨hclean, hjust⟩ := hred
+  -- hclean : (r.exitCode == some 0 && r.parsedMetric != none) = true
+  -- hjust  : keepJustificationOK s r j = true
+  have hmet : r.parsedMetric ≠ none := by
+    simp at hclean
+    exact hclean.2
+  obtain ⟨m, hm⟩ : ∃ m, r.parsedMetric = some m :=
+    exists_eq_some_of_ne_none hmet
+  have hbc : bestMetric s = none ∨ ∃ b, bestMetric s = some b := by
+    cases bestMetric s with
+    | none => exact Or.inl rfl
+    | some b => exact Or.inr ⟨b, rfl⟩
+  rcases hbc with hbest | ⟨b, hbest⟩
+  · exact ⟨r, m, hr, hm, Or.inl hbest⟩
+  · have hjm : keepJustificationOK s r j =
+        (metricImproves s.metricDirection b m || (j != none)) := by
+      simp only [keepJustificationOK, hbest, hm]
+    rw [hjm] at hjust
+    have hor : metricImproves s.metricDirection b m = true ∨ (j != none) = true :=
+      Bool.or_eq_true_iff.mp hjust
+    rcases hor with himp | hjne
+    · exact ⟨r, m, hr, hm, Or.inr (Or.inl ⟨b, hbest, himp⟩)⟩
+    · have hjn : j ≠ none := by
+        intro hjnil
+        have hjn2 : (j != none) = false := by rw [hjnil]; decide
+        rw [hjn2] at hjne
+        exact absurd hjne (by decide)
+      exact ⟨r, m, hr, hm, Or.inr (Or.inr hjn)⟩
+
+/-! ### L2: plateau ledger locality (AR-PLATEAU-LEDGER_LOCAL)
+
+`plateauStreak` is a keep-reset fold (`plateauStreakAux`) over the *reverse* of
+the current segment's `Logged` runs. This section records, event by event, how
+the streak ledger moves.
+
+Two modelling facts drive the statement:
+
+* `NewSegment` is the one non-`LogExperiment` event that does change the streak:
+  bumping `segment` empties the per-segment `Logged` filter (`runsInCurrentSegment`
+  says every run is at or below the old segment), so the streak resets to `0`.
+  The plan's literal "`e ≠ LogExperiment` ⇒ unchanged" therefore has a documented
+  exception.
+* `LogExperiment` inserts the now-`Logged` run into the ledger; the streak becomes
+  the keep-reset fold over the updated reversed ledger. The M3 edge stays
+  explicit: `logStatus = none` is *not* a keep, and the fold treats it as such
+  (only `logStatus = some .keep` resets), so no `Logged` run is assumed to carry a
+  `logStatus`.
+
+The `LogExperiment` insertion law and the `RunComplete` filter preservation use
+run-id uniqueness (`noDupRunIds`), the model's standing ledger invariant.
+-/
+
+/-- `plateauStreak` reads only the current segment's `Logged` runs (reversed).
+An effect that leaves that filtered list untouched leaves the streak fixed. -/
+theorem plateauStreak_congr_of_filter {s s' : State}
+    (hfilter : s'.runs.filter (fun r => r.segment == s'.segment && r.stage == .Logged) =
+      s.runs.filter (fun r => r.segment == s.segment && r.stage == .Logged)) :
+    plateauStreak s' = plateauStreak s := by
+  simp only [plateauStreak, hfilter]
+
+theorem AR_PLATEAU_LEDGER_LOCAL {s s' : State} {e : Event} (h : step s e s')
+    (hv : runsInCurrentSegment s) (hd : noDupRunIds s) :
+    match e with
+    | .NewSegment _ => plateauStreak s' = 0
+    | .LogExperiment runId status _ =>
+      ∃ r0 as bs, s.runs = as ++ r0 :: bs ∧ findRun s runId = some r0 ∧
+        r0.stage = .Completed ∧ r0.segment = s.segment ∧
+        plateauStreak s' =
+          plateauStreakAux
+            (((bs.filter (fun r => r.segment == s.segment && r.stage == .Logged)).reverse)
+              ++ [{ r0 with stage := .Logged, logStatus := some status }]
+              ++ ((as.filter (fun r => r.segment == s.segment && r.stage == .Logged)).reverse))
+            0
+    | _ => plateauStreak s' = plateauStreak s := by
+  cases e with
+  | StartAutoresearch goal =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (startAutoresearchEffect s goal) = plateauStreak s
+    rfl
+  | InitExperiment dir cap =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (initExperimentEffect s dir cap) = plateauStreak s
+    apply plateauStreak_congr_of_filter
+    have hr : (initExperimentEffect s dir cap).runs = s.runs.filter (fun r => r.stage != .Pending) := by
+      simp only [initExperimentEffect]; split <;> rfl
+    have hsg : (initExperimentEffect s dir cap).segment = s.segment := by
+      simp only [initExperimentEffect]; split <;> rfl
+    rw [hr, hsg, List.filter_filter]
+    apply List.filter_congr
+    intro x _
+    cases x.stage <;> simp
+  | NewSegment baseline =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (newSegmentEffect s baseline) = 0
+    have hsg : (newSegmentEffect s baseline).segment = s.segment + 1 := rfl
+    have hr : (newSegmentEffect s baseline).runs = s.runs := rfl
+    simp only [plateauStreak, hsg, hr]
+    have hnil : s.runs.filter (fun r => r.segment == s.segment + 1 && r.stage == .Logged) = [] :=
+      filter_eq_nil_of_not _ _ (fun x hx => by
+        have hle := hv x hx
+        have hb : (x.segment == s.segment + 1) = false := beq_false_of_ne (by omega)
+        simp [hb])
+    rw [hnil]
+    rfl
+  | RunExperiment runId =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (runExperimentEffect s runId) = plateauStreak s
+    simp [runExperimentEffect, plateauStreak, List.filter_append]
+  | RunComplete runId exitCode parsedMetric =>
+    obtain ⟨hg, rfl⟩ := h
+    show plateauStreak (runCompleteEffect s runId exitCode parsedMetric) = plateauStreak s
+    apply plateauStreak_congr_of_filter
+    -- the matched run is `Pending` (guard); id-uniqueness makes it the only match
+    obtain ⟨r0, hr0, hr0stage⟩ := runCompleteGuard_findRun hg
+    obtain ⟨hrp, as, bs, hsplit, hno⟩ := List.find?_eq_some_iff_append.mp hr0
+    let f : Run → Run := fun x => { x with stage := .Completed, exitCode := some exitCode, parsedMetric := parsedMetric }
+    have has_nil : as.filter (fun r => r.id == runId) = [] :=
+      filter_eq_nil_of_not _ _ (fun x hx => by simpa using hno x hx)
+    have hbs_nil : bs.filter (fun r => r.id == runId) = [] := by
+      have hlen := filter_length_le_one_of_noDupRunIds s runId hd
+      have hcons : (r0 :: bs).filter (fun r => r.id == runId)
+          = r0 :: bs.filter (fun r => r.id == runId) := by
+        rw [List.filter_cons]; simp [hrp]
+      have hid : s.runs.filter (fun r => r.id == runId)
+          = r0 :: bs.filter (fun r => r.id == runId) := by
+        rw [hsplit, List.filter_append, has_nil, hcons]; simp
+      have hlen2 : (r0 :: bs.filter (fun r => r.id == runId)).length ≤ 1 := by
+        rw [← hid]; exact hlen
+      have hblen : (bs.filter (fun r => r.id == runId)).length = 0 := by
+        have h' : (bs.filter (fun r => r.id == runId)).length + 1 ≤ 1 := by
+          simpa [List.length_cons] using hlen2
+        omega
+      exact List.length_eq_zero_iff.mp hblen
+    have hruns : (runCompleteEffect s runId exitCode parsedMetric).runs =
+        s.runs.map (selRun runId f) := rfl
+    have hsg : (runCompleteEffect s runId exitCode parsedMetric).segment = s.segment := rfl
+    have has_map : as.map (selRun runId f) = as :=
+      map_selRun_id_of_filter_nil runId f as has_nil
+    have hbs_map : bs.map (selRun runId f) = bs :=
+      map_selRun_id_of_filter_nil runId f bs hbs_nil
+    have hr0 : selRun runId f r0 = f r0 := by simp [selRun, hrp]
+    have hcomp : ((f r0).stage == .Logged) = false := by simp [f]
+    have hcomp0 : ((r0 : Run).stage == .Logged) = false := by simp [hr0stage]
+    have hQ : (runCompleteEffect s runId exitCode parsedMetric).runs.filter
+        (fun r => r.segment == (runCompleteEffect s runId exitCode parsedMetric).segment && r.stage == .Logged)
+        = s.runs.filter (fun r => r.segment == s.segment && r.stage == .Logged) := by
+      rw [hruns, hsg, hsplit, List.map_append, List.map_cons, has_map, hr0, hbs_map]
+      simp [List.filter_append, hcomp, hcomp0]
+    exact hQ
+  | LogExperiment runId status justification =>
+    obtain ⟨hg, rfl⟩ := h
+    obtain ⟨r0, hr, hrstage, hrseg⟩ := logExperimentGuard_findRun hg
+    obtain ⟨hrp, as, bs, hsplit, hno⟩ := List.find?_eq_some_iff_append.mp hr
+    refine ⟨r0, as, bs, hsplit, hr, hrstage, hrseg, ?_⟩
+    let f : Run → Run := fun x => { x with stage := .Logged, logStatus := some status }
+    have has_nil : as.filter (fun r => r.id == runId) = [] :=
+      filter_eq_nil_of_not _ _ (fun x hx => by simpa using hno x hx)
+    have hbs_nil : bs.filter (fun r => r.id == runId) = [] := by
+      have hlen := filter_length_le_one_of_noDupRunIds s runId hd
+      have hcons : (r0 :: bs).filter (fun r => r.id == runId)
+          = r0 :: bs.filter (fun r => r.id == runId) := by
+        rw [List.filter_cons]; simp [hrp]
+      have hid : s.runs.filter (fun r => r.id == runId)
+          = r0 :: bs.filter (fun r => r.id == runId) := by
+        rw [hsplit, List.filter_append, has_nil, hcons]; simp
+      have hlen2 : (r0 :: bs.filter (fun r => r.id == runId)).length ≤ 1 := by
+        rw [← hid]; exact hlen
+      have hblen : (bs.filter (fun r => r.id == runId)).length = 0 := by
+        have h' : (bs.filter (fun r => r.id == runId)).length + 1 ≤ 1 := by
+          simpa [List.length_cons] using hlen2
+        omega
+      exact List.length_eq_zero_iff.mp hblen
+    have hruns : (logExperimentEffect s runId status).runs =
+        s.runs.map (selRun runId f) := rfl
+    have hsg : (logExperimentEffect s runId status).segment = s.segment := rfl
+    have has_map : as.map (selRun runId f) = as :=
+      map_selRun_id_of_filter_nil runId f as has_nil
+    have hbs_map : bs.map (selRun runId f) = bs :=
+      map_selRun_id_of_filter_nil runId f bs hbs_nil
+    have hr0 : selRun runId f r0 = f r0 := by simp [selRun, hrp]
+    -- the logged run joins the per-segment Logged filter; as/bs are untouched
+    have hQ : (logExperimentEffect s runId status).runs.filter
+        (fun r => r.segment == (logExperimentEffect s runId status).segment && r.stage == .Logged)
+        = (as.filter (fun r => r.segment == s.segment && r.stage == .Logged))
+          ++ [f r0]
+          ++ (bs.filter (fun r => r.segment == s.segment && r.stage == .Logged)) := by
+      rw [hruns, hsg, hsplit, List.map_append, List.map_cons, has_map, hr0, hbs_map]
+      have hpos : ((f r0).segment == s.segment && (f r0).stage == .Logged) = true := by
+        simp [f, hrseg]
+      simp [List.filter_append, hpos]
+    rw [show plateauStreak (logExperimentEffect s runId status) =
+        plateauStreakAux ((logExperimentEffect s runId status).runs.filter
+          (fun r => r.segment == (logExperimentEffect s runId status).segment && r.stage == .Logged)).reverse 0 from rfl]
+    rw [hQ]
+    -- reverse of (A ++ [f r0] ++ B) = B.reverse ++ [f r0] ++ A.reverse
+    have hrev : ((as.filter (fun r => r.segment == s.segment && r.stage == .Logged)) ++ [f r0]
+        ++ (bs.filter (fun r => r.segment == s.segment && r.stage == .Logged))).reverse =
+        ((bs.filter (fun r => r.segment == s.segment && r.stage == .Logged)).reverse)
+          ++ [f r0]
+          ++ ((as.filter (fun r => r.segment == s.segment && r.stage == .Logged)).reverse) := by
+      simp [List.reverse_append]
+    rw [hrev]
+  | UpdateNotes body =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (updateNotesEffect s body) = plateauStreak s
+    rfl
+  | ContinueLoop =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (continueLoopEffect s) = plateauStreak s
+    rfl
+  | StopAutoresearch =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (stopAutoresearchEffect s) = plateauStreak s
+    rfl
+  | ClearAutoresearch branch =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (clearAutoresearchEffect s branch) = plateauStreak s
+    simp [clearAutoresearchEffect, plateauStreak]; split <;> rfl
+  | Escalate summary directions =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (escalateEffect s summary directions) = plateauStreak s
+    rfl
+  | BudgetExhausted =>
+    obtain ⟨_, rfl⟩ := h
+    show plateauStreak (budgetExhaustedEffect s) = plateauStreak s
+    rfl
 
 end Autoresearch

@@ -469,11 +469,12 @@ theorem runCompleteGuard_findRun {s : State} {runId : String}
 /-- A guard-satisfied `logExperimentGuard` names an existing Completed run of
 the CURRENT segment (the iteration-2 segment-scoping conjunct). -/
 theorem logExperimentGuard_findRun {s : State} {runId : String} {status : LogStatus}
-    (h : logExperimentGuard s runId status = true) :
+    {justification : Option String}
+    (h : logExperimentGuard s runId status justification = true) :
     ∃ r, findRun s runId = some r ∧ r.stage = .Completed ∧ r.segment = s.segment := by
   match hf : findRun s runId with
   | none =>
-      have hfalse : logExperimentGuard s runId status = false := by
+      have hfalse : logExperimentGuard s runId status justification = false := by
         simp [logExperimentGuard, hf]
       rw [hfalse] at h
       simp at h
@@ -499,30 +500,30 @@ hardening): a guard-satisfied `keep` log names a Completed run of the current
 segment that exited 0 and parsed a primary metric — OMP only WARNS on a dirty
 keep (log-experiment.ts:96, :154-158); the model rejects it at the guard. -/
 theorem logExperimentGuard_keep_clean {s : State} {runId : String}
-    (h : logExperimentGuard s runId .keep = true) :
+    {justification : Option String}
+    (h : logExperimentGuard s runId .keep justification = true) :
     ∃ r, findRun s runId = some r ∧ r.stage = .Completed ∧ r.segment = s.segment ∧
       r.exitCode = some 0 ∧ r.parsedMetric ≠ none := by
   obtain ⟨r, hr, hrstage, hrseg⟩ := logExperimentGuard_findRun h
-  refine ⟨r, hr, hrstage, hrseg, ?_, ?_⟩
-  · simp only [logExperimentGuard, hr] at h
-    rw [Bool.and_eq_true] at h
-    obtain ⟨_, h1⟩ := h
-    rw [Bool.and_eq_true] at h1
-    obtain ⟨h2, _⟩ := h1
-    rw [Bool.and_eq_true] at h2
-    obtain ⟨_, hkeep⟩ := h2
-    -- status = .keep: the `!=` disjunct is false, so the clean-run pair is required
-    simp at hkeep
-    exact hkeep.1
-  · simp only [logExperimentGuard, hr] at h
-    rw [Bool.and_eq_true] at h
-    obtain ⟨_, h1⟩ := h
-    rw [Bool.and_eq_true] at h1
-    obtain ⟨h2, _⟩ := h1
-    rw [Bool.and_eq_true] at h2
-    obtain ⟨_, hkeep⟩ := h2
-    simp at hkeep
-    exact hkeep.2
+  -- walk the guard chain to the keep conjunct
+  simp only [logExperimentGuard, hr] at h
+  rw [Bool.and_eq_true] at h
+  obtain ⟨_, h1⟩ := h
+  rw [Bool.and_eq_true] at h1
+  obtain ⟨h2, _⟩ := h1
+  rw [Bool.and_eq_true] at h2
+  obtain ⟨_, hkeep⟩ := h2
+  -- status = .keep: the `!=` disjunct is false, so the required pair holds
+  have hfalse : (LogStatus.keep != LogStatus.keep) = false := by decide
+  have hred : ((r.exitCode == some 0 && r.parsedMetric != none) &&
+      keepJustificationOK s r justification) = true := by
+    simp only [hfalse, Bool.false_or] at hkeep
+    exact hkeep
+  rw [Bool.and_eq_true] at hred
+  obtain ⟨hp, _⟩ := hred
+  -- hp : (r.exitCode == some 0 && r.parsedMetric != none) = true
+  simp at hp
+  exact ⟨r, hr, hrstage, hrseg, hp.1, hp.2⟩
 
 /-- Cap-conjunct extraction (AR-CAP-BOUNDED raw material, note 5): a
 guard-satisfied log with a cap set fires only strictly below the cap —
@@ -531,7 +532,8 @@ AR-CAP-BOUNDED: the model does NOT support an unconditional
 `segmentLoggedCount ≤ cap` (see the segmentLoggedCount family doc comment
 below). -/
 theorem logExperimentGuard_cap {s : State} {runId : String} {status : LogStatus} {cap : Nat}
-    (h : logExperimentGuard s runId status = true) (hmax : s.maxIterations = some cap) :
+    {justification : Option String}
+    (h : logExperimentGuard s runId status justification = true) (hmax : s.maxIterations = some cap) :
     segmentLoggedCount s < cap := by
   obtain ⟨r, hr, _, _⟩ := logExperimentGuard_findRun h
   simp only [logExperimentGuard, hr] at h
@@ -564,7 +566,8 @@ theorem runCompleteEffect_findRun (s : State) (runId : String)
 /-- `logExperimentEffect` finalizes exactly the named run: it was Completed
 of the current segment (per the guard) and is now Logged with the status. -/
 theorem logExperimentEffect_findRun (s : State) (runId : String) (status : LogStatus)
-    (h : logExperimentGuard s runId status = true) :
+    {justification : Option String}
+    (h : logExperimentGuard s runId status justification = true) :
     ∃ r, findRun s runId = some r ∧ r.stage = .Completed ∧ r.segment = s.segment ∧
       findRun (logExperimentEffect s runId status) runId =
         some { r with stage := .Logged, logStatus := some status } := by
@@ -646,7 +649,7 @@ theorem atMostOnePending_of_step {s : State} {e : Event} {s' : State} (h : step 
       obtain ⟨_, rfl⟩ := h
       show pendingRunCount (runCompleteEffect s runId exitCode parsedMetric) ≤ 1
       exact Nat.le_trans (pendingRunCount_runCompleteEffect_le s runId exitCode parsedMetric) hinv
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨_, rfl⟩ := h
       show pendingRunCount (logExperimentEffect s runId status) ≤ 1
       exact Nat.le_trans (pendingRunCount_logExperimentEffect_le s runId status) hinv
@@ -778,7 +781,7 @@ theorem noDupRunIds_of_step {s : State} {e : Event} {s' : State} (h : step s e s
       show List.Nodup ((runCompleteEffect s runId exitCode parsedMetric).runs.map Run.id)
       rw [hm]
       exact hn
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨_, rfl⟩ := h
       have hm : (logExperimentEffect s runId status).runs.map Run.id = s.runs.map Run.id := by
         have h1 : (logExperimentEffect s runId status).runs = (setRun s runId (fun x => { x with stage := .Logged, logStatus := some status })).runs := rfl
@@ -886,7 +889,7 @@ theorem logged_stage_of_step {s : State} {e : Event} {s' : State} (h : step s e 
       exact findRun_map_selRun_of_ne s.runs runId i
         (fun x => { x with stage := .Completed, exitCode := some exitCode, parsedMetric := parsedMetric })
         (fun x => rfl) hne hr
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨hg, rfl⟩ := h
       obtain ⟨r0, hr0, hr0stage, _⟩ := logExperimentGuard_findRun hg
       have hne : i ≠ runId := by
@@ -975,7 +978,7 @@ theorem runsInCurrentSegment_of_step {s : State} {e : Event} {s' : State} (h : s
       · have hsel : selRun runId (fun y => { y with stage := .Completed, exitCode := some exitCode, parsedMetric := parsedMetric }) x = x := by simp [selRun, hmatch]
         rw [← hrx, hsel]
         exact hv x hx
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨_, rfl⟩ := h
       intro r hr
       have hrw : r ∈ s.runs.map (selRun runId (fun x => { x with stage := .Logged, logStatus := some status })) := hr
@@ -1095,8 +1098,8 @@ counter by exactly 1 (under id-uniqueness) — the counter arithmetic
 AR-CAP-BOUNDED needs: guard says `segmentLoggedCount < cap`, so after the log
 `segmentLoggedCount ≤ cap`, and the cap-induced mode-off keeps it there. -/
 theorem segmentLoggedCount_logExperimentEffect (s : State) (runId : String)
-    (status : LogStatus)
-    (hn : noDupRunIds s) (h : logExperimentGuard s runId status = true) :
+    (status : LogStatus) {justification : Option String}
+    (hn : noDupRunIds s) (h : logExperimentGuard s runId status justification = true) :
     segmentLoggedCount (logExperimentEffect s runId status) = segmentLoggedCount s + 1 := by
   obtain ⟨r, hr, hrstage, hrseg⟩ := logExperimentGuard_findRun h
   obtain ⟨hrp, _, _, hsplit, _⟩ := List.find?_eq_some_iff_append.mp hr
@@ -1294,7 +1297,7 @@ theorem nudgeCount_le_of_step {s : State} {e : Event} {s' : State}
       rw [hn0]
       exact Nat.zero_le _
   | RunComplete runId exitCode parsedMetric => obtain ⟨_, rfl⟩ := h; exact hn
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨_, rfl⟩ := h
       have hn0 : (logExperimentEffect s runId status).nudgeCount = 0 := rfl
       rw [hn0]
@@ -1371,7 +1374,7 @@ theorem armedResume_of_step {s : State} {e : Event} {s' : State}
     (∃ dir cap, e = .InitExperiment dir cap) ∨
       (∃ runId, e = .RunExperiment runId) ∨
       (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-      (∃ runId st, e = .LogExperiment runId st) := by
+      (∃ runId st j, e = .LogExperiment runId st j) := by
   have hnf : ¬s.armedResume = true :=
     fun h => by rw [hna] at h; exact absurd h (by decide)
   cases e with
@@ -1382,9 +1385,9 @@ theorem armedResume_of_step {s : State} {e : Event} {s' : State}
   | RunComplete runId exitCode parsedMetric =>
       obtain ⟨_, rfl⟩ := h
       exact Or.inr (Or.inr (Or.inl ⟨runId, exitCode, parsedMetric, rfl⟩))
-  | LogExperiment runId status =>
+  | LogExperiment runId status justification =>
       obtain ⟨_, rfl⟩ := h
-      exact Or.inr (Or.inr (Or.inr ⟨runId, status, rfl⟩))
+      exact Or.inr (Or.inr (Or.inr ⟨runId, status, justification, rfl⟩))
   | UpdateNotes body => obtain ⟨_, rfl⟩ := h; exact absurd ha hnf
   | ContinueLoop =>
       obtain ⟨_, rfl⟩ := h
@@ -1442,7 +1445,7 @@ theorem baseline_of_step {s : State} {e : Event} {s' : State} (h : step s e s')
       exact ⟨base, rfl⟩
   | RunExperiment runId => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
   | RunComplete runId exitCode parsedMetric => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
-  | LogExperiment runId status => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
+  | LogExperiment runId status justification => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
   | UpdateNotes body => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
   | ContinueLoop => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
   | StopAutoresearch => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
@@ -1511,7 +1514,7 @@ theorem noOtherMode_of_step {s : State} {e : Event} {s' : State} (h : step s e s
   | NewSegment baseline => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
   | RunExperiment runId => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
   | RunComplete runId exitCode parsedMetric => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
-  | LogExperiment runId status => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
+  | LogExperiment runId status justification => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
   | UpdateNotes body => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
   | ContinueLoop => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
   | StopAutoresearch => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
@@ -1881,7 +1884,7 @@ are covered by `segmentLoggedCount_logExperimentEffect` /
 form from this family. -/
 theorem segmentLoggedCount_of_step_ne_log {s : State} {e : Event} {s' : State}
     (h : step s e s') (hn : noDupRunIds s)
-    (hnl : ∀ runId status, e ≠ .LogExperiment runId status)
+    (hnl : ∀ runId status j, e ≠ .LogExperiment runId status j)
     (hns : ∀ base, e ≠ .NewSegment base) :
     segmentLoggedCount s' = segmentLoggedCount s := by
   cases e with
@@ -1896,7 +1899,7 @@ theorem segmentLoggedCount_of_step_ne_log {s : State} {e : Event} {s' : State}
   | RunComplete runId exitCode parsedMetric =>
       obtain ⟨hg, rfl⟩ := h
       exact segmentLoggedCount_runCompleteEffect s runId exitCode parsedMetric hn hg
-  | LogExperiment runId status => exact absurd rfl (hnl runId status)
+  | LogExperiment runId status justification => exact absurd rfl (hnl runId status justification)
   | UpdateNotes body => obtain ⟨_, rfl⟩ := h; rfl
   | ContinueLoop => obtain ⟨_, rfl⟩ := h; rfl
   | StopAutoresearch => obtain ⟨_, rfl⟩ := h; rfl
@@ -1987,7 +1990,7 @@ example : segmentLoggedCount capS7 = segmentLoggedCount capS6 + 1 := by
     have hids : capS6.runs.map Run.id = ["r1", "r2"] := rfl
     rw [hids]
     exact List.nodup_cons.mpr ⟨by decide, List.nodup_cons.mpr ⟨by decide, List.nodup_nil⟩⟩
-  exact segmentLoggedCount_logExperimentEffect capS6 "r2" .discard hn (by decide)
+  exact segmentLoggedCount_logExperimentEffect capS6 "r2" .discard (justification := none) hn (by decide)
 
 /-- Session bookkeeping: init always leaves an open session on the active
 branch; clearing another branch closes only that branch. -/
@@ -2021,7 +2024,7 @@ example : continueLoopGuard saS2 = false :=
 example : (∃ dir cap, (.InitExperiment .Lower (some 5) : Event) = .InitExperiment dir cap) ∨
     (∃ runId, (.InitExperiment .Lower (some 5) : Event) = .RunExperiment runId) ∨
     (∃ runId ec pm, (.InitExperiment .Lower (some 5) : Event) = .RunComplete runId ec pm) ∨
-    (∃ runId st, (.InitExperiment .Lower (some 5) : Event) = .LogExperiment runId st) :=
+    (∃ runId st j, (.InitExperiment .Lower (some 5) : Event) = .LogExperiment runId st j) :=
   armedResume_of_step (s := happyS1) (e := .InitExperiment .Lower (some 5)) (s' := happyS2)
     ⟨by decide, rfl⟩ (by decide) (by decide)
 
@@ -2051,10 +2054,10 @@ example : happyS1.orchestrator.teamworkActive = false ∧ happyS1.orchestrator.s
 /-- Log-gate extraction (AR-KEEP-CLEAN / AR-CAP-BOUNDED raw material). -/
 example : ∃ r, findRun keepS8 "r3" = some r ∧ r.stage = .Completed ∧
     r.segment = keepS8.segment ∧ r.exitCode = some 0 ∧ r.parsedMetric ≠ none :=
-  logExperimentGuard_keep_clean (s := keepS8) (runId := "r3") (by decide)
+  logExperimentGuard_keep_clean (s := keepS8) (runId := "r3") (justification := none) (by decide)
 example : segmentLoggedCount capS6 < 2 :=
   logExperimentGuard_cap (s := capS6) (runId := "r2") (status := .discard)
-    (by decide) (by decide)
+    (justification := none) (by decide) (by decide)
 
 /-- segmentLoggedCount family: preserved by the 9 non-Log/non-NewSegment
 events, unchanged for an out-of-segment log, and unchanged (above the
@@ -2078,7 +2081,7 @@ example : segmentLoggedCount happyS7 = segmentLoggedCount happyS6 :=
       have hids : happyS6.runs.map Run.id = ["r1"] := rfl
       rw [hids]
       exact List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩)
-    (fun _ _ hne => by cases hne) (fun _ hne => by cases hne)
+    (fun _ _ _ hne => by cases hne) (fun _ hne => by cases hne)
 example : segmentLoggedCount (logExperimentEffect dupS4 "r1" .discard) = segmentLoggedCount dupS4 :=
   segmentLoggedCount_logExperimentEffect_of_ne_segment dupS4 "r1" .discard
     (by

@@ -179,6 +179,20 @@ the gate can audit them):
     is a stimulus, not a terminal); it only conditions escalation. The prompt
     content of the researcher clause stays elided (note 15): doctrine lives
     Go/doc-side.
+17. KEEP JUSTIFICATION GATE (L2 hardening of note 4): a `keep` that does not
+    STRICTLY improve the direction-aware best of the kept runs (the fold OMP's
+    `findBestKeptMetric` recomputes per read, state.ts:56-70) must carry a
+    justification string: `logExperimentGuard` takes an optional
+    `justification` argument (missing/`none` = no justification) and accepts a
+    `keep` only when the run is clean (note 4) AND either there is no prior
+    kept run with a parsed metric (the first keep), or the run's metric
+    strictly improves the best in its direction, or a justification is
+    present. "Strictly" pins the equal-metric case: a keep AT the current best
+    requires a justification. The justification is EVENT-LOCAL: the effect
+    does not persist it (mirroring OMP, where the agent's explanation lives in
+    the tool call, not in the run row), so AR-KEEP-JUSTIFIED is guard-local
+    and the persisted-state theorems (AR-KEEP-CLEAN) are unaffected. OMP
+    itself only warns on a dirty keep (note 4); this gate is µPi hardening.
 -/
 /-! ## Metric direction, log statuses, run lifecycle -/
 
@@ -387,6 +401,80 @@ runExperimentGuard rejects duplicate ids — so all = the one). -/
 def setRun (s : State) (id : String) (f : Run → Run) : State :=
   { s with runs := s.runs.map (fun r => if r.id == id then f r else r) }
 
+/-! ## Best-metric derivation
+
+The direction-aware best metric of the ledger — the fold OMP's
+`findBestKeptMetric` (coding/orchestrator/state.ts:56-70) recomputes on every
+read. Defined here (not only in `Proofs.lean`) because the extended keep gate
+(note 17) reads it: `logExperimentGuard` must decide whether the logged run
+improves the best kept run BEFORE the ledger is updated. The AR-BEST-METRIC
+theorems over these definitions live in `Proofs.lean`.
+-/
+
+/-- The runs whose log status is `keep` and whose stage is `Logged`. The best metric
+is derived from exactly these runs (OMP: `findBestKeptMetric`). -/
+def keptRuns (s : State) : List Run :=
+  s.runs.filter (fun r => r.stage == .Logged && r.logStatus == some .keep)
+
+/-- Direction-aware extreme: `Lower` folds with `min` (Karpathy `val_bpb`), `Higher`
+with `max`. -/
+def metricExtreme (dir : MetricDirection) (acc m : Int) : Int :=
+  match dir with
+  | .Lower => min acc m
+  | .Higher => max acc m
+
+/-- The recorded best metric as a fold over the kept runs' parsed metrics. This is
+DERIVED, not stored: `State` carries no best-metric field; consumers recompute it
+from `runs` exactly as OMP's `findBestKeptMetric` does. Returns `none` when no kept
+run has a metric. -/
+def bestMetricOf (dir : MetricDirection) (metrics : List Int) : Option Int :=
+  match metrics with
+  | [] => none
+  | m :: ms => some (ms.foldl (metricExtreme dir) m)
+
+/-- The parsed metrics of the kept runs, in list order (runs without a metric are
+skipped; AR-KEEP-CLEAN in `Proofs.lean` makes that case unreachable for
+keep-logged runs). Written as explicit recursion because this environment is
+Lean-core only (`List.bind` is not available). -/
+def keptMetricsAux (rs : List Run) : List Int :=
+  match rs with
+  | [] => []
+  | r :: rs' =>
+      match r.parsedMetric with
+      | some m => m :: keptMetricsAux rs'
+      | none => keptMetricsAux rs'
+
+def keptMetrics (s : State) : List Int :=
+  keptMetricsAux (keptRuns s)
+
+/-- The derived best metric of a state: the direction-aware fold over kept runs'
+parsed metrics. -/
+def bestMetric (s : State) : Option Int :=
+  bestMetricOf s.metricDirection (keptMetrics s)
+
+/-- Direction-aware STRICT improvement test: `Lower` needs `m < best`, `Higher`
+needs `best < m`. An equal metric is NOT an improvement — a keep at the current
+best must carry a justification (note 17). -/
+def metricImproves (dir : MetricDirection) (best m : Int) : Bool :=
+  match dir with
+  | .Lower => m < best
+  | .Higher => best < m
+
+/-- Justification conjunct of the extended keep gate (note 17): a `keep` needs
+no justification when there is no prior kept run with a parsed metric (the
+first keep — nothing to improve on); otherwise it must either STRICTLY improve
+the direction-aware best or carry a justification string. "Prior" = every kept
+run of the ledger: the run being logged is Completed (guard), so it is not
+among `keptRuns` yet. The justification itself is event-local: the effect does
+not persist it. -/
+def keepJustificationOK (s : State) (r : Run) (j : Option String) : Bool :=
+  match bestMetric s with
+  | none => true
+  | some b =>
+      match r.parsedMetric with
+      | none => j != none
+      | some m => metricImproves s.metricDirection b m || j != none
+
 /-! ## Events -/
 
 /-- Protocol events. Each constructor cites its OMP anchor (A0 anchor table);
@@ -431,10 +519,16 @@ inductive Event where
   /-- `log_experiment`: finalize a Completed run (tools/log-experiment.ts:
   :19-33 schema, :49-53 requires the run, :160-183 markRunLogged, :194-195
   arm). HARDENING (note 4): `keep` requires exit 0 + parsed metric — OMP
-  only warns (:96 keep path, :154-158 metric diff). HARDENING (note 5): a log
-  at cap is blocked outright. Effect flips the mode off when the log reaches
-  cap (:215-224; µPi B3 reads the same counter in the settle hook). -/
+  only warns (:96 keep path, :154-158 metric diff). HARDENING (note 17, L2):
+  a `keep` that does not strictly improve the direction-aware best of the
+  kept runs must carry a justification (`justification`, optional; missing or
+  `none` = none — existing callers and fixtures keep decoding unchanged).
+  The justification is event-local: the effect does not persist it. HARDENING
+  (note 5): a log at cap is blocked outright. Effect flips the mode off when
+  the log reaches cap (:215-224; µPi B3 reads the same counter in the settle
+  hook). -/
   | LogExperiment (runId : String) (status : LogStatus)
+      (justification : Option String := none)
   /-- `update_notes`: replace the notes body (tools/update-notes.ts:10-90;
   the append_idea-under-## Ideas variant is plumbing, note 15). Notes are
   replayed every iteration (prompt content elided). -/
@@ -506,18 +600,23 @@ def runCompleteGuard (s : State) (runId : String) : Bool :=
 (only a finished run can be finalized — OMP's pending-row requirement
 (log-experiment.ts:49-53) maps to the plan lifecycle's Completed stage);
 keep-gate (note 4, D3): `keep` requires exit 0 + parsed primary metric;
-cap (note 5, AR-CAP-BOUNDED): a cap is set, the segment's logged count is
-below it. The run must belong to the CURRENT segment (iteration 2): the cap
-counts the current segment's logged runs, so logging an old-segment run
-would bypass that segment's cap. -/
-def logExperimentGuard (s : State) (runId : String) (status : LogStatus) : Bool :=
+keep-justification gate (note 17, L2): a `keep` must additionally have no
+prior kept run to improve on, STRICTLY improve the direction-aware best, or
+carry a justification (`keepJustificationOK`); cap (note 5, AR-CAP-BOUNDED):
+a cap is set, the segment's logged count is below it. The run must belong to
+the CURRENT segment (iteration 2): the cap counts the current segment's logged
+runs, so logging an old-segment run would bypass that segment's cap. -/
+def logExperimentGuard (s : State) (runId : String) (status : LogStatus)
+    (justification : Option String := none) : Bool :=
   s.sessionOpened &&
     (match findRun s runId with
      | none => false
      | some r =>
          r.stage == .Completed &&
          r.segment == s.segment &&
-         (status != .keep || (r.exitCode == some 0 && r.parsedMetric != none)) &&
+         (status != .keep ||
+           ((r.exitCode == some 0 && r.parsedMetric != none) &&
+            keepJustificationOK s r justification)) &&
          (match s.maxIterations with
           | none => true
           | some cap => segmentLoggedCount s < cap))
@@ -667,8 +766,8 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
   | .RunComplete runId exitCode parsedMetric =>
       (runCompleteGuard s runId = true) ∧
         s' = runCompleteEffect s runId exitCode parsedMetric
-  | .LogExperiment runId status =>
-      (logExperimentGuard s runId status = true) ∧
+  | .LogExperiment runId status justification =>
+      (logExperimentGuard s runId status justification = true) ∧
         s' = logExperimentEffect s runId status
   | .UpdateNotes body =>
       (updateNotesGuard s = true) ∧ s' = updateNotesEffect s body
@@ -806,6 +905,50 @@ def keepS8 : State := runCompleteEffect keepS7 "r3" 0 (some 5)
 def keepS9 : State := logExperimentEffect keepS8 "r3" .keep
 example : step keepS8 (.LogExperiment "r3" .keep) keepS9 := ⟨by decide, rfl⟩
 #eval s!"clean run keep accepted: {runLine (match keepS9.runs.find? (fun r => r.id == "r3") with | some r => r | none => ⟨"", 0, .Pending, none, none, none⟩)}"
+
+/-! ### Keep-justification gate (note 17, L2 hardening of note 4): the FIRST
+keep passes without a justification (no prior kept run); a `keep` that does
+not strictly improve the direction-aware best is blocked without one and
+passes with one; an improving keep passes without one; a keep AT the current
+best (a tie) is NOT an improvement and is blocked without one. The
+justification is event-local: `logExperimentEffect` ignores the justification
+(the state it writes is identical to the plain keep).
+-/
+
+def justS0 : State := startAutoresearchEffect happyS0 "goal"
+def justS1 : State := initExperimentEffect justS0 .Lower (some 10)
+def justS2 : State := runExperimentEffect justS1 "r1"
+def justS3 : State := runCompleteEffect justS2 "r1" 0 (some 120)
+/-- The first keep: no prior kept run, so the justification conjunct is
+vacuously satisfied. -/
+def justS4 : State := logExperimentEffect justS3 "r1" .keep
+example : step justS3 (.LogExperiment "r1" .keep) justS4 := ⟨by decide, rfl⟩
+#eval s!"first keep, no justification: guard={logExperimentGuard justS3 "r1" .keep} (true: bestMetric={bestMetric justS3} — nothing to improve on)"
+def justS5 : State := runExperimentEffect justS4 "r2"
+def justS6 : State := runCompleteEffect justS5 "r2" 0 (some 130)
+/- Non-improving keep (Lower: 130 > best 120) WITHOUT a justification: blocked. -/
+#eval s!"non-improving keep without justification: guard={logExperimentGuard justS6 "r2" .keep} (false = note 17 gate)"
+example : ¬ step justS6 (.LogExperiment "r2" .keep none)
+    (logExperimentEffect justS6 "r2" .keep) :=
+  fun h => absurd h.1 (by decide)
+/-- With a justification the same non-improving keep passes (the justification
+is event-local — the effect writes the same record). -/
+def justS7 : State := logExperimentEffect justS6 "r2" .keep
+example : step justS6 (.LogExperiment "r2" .keep (some "near-miss class exhausted")) justS7 :=
+  ⟨by decide, rfl⟩
+def justS8 : State := runExperimentEffect justS7 "r3"
+def justS9 : State := runCompleteEffect justS8 "r3" 0 (some 110)
+/-- Improving keep (Lower: 110 < best 120) WITHOUT a justification: passes. -/
+def justS10 : State := logExperimentEffect justS9 "r3" .keep
+example : step justS9 (.LogExperiment "r3" .keep) justS10 := ⟨by decide, rfl⟩
+def justS11 : State := runExperimentEffect justS10 "r4"
+def justS12 : State := runCompleteEffect justS11 "r4" 0 (some 110)
+/- A tie is NOT a strict improvement: a keep at the current best (110) is
+blocked without a justification — pins the strictness of `metricImproves`. -/
+#eval s!"tie keep (110 = best {match bestMetric justS12 with | none => "-" | some b => toString b}) without justification: guard={logExperimentGuard justS12 "r4" .keep} (false = strict improvement)"
+example : ¬ step justS12 (.LogExperiment "r4" .keep none)
+    (logExperimentEffect justS12 "r4" .keep) :=
+  fun h => absurd h.1 (by decide)
 
 /-! ### Double-pending block (AR-ONE-PENDING, note 3, D1 hardening): a second
 run while one is Pending is rejected; once the first completes, a new run may

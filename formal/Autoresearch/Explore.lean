@@ -82,6 +82,8 @@ def successors (s : State) (e : Event) : List State :=
       if stopAutoresearchGuard s then [stopAutoresearchEffect s] else []
   | .ClearAutoresearch branch =>
       if clearAutoresearchGuard s branch then [clearAutoresearchEffect s branch] else []
+  | .Escalate summary directions =>
+      if escalateGuard s directions then [escalateEffect s summary directions] else []
   | .BudgetExhausted =>
       if budgetExhaustedGuard s then [budgetExhaustedEffect s] else []
 
@@ -240,6 +242,11 @@ theorem successors_sound {s s' : State} {e : Event} (h : s' ∈ successors s e) 
   | ClearAutoresearch branch =>
     simp only [successors] at h
     by_cases hg : clearAutoresearchGuard s branch = true
+    · simp [hg] at h; exact ⟨hg, h⟩
+    · simp [neTrue_eq_false hg] at h
+  | Escalate summary directions =>
+    simp only [successors] at h
+    by_cases hg : escalateGuard s directions = true
     · simp [hg] at h; exact ⟨hg, h⟩
     · simp [neTrue_eq_false hg] at h
   | BudgetExhausted =>

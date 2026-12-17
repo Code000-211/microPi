@@ -345,6 +345,9 @@ theorem keepRunsClean_of_step {s s' : State} {e : Event} (h : step s e s')
   | StopAutoresearch =>
       obtain ⟨_, rfl⟩ := h
       exact hk
+  | Escalate summary directions =>
+      obtain ⟨_, rfl⟩ := h
+      exact hk
   | BudgetExhausted =>
       obtain ⟨_, rfl⟩ := h
       exact hk
@@ -667,6 +670,9 @@ theorem AR_BRANCH_SCOPED_CLEAR {a b : State} {target other : String}
           | StopAutoresearch =>
               obtain ⟨_, rfl⟩ := h₁
               exact hx
+          | Escalate summary directions =>
+              obtain ⟨_, rfl⟩ := h₁
+              exact hx
           | BudgetExhausted =>
               obtain ⟨_, rfl⟩ := h₁
               exact hx
@@ -714,6 +720,9 @@ theorem AR_BRANCH_SCOPED_CLEAR {a b : State} {target other : String}
               obtain ⟨_, rfl⟩ := h₁
               exact ho
           | StopAutoresearch =>
+              obtain ⟨_, rfl⟩ := h₁
+              exact ho
+          | Escalate summary directions =>
               obtain ⟨_, rfl⟩ := h₁
               exact ho
           | BudgetExhausted =>

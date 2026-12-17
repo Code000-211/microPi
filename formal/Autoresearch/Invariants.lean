@@ -667,6 +667,9 @@ theorem atMostOnePending_of_step {s : State} {e : Event} {s' : State} (h : step 
       show countStage .Pending ((clearAutoresearchEffect s branch).runs) ≤ 1
       rw [hr]
       exact hinv
+  | Escalate summary directions =>
+      obtain ⟨_, rfl⟩ := h
+      exact hinv
   | BudgetExhausted =>
       obtain ⟨_, rfl⟩ := h
       exact hinv
@@ -801,6 +804,9 @@ theorem noDupRunIds_of_step {s : State} {e : Event} {s' : State} (h : step s e s
       show List.Nodup ((clearAutoresearchEffect s branch).runs.map Run.id)
       rw [hr]
       exact hn
+  | Escalate summary directions =>
+      obtain ⟨_, rfl⟩ := h
+      exact hn
   | BudgetExhausted =>
       obtain ⟨_, rfl⟩ := h
       exact hn
@@ -909,6 +915,9 @@ theorem logged_stage_of_step {s : State} {e : Event} {s' : State} (h : step s e 
         split <;> rfl
       rw [hrruns]
       exact hr
+  | Escalate summary directions =>
+      obtain ⟨_, rfl⟩ := h
+      exact hr
   | BudgetExhausted =>
       obtain ⟨_, rfl⟩ := h
       exact hr
@@ -999,6 +1008,9 @@ theorem runsInCurrentSegment_of_step {s : State} {e : Event} {s' : State} (h : s
       rw [hrruns] at hr
       rw [hseg]
       exact hv r hr
+  | Escalate summary directions =>
+      obtain ⟨_, rfl⟩ := h
+      exact hv
   | BudgetExhausted =>
       obtain ⟨_, rfl⟩ := h
       exact hv
@@ -1301,6 +1313,7 @@ theorem nudgeCount_le_of_step {s : State} {e : Event} {s' : State}
         split <;> rfl
       rw [hn0]
       exact hn
+  | Escalate summary directions => obtain ⟨_, rfl⟩ := h; exact hn
   | BudgetExhausted => obtain ⟨_, rfl⟩ := h; exact hn
 
 /-! ## Resume arming (AR-RESUME-ARMED, single step) -/
@@ -1396,6 +1409,11 @@ theorem armedResume_of_step {s : State} {e : Event} {s' : State}
         exact absurd ha (by decide)
       · rw [hf] at ha
         exact absurd ha hnf
+  | Escalate summary directions =>
+      obtain ⟨_, rfl⟩ := h
+      have hf : (escalateEffect s summary directions).armedResume = false := rfl
+      rw [hf] at ha
+      exact absurd ha (by decide)
   | BudgetExhausted => obtain ⟨_, rfl⟩ := h; exact absurd ha hnf
 
 /-! ## Baseline single writer (AR-BASELINE-STABLE, single step) -/
@@ -1434,6 +1452,7 @@ theorem baseline_of_step {s : State} {e : Event} {s' : State} (h : step s e s')
         simp only [clearAutoresearchEffect]
         split <;> rfl
       exact absurd hb hch
+  | Escalate summary directions => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
   | BudgetExhausted => obtain ⟨_, rfl⟩ := h; exact absurd rfl hch
 
 /-! ## Mode exclusivity (AR-MODE-EXCLUSIVITY, single step) -/
@@ -1508,6 +1527,7 @@ theorem noOtherMode_of_step {s : State} {e : Event} {s' : State} (h : step s e s
         split <;> rfl
       rw [h1, h2]
       exact ⟨htw, hsw⟩
+  | Escalate summary directions => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
   | BudgetExhausted => obtain ⟨_, rfl⟩ := h; exact ⟨htw, hsw⟩
 
 /-! ## segmentLoggedCount family (AR-CAP-BOUNDED raw material)
@@ -1892,6 +1912,7 @@ theorem segmentLoggedCount_of_step_ne_log {s : State} {e : Event} {s' : State}
           (fun r => r.segment == (clearAutoresearchEffect s branch).segment))
           = countStage .Logged (s.runs.filter (fun r => r.segment == s.segment))
       rw [hrruns, hseg]
+  | Escalate summary directions => obtain ⟨_, rfl⟩ := h; rfl
   | BudgetExhausted => obtain ⟨_, rfl⟩ := h; rfl
 
 /-! ## Sanity demos (one per lemma family; all compile-checked) -/

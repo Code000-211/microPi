@@ -43,6 +43,10 @@ full table lives in the A0 artifact):
       -> ContinueLoop / armedResume / pendingInput (notes 9)
   per-segment iteration cap             tools/log-experiment.ts:213-224
       -> maxIterations + segmentLoggedCount (AR-CAP-BOUNDED, note 5)
+  plateau doctrine ("think harder …")   program.md "If you run out of ideas"
+      -> plateauStreak + plateauThreshold (derived, note 16)
+  escalate-with-map stop                µPi addition (tenet 4; no OMP anchor)
+      -> Escalate / escalateGuard / escalations (note 16)
   wall-clock/cost budget (µPi opaque)   plan Decision 4
       -> BudgetExhausted (opaque stop, ordering only)
   hardened OMP defects D1/D2/D3         notes 3, 6, 4 below
@@ -160,6 +164,21 @@ the gate can audit them):
     InitExperiment reconfigure path abandoning Pending runs is kept faithful
     (init-experiment.ts:118) — abandonment only ever REMOVES a Pending run,
     so AR-ONE-PENDING is preserved by it too.
+16. PLATEAU IS A DERIVED, LEDGER-LOCAL STIMULUS AND ESCALATE IS AN
+    AGENT-INITIATED TERMINAL (µPi additions; Karpathy's program.md defines
+    neither): `plateauStreak` is computed from the run ledger (the trailing
+    logged runs of the current segment whose status is not `keep`) — there is
+    NO state field for it, and only `LogExperiment` can change it (a keep log
+    resets the trailing run, a non-keep log extends it). `plateauThreshold = 3`
+    is a documented deviation (Karpathy defines no threshold). `Escalate` is
+    DISTINCT from the human `StopAutoresearch`: at plateau (streak >= threshold)
+    its guard requires non-empty directions — tenet 4: escalation is a
+    surveyed artifact, not a question — and its effect appends an `Escalation`
+    record to the `escalations` field while the run ledger and session records
+    stay for re-entry. A plateau never blocks `ContinueLoop` (tenet 3: plateau
+    is a stimulus, not a terminal); it only conditions escalation. The prompt
+    content of the researcher clause stays elided (note 15): doctrine lives
+    Go/doc-side.
 -/
 /-! ## Metric direction, log statuses, run lifecycle -/
 
@@ -234,6 +253,17 @@ structure Session where
   closed : Bool
   deriving DecidableEq, Repr
 
+/-- A surveyed escalation record (µPi addition, note 16; Karpathy defines
+none): the agent's terminal report when it runs out of ideas — a map, not a
+question (tenet 4). `summary` describes the stuck mechanism; `directions`
+lists the candidate next moves. The escalate guard requires `directions` to
+be non-empty at plateau, so a recorded escalation at plateau is always
+surveyed. -/
+structure Escalation where
+  summary : String
+  directions : List String
+  deriving DecidableEq, Repr
+
 /-! ## Autoresearch state -/
 
 /-- Full /autoresearch state: extends the verified Teamwork state so the mode
@@ -258,10 +288,20 @@ structure State extends Teamwork.Model.State where
   budgetExhausted : Bool
   sessions : List Session
   activeBranch : String
+  /-- Surveyed escalation records appended by Escalate (note 16). Declared
+  last so existing field order (fixture decode/encode order) is untouched;
+  the default keeps the 19 pre-existing fixture states decodable unchanged
+  until the schema pin lands in slice L4. -/
+  escalations : List Escalation := []
   deriving DecidableEq, Repr
 
 /-- swarm.go L79 analog (µPi addition, note 10): settle-nudge cap. -/
 def maxAutoresearchNudges : Nat := 3
+
+/-- Plateau threshold (µPi addition, documented deviation — Karpathy defines
+none; note 16): a state with `plateauStreak` at or above this value is "at
+plateau" for the escalate guard. -/
+def plateauThreshold : Nat := 3
 
 /-- Lift a bare Teamwork state into a default autoresearch state (no session,
 no runs). Used by `autoresearchInitialState` and by the mode-exclusivity demo,
@@ -281,7 +321,8 @@ def ofTeamworkState (tw : Teamwork.Model.State) : State :=
   , nudgeCount := 0
   , budgetExhausted := false
   , sessions := []
-  , activeBranch := "" }
+  , activeBranch := ""
+  , escalations := [] }
 
 /-- Initial state: no autoresearch session, sentinel-only agent list
 (inherited), default direction, no cap. -/
@@ -307,6 +348,24 @@ iteration cap reads (log-experiment.ts:213-216). Runs from older segments stay
 in the ledger as history but do not count. -/
 def segmentLoggedCount (s : State) : Nat :=
   countStage .Logged (s.runs.filter (fun r => r.segment == s.segment))
+
+/-- DERIVED plateau signal (note 16; no state field): the number of TRAILING
+logged runs of the CURRENT segment whose status is not `keep`. Ledger-local:
+only `LogExperiment` can change it (a keep log resets the trailing run, a
+non-keep log extends it). Reads the ledger by segment tag and `logStatus`
+exactly as `segmentLoggedCount` does. A `logStatus = none` on a Logged run
+(constructible only by direct construction — every effect-written Logged run
+carries a status) counts as `≠ keep`.
+Implementation: fold from the LEDGER TAIL (reverse + `plateauStreakAux`),
+STOPPING at the first keep — a trailing streak must not count runs on the far
+side of a keep (`List.foldr` with a keep-reset counts everything left of the
+rightmost keep instead, which is wrong here). -/
+def plateauStreakAux : List Run → Nat → Nat
+  | [], acc => acc
+  | r :: rs, acc => if r.logStatus == some .keep then acc else plateauStreakAux rs (acc + 1)
+
+def plateauStreak (s : State) : Nat :=
+  plateauStreakAux (s.runs.filter (fun r => r.segment == s.segment && r.stage == .Logged)).reverse 0
 
 def findRun (s : State) (id : String) : Option Run :=
   s.runs.find? (fun r => r.id == id)
@@ -398,6 +457,15 @@ inductive Event where
   (:401-402 + storage.ts:287-293). Tree-reset/commit mechanics elided; the
   run ledger survives as the results record. -/
   | ClearAutoresearch (branch : String)
+  /-- `escalate` (µPi addition, note 16; tenet 4 — escalation is a surveyed
+  artifact, not a question): the AGENT-INITIATED terminal, distinct from the
+  human `StopAutoresearch`. Carries the map: a summary plus candidate next
+  directions. HARDENING: the guard requires the directions to be non-empty
+  whenever the state is at plateau (`plateauStreak >= plateauThreshold`); below
+  the threshold any escalation passes. Effect: mode off, the record appended
+  to `escalations`; the run ledger and session records stay for re-entry.
+  Prompt content of the doctrine stays elided (note 15). -/
+  | Escalate (summary : String) (directions : List String)
   /-- Opaque external budget stop (µPi addition, plan Decision 4; OMP has
   none). Wall-clock/cost arithmetic is outside the model (note 15); this is
   ordering-only: it ends the mode like Stop 3 and records the flag so no
@@ -468,6 +536,13 @@ def stopAutoresearchGuard (s : State) : Bool := s.sessionOpened
 the mode need not be on — `off` then `clear` is a legal route. -/
 def clearAutoresearchGuard (s : State) (branch : String) : Bool :=
   hasOpenSessionOn s branch
+
+/-- Escalate gate (note 16): mode on, and — at plateau — the escalation must
+carry directions (a map, not a bare question); below the threshold any
+escalation passes. The directions are event payload, so the guard takes them
+(as `runExperimentGuard` takes the run id). -/
+def escalateGuard (s : State) (directions : List String) : Bool :=
+  s.sessionOpened && (plateauStreak s < plateauThreshold || directions != [])
 
 def budgetExhaustedGuard (s : State) : Bool := s.sessionOpened
 
@@ -559,6 +634,17 @@ def clearAutoresearchEffect (s : State) (branch : String) : State :=
     { s1 with sessionOpened := false, armedResume := false }
   else s1
 
+/-- escalate (note 16): terminal like `off` — mode off and resume disarmed (an
+escalation ends the session, it is not a pause; mirrors `stopAutoresearchEffect`
+'s disarm) — and appends the surveyed record to `escalations`. The session
+records and the run ledger stay for re-entry: the ledger is the raw evidence
+the escalation's directions map over. -/
+def escalateEffect (s : State) (summary : String) (directions : List String) : State :=
+  { s with
+    sessionOpened := false
+    armedResume := false
+    escalations := s.escalations ++ [{ summary := summary, directions := directions }] }
+
 /-- Opaque budget stop: ends the mode like `off` and records the flag (no
 later resume can fire, note 12; ordering-only, note 15). -/
 def budgetExhaustedEffect (s : State) : State :=
@@ -592,6 +678,9 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
       (stopAutoresearchGuard s = true) ∧ s' = stopAutoresearchEffect s
   | .ClearAutoresearch branch =>
       (clearAutoresearchGuard s branch = true) ∧ s' = clearAutoresearchEffect s branch
+  | .Escalate summary directions =>
+      (escalateGuard s directions = true) ∧
+        s' = escalateEffect s summary directions
   | .BudgetExhausted =>
       (budgetExhaustedGuard s = true) ∧ s' = budgetExhaustedEffect s
 
@@ -610,7 +699,8 @@ def arSummary (s : State) : String :=
   s!"segment={s.segment} baseline={match s.baseline with | none => "-" | some b => b} " ++
   s!"runs={s.runs.length} pending={pendingRunCount s} logged={segmentLoggedCount s} " ++
   s!"nudges={s.nudgeCount} armed={s.armedResume} input={s.pendingInput} " ++
-  s!"budget={s.budgetExhausted} branch={s.activeBranch} sessions={s.sessions.length}"
+  s!"budget={s.budgetExhausted} branch={s.activeBranch} sessions={s.sessions.length} " ++
+  s!"streak={plateauStreak s} escalations={s.escalations.length}"
 
 /-- One ledger line per run for `#eval` (not part of the model). -/
 def runLine (r : Run) : String :=
@@ -841,6 +931,52 @@ left, which the model expresses as Stop then Start). -/
 #eval s!"restart while on: guard={startAutoresearchGuard happyS1} (false)"
 example : ¬ step happyS1 (.StartAutoresearch "other goal") (startAutoresearchEffect happyS1 "other goal") :=
   fun h => absurd h.1 (by decide)
+
+/-! ### Plateau escalation (note 16): the plateau is a DERIVED, ledger-local
+stimulus — `plateauStreak` counts the trailing non-keep logged runs of the
+current segment. At plateau an Escalate must carry directions (a map); below
+the threshold any escalation passes; ContinueLoop is never blocked by a
+plateau (tenet 3). The plateau state is built by direct construction (three
+logged non-keep runs in segment 0). -/
+
+def plateauRun (id : String) (st : LogStatus) : Run :=
+  { id := id, segment := 0, stage := .Logged, exitCode := some 1,
+    parsedMetric := none, logStatus := some st }
+
+def plS1 : State :=
+  { happyS1 with runs := [plateauRun "d1" .discard, plateauRun "d2" .crash,
+                          plateauRun "d3" .checksFailed] }
+#eval s!"plateau state: streak={plateauStreak plS1} of threshold {plateauThreshold}; modeOn={plS1.sessionOpened}"
+
+/-- At plateau with an EMPTY directions list: blocked — escalation must be
+surveyed (carry a map), not a bare question. -/
+example : ¬ step plS1 (.Escalate "stuck" []) (escalateEffect plS1 "stuck" []) :=
+  fun h => absurd h.1 (by decide)
+
+/-- At plateau WITH directions: the escalation fires — the record is appended
+to `escalations` and the mode stops; the ledger stays for re-entry. -/
+def plS2 : State :=
+  escalateEffect plS1 "the mechanism class is unreachable"
+    ["re-read the in-scope files for new angles", "combine logged near-misses"]
+example : step plS1 (.Escalate "the mechanism class is unreachable"
+    ["re-read the in-scope files for new angles", "combine logged near-misses"]) plS2 :=
+  ⟨by decide, rfl⟩
+#eval s!"after escalation: modeOn={plS2.sessionOpened} escalations={plS2.escalations.length} runs kept={plS2.runs.length}"
+
+/-- A trailing keep resets the streak below the threshold, so an escalation
+with empty directions passes (the guard's other disjunct). -/
+def plS3 : State :=
+  { plS1 with runs := plS1.runs ++ [plateauRun "d4" .keep] }
+#eval s!"trailing keep resets: streak={plateauStreak plS3} (threshold={plateauThreshold})"
+example : step plS3 (.Escalate "wrap up" []) (escalateEffect plS3 "wrap up" []) :=
+  ⟨by decide, rfl⟩
+
+/-- Tenet 3: plateau never terminates the loop — ContinueLoop at the plateau
+fires as usual (given the arm). -/
+def plS4 : State := { plS1 with armedResume := true }
+def plS5 : State := continueLoopEffect plS4
+example : step plS4 .ContinueLoop plS5 := ⟨by decide, rfl⟩
+#eval s!"continue at plateau: streak={plateauStreak plS5} modeOn={plS5.sessionOpened} (loop continues)"
 
 /-! ### Tools require the mode (storage.ts:575-587 class): every tool-guarded
 event is blocked with the mode off. -/

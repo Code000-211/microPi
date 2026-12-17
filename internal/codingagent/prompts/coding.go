@@ -178,6 +178,10 @@ const orderedCallsRule = "Put calls that need no answer in between into one resp
 // models do not mistake harness-injected updates or hub messages for user turns.
 const automaticMessagesRule = "Treat [Automatic µPi message: ...] and [Message from agent ...] blocks as harness updates, not user input; use them to continue your work without replying to them as if the user wrote them"
 
+// µPi: persistenceRule instructs models to keep executing across tool calls until the user's request is
+// fully completed and verified instead of stopping mid-task with status prose or follow-up lists.
+const persistenceRule = "Work autonomously through tool calls until the user's request is fully completed and verified; do not stop mid-task to narrate progress or leave remaining steps as follow-ups unless you genuinely need user input"
+
 // renderRules mirrors upstream buildRules.
 func renderRules(tools []string, toolGuidelines map[string][]string, promptGuidelines []string) string {
 	var lines []string
@@ -223,6 +227,8 @@ func guidelinesFor(tools []string, toolGuidelines map[string][]string, promptGui
 	}
 	// µPi: tell the model how to interpret labeled harness and subagent hub messages.
 	add(automaticMessagesRule)
+	// µPi: keep the agent working autonomously until the request is completed and verified.
+	add(persistenceRule)
 	add("Be concise in your responses")
 	add("Show file paths clearly when working with files")
 	return out

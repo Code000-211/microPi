@@ -304,9 +304,9 @@
       :lean
       "Autoresearch.AR_RESUME_ARMED"
       :hash
-      "e9c4ffd26badc941"
+      "d3e834e629ce8e3b"
       :ref
-      "AR-RESUME-ARMED:e9c4ffd26bad"
+      "AR-RESUME-ARMED:d3e834e629ce"
       :go
       "continueLoopGuard ArmedResume conjunct + the settle hook's armed check (coding/workflows/autoresearch.go, autoresearch_loop.go)"
       :tests

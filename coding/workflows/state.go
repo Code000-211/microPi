@@ -69,6 +69,7 @@ type teamworkState struct {
 	nextTaskNum      int
 	lastProgress     time.Time
 	idleNudgedAt     time.Time
+	settleNudges     int
 	watchdogStop     context.CancelFunc
 	watchdogDone     chan struct{}
 	lastWorkMsgID    string

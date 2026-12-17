@@ -476,10 +476,12 @@ theorem AR_RESUME_ARMED {a b : State} (h : StepStar a b) :
     (a.armedResume = false → b.armedResume = true →
       ∃ (t₁ t₂ : State) (e : Event),
         StepStar a t₁ ∧ step t₁ e t₂ ∧ StepStar t₂ b ∧
-        ((∃ dir cap, e = .InitExperiment dir cap) ∨
+        ((∃ goal, e = .StartAutoresearch goal) ∨
+         (∃ dir cap, e = .InitExperiment dir cap) ∨
          (∃ runId, e = .RunExperiment runId) ∨
          (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-         (∃ runId st j, e = .LogExperiment runId st j))) := by
+         (∃ runId st j, e = .LogExperiment runId st j) ∨
+         (∃ body, e = .UpdateNotes body))) := by
   constructor
   · intro s hs
     exact continueLoopGuard_armed hs
@@ -502,14 +504,16 @@ example : continueLoopGuard saS2 = false := by decide
 example : ∀ (s : State), continueLoopGuard s = true → s.armedResume = true :=
   (AR_RESUME_ARMED (StepStar.refl saS1)).1
 
--- Sanity: the happy path arms at its Init step; conjunct 2 exhibits the arming
--- event (InitExperiment) along the trace.
+-- Sanity: the happy path arms at its StartAutoresearch step; conjunct 2 exhibits
+-- the arming event along the trace.
 example : ∃ (t₁ t₂ : State) (e : Event),
     StepStar happyS0 t₁ ∧ step t₁ e t₂ ∧ StepStar t₂ happyS2 ∧
-    ((∃ dir cap, e = .InitExperiment dir cap) ∨
+    ((∃ goal, e = .StartAutoresearch goal) ∨
+     (∃ dir cap, e = .InitExperiment dir cap) ∨
      (∃ runId, e = .RunExperiment runId) ∨
      (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-     (∃ runId st j, e = .LogExperiment runId st j)) :=
+     (∃ runId st j, e = .LogExperiment runId st j) ∨
+     (∃ body, e = .UpdateNotes body)) :=
   (AR_RESUME_ARMED traceHappyInit).2 (by decide) (by decide)
 #eval happyS2.armedResume
 

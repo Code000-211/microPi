@@ -28,7 +28,7 @@ import (
 const (
 	// maxAutoresearchNudges mirrors Model.lean maxAutoresearchNudges (note 10),
 	// the µPi settle-nudge cap analog of maxSwarmSettleNudges (swarm.go).
-	maxAutoresearchNudges = 3
+	maxAutoresearchNudges = 8
 	// autoresearchBranchPrefix is the branch convention from Karpathy's
 	// autoresearch/program.md (A0 anchor table header).
 	autoresearchBranchPrefix = "autoresearch/"
@@ -408,6 +408,7 @@ func startAutoresearchEffect(s AutoresearchState, goal string) AutoresearchState
 	out := s
 	out.SessionOpened = true
 	out.Goal = goal
+	out.ArmedResume = true
 	return out
 }
 
@@ -503,6 +504,7 @@ func logExperimentEffect(s AutoresearchState, runID string, status AutoresearchL
 func updateNotesEffect(s AutoresearchState, body string) AutoresearchState {
 	out := s
 	out.Notes = body
+	out.ArmedResume = true
 	return out
 }
 

@@ -214,8 +214,8 @@ def defaultSwarmMaxConcurrent : Nat := 6
 L67-76). -/
 def defaultSwarmMaxRetries : Nat := 1
 
-/-- swarm.go L79: `const maxSwarmSettleNudges = 3`. -/
-def maxSwarmSettleNudges : Nat := 3
+/-- swarm.go L79: `const maxSwarmSettleNudges = 8`. -/
+def maxSwarmSettleNudges : Nat := 8
 
 /-- Initial state: no swarm session, sentinel-only agent list (inherited from
 the Teamwork initial state), default pool limits (only read when StartSwarm
@@ -400,10 +400,10 @@ def retryUnitGuard (s : State) (unitId : String) : Bool :=
      | none => false
      | some u => u.status == .Failed)
 
-/-- Settle-nudge guard (onSwarmBeforeSettle swarm.go L95): units exist, board drained
-(no pending/running), nudge budget remaining. -/
+/-- Settle-nudge guard (onSwarmBeforeSettle swarm.go L95): active swarm, board drained
+(no pending/running — including 0 units before first dispatch), nudge budget remaining. -/
 def settleNudgeGuard (s : State) : Bool :=
-  swarmActive s && !s.units.isEmpty &&
+  swarmActive s &&
     pendingUnitCount s == 0 && runningUnitCount s == 0 &&
     s.settleNudges < maxSwarmSettleNudges
 
@@ -677,7 +677,7 @@ example : step vanishS1 (.RetryUnit "u1") vanishS2 :=
 #eval s!"manual retry: {unitStatusOf vanishS1 "u1"} -> {unitStatusOf vanishS2 "u1"} (same id, retries reset, no duplicate)"
 
 /-- Settle-nudge budget (swarm.go L79/L95): nudges fire only while drained and are
-capped at 3. -/
+capped at maxSwarmSettleNudges (8). -/
 def nudgeS1 : State := unitDoneEffect demoS4 "u1" "w1"
 def nudgeS2 : State := unitDoneEffect nudgeS1 "u2" "w2"
 def nudgeS3 : State := settleNudgeEffect nudgeS2
@@ -685,8 +685,9 @@ example : step nudgeS2 .SettleNudge nudgeS3 := ⟨by decide, rfl⟩
 def nudgeS4 : State := settleNudgeEffect nudgeS3
 def nudgeS5 : State := settleNudgeEffect nudgeS4
 example : step nudgeS4 .SettleNudge nudgeS5 := ⟨by decide, rfl⟩
-#eval s!"settle nudge cap: budget after 3 nudges = {decide (nudgeS5.settleNudges < maxSwarmSettleNudges)} (false = 4th blocked); guard={settleNudgeGuard nudgeS5}"
-example : ¬ step nudgeS5 .SettleNudge (settleNudgeEffect nudgeS5) :=
+def nudgeAtCap : State := { nudgeS2 with settleNudges := maxSwarmSettleNudges }
+#eval s!"settle nudge cap: budget at cap = {decide (nudgeAtCap.settleNudges < maxSwarmSettleNudges)} (false = next blocked); guard={settleNudgeGuard nudgeAtCap}"
+example : ¬ step nudgeAtCap .SettleNudge (settleNudgeEffect nudgeAtCap) :=
   fun h => absurd h.1 (by decide)
 
 /-- Auditor gate: a Fail verdict blocks synthesis (swarm.go L926-929 rejection keeps

@@ -318,7 +318,7 @@ structure State extends Teamwork.Model.State where
   deriving DecidableEq, Repr
 
 /-- swarm.go L79 analog (µPi addition, note 10): settle-nudge cap. -/
-def maxAutoresearchNudges : Nat := 3
+def maxAutoresearchNudges : Nat := 8
 
 /-- Plateau threshold (µPi addition, documented deviation — Karpathy defines
 none; note 16): a state with `plateauStreak` at or above this value is "at
@@ -663,6 +663,7 @@ def startAutoresearchEffect (s : State) (goal : String) : State :=
   { s with
     sessionOpened := true
     goal := goal
+    armedResume := true
     orchestrator := { s.orchestrator with teamworkActive := false, swarmActive := false } }
 
 /-- init_experiment (note 5, 9, 15): direction + cap rewritten (cap re-supply
@@ -717,7 +718,7 @@ def logExperimentEffect (s : State) (runId : String) (status : LogStatus) : Stat
     sessionOpened := if capReached then false else logged.sessionOpened }
 
 def updateNotesEffect (s : State) (body : String) : State :=
-  { s with notes := body }
+  { s with notes := body, armedResume := true }
 
 /-- ContinueLoop consumes the arm (note 9: one resume per arming) and bumps
 the nudge counter (note 10). -/

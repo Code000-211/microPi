@@ -783,9 +783,14 @@ func TestSwarmBeforeSettleContinuationGuard(t *testing.T) {
 	ctrl := forSession(sess, nil)
 	ctrl.startSwarm("Ship full feature")
 
-	// Units still running -> do NOT nudge yet.
+	// Zero units dispatched yet -> MUST nudge Continue: true so coordinator calls swarm_dispatch instead of stopping with prose.
 	completedEvt := &extension.AgentBeforeSettleEvent{Outcome: extension.AgentActivityCompleted}
+	if res, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); !handled || res.Continue == nil || !*res.Continue {
+		t.Fatalf("expected onSwarmBeforeSettle to nudge when 0 units dispatched, got handled=%v res=%+v", handled, res)
+	}
 	ctrl.mu.Lock()
+	ctrl.swarm.settleNudges = 0
+	// Units still running -> do NOT nudge yet.
 	ctrl.swarm.board.Units = []SwarmUnit{{ID: "U1", Title: "work", Status: "running"}}
 	ctrl.mu.Unlock()
 	if _, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); handled {
@@ -805,6 +810,55 @@ func TestSwarmBeforeSettleContinuationGuard(t *testing.T) {
 	// Cap reached -> stop nudging.
 	if _, handled := ctrl.onSwarmBeforeSettle(context.Background(), completedEvt); handled {
 		t.Fatal("expected onSwarmBeforeSettle to stop after maxSwarmSettleNudges")
+	}
+}
+
+// µPi: guards onTeamworkBeforeSettle so Sentinel cannot settle early with prose when no orchestrator/workers are running.
+func TestTeamworkBeforeSettleContinuationGuard(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap: coding.TeamworkSnapshot{
+			Active:            true,
+			OriginalObjective: "Ship teamwork task",
+			Objective:         "Ship teamwork task",
+			Tasks:             []coding.TeamTaskSnapshot{{ID: "T1", Title: "work", Status: "pending"}},
+		},
+	}
+	ctrl.mu.Unlock()
+
+	completedEvt := &extension.AgentBeforeSettleEvent{Outcome: extension.AgentActivityCompleted}
+	for i := 0; i < maxTeamworkSettleNudges; i++ {
+		res, handled := ctrl.onTeamworkBeforeSettle(context.Background(), completedEvt)
+		if !handled || res.Continue == nil || !*res.Continue {
+			t.Fatalf("nudge %d: expected Continue=true, got handled=%v res=%+v", i+1, handled, res)
+		}
+	}
+	// Cap reached -> stop nudging.
+	if _, handled := ctrl.onTeamworkBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onTeamworkBeforeSettle to stop after maxTeamworkSettleNudges")
+	}
+
+	// Blocked task or victoryConfirmed -> stay quiet even with budget remaining.
+	ctrl.mu.Lock()
+	ctrl.teamwork.settleNudges = 0
+	ctrl.teamwork.snap.Tasks[0].Status = "blocked"
+	ctrl.mu.Unlock()
+	if _, handled := ctrl.onTeamworkBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onTeamworkBeforeSettle to stay quiet while a task is blocked")
+	}
+
+	ctrl.mu.Lock()
+	ctrl.teamwork.snap.Tasks[0].Status = "done"
+	ctrl.teamwork.victoryConfirmed = true
+	ctrl.mu.Unlock()
+	if _, handled := ctrl.onTeamworkBeforeSettle(context.Background(), completedEvt); handled {
+		t.Fatal("expected onTeamworkBeforeSettle to stay quiet after victoryConfirmed")
 	}
 }
 

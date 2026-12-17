@@ -79,7 +79,7 @@
       :notes
       ""
       :armedResume
-      false
+      true
       :pendingInput
       false
       :nudgeCount

@@ -299,6 +299,91 @@ func (c *Controller) startTeamworkWatchdog() {
 	}()
 }
 
+const maxTeamworkSettleNudges = 8
+
+// onTeamworkBeforeSettle prevents the /teamwork Sentinel from stopping with prose when no
+// orchestrator or worker is actively running and team_victory_audit has not yet confirmed completion.
+// µPi: /goal-level anti-early-stop hardening for /teamwork.
+func (c *Controller) onTeamworkBeforeSettle(_ context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, bool) {
+	if evt == nil || evt.Outcome != extension.AgentActivityCompleted {
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	c.mu.Lock()
+	if c.disposed || c.activeMode != "teamwork" || c.teamwork == nil || !c.teamwork.snap.Active || c.teamwork.victoryConfirmed {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	if c.teamwork.settleNudges >= maxTeamworkSettleNudges {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	orchID := c.teamwork.snap.OrchestratorID
+	origObj := c.teamwork.snap.OriginalObjective
+	if origObj == "" {
+		origObj = c.teamwork.snap.Objective
+	}
+	tasks := append([]coding.TeamTaskSnapshot(nil), c.teamwork.snap.Tasks...)
+	sess := c.sess
+	c.mu.Unlock()
+
+	hasOpenTasks := len(tasks) == 0
+	for _, t := range tasks {
+		if t.Status == "blocked" {
+			return extension.AgentBeforeSettleEventResult{}, false
+		}
+		if t.Status != "done" {
+			hasOpenTasks = true
+		}
+	}
+
+	orchAlive := false
+	orchRunning := false
+	if sess != nil && sess.BackgroundJobs() != nil && orchID != "" {
+		if job, found := sess.BackgroundJobs().Get(orchID); found && !job.Status.IsTerminal() {
+			orchAlive = true
+			orchRunning = job.Status == jobs.StatusRunning
+		}
+		if mgr := subagents.ForSession(sess); mgr != nil && orchAlive && (orchRunning || mgr.HasRunningDescendants(orchID)) {
+			// Orchestrator or worker descendants are actively running; Sentinel should wait for notifications.
+			return extension.AgentBeforeSettleEventResult{}, false
+		}
+	}
+
+	c.mu.Lock()
+	if c.disposed || c.activeMode != "teamwork" || c.teamwork == nil || !c.teamwork.snap.Active || c.teamwork.victoryConfirmed || c.teamwork.settleNudges >= maxTeamworkSettleNudges {
+		c.mu.Unlock()
+		return extension.AgentBeforeSettleEventResult{}, false
+	}
+	c.teamwork.settleNudges++
+	nudgeNum := c.teamwork.settleNudges
+	c.mu.Unlock()
+
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "[/teamwork continuation — check %d/%d]\n", nudgeNum, maxTeamworkSettleNudges)
+	fmt.Fprintf(&msg, "The /teamwork run is NOT complete yet because team_victory_audit has not confirmed completion.\nOriginal Objective (immutable): %s\n", origObj)
+	switch {
+	case !hasOpenTasks:
+		msg.WriteString("Status: all board tasks are marked done, and no orchestrator/workers are actively running. Call team_victory_audit now to verify the work and conclude /teamwork.")
+	case !orchAlive:
+		msg.WriteString("Status: no live orchestrator is running and open tasks remain. Inspect team_task_list and restart or invoke the orchestrator to complete the remaining work.")
+	default:
+		msg.WriteString("Status: the orchestrator is idle with 0 running workers while open tasks remain. Send a wake-up message via send_message to keep the orchestrator executing until all tasks are verified.")
+	}
+
+	cont := true
+	drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
+	drafts = append(drafts, extension.SessionBoundaryDraft{
+		Type:       extension.SessionBoundaryDraftCustomMessage,
+		CustomType: "micropi-teamwork-continue",
+		Content:    msg.String(),
+		Display:    false,
+	})
+	return extension.AgentBeforeSettleEventResult{
+		Entries:  &drafts,
+		Continue: &cont,
+	}, true
+}
+
 // watchdogTick returns true when the watchdog loop should terminate cleanly.
 func (c *Controller) watchdogTick(ctx context.Context) bool {
 	if c.sess == nil || c.sess.BackgroundJobs() == nil {
@@ -390,12 +475,13 @@ func (c *Controller) watchdogTick(ctx context.Context) bool {
 	}
 	c.mu.Unlock()
 
-	// µPi: when the Orchestrator sits idle with zero running workers, send a gentle one-time wake-up
-	// nudge after one heartbeat interval instead of waiting StallSec (300s) to kill/restart it.
+	// µPi: when the Orchestrator sits idle with zero running workers, send wake-up nudges
+	// after one heartbeat interval and repeat every 2 heartbeats until progress resumes or StallSec triggers restart.
+	nudgeCooldown := time.Duration(heartbeatSec*2) * time.Second
 	if orchAlive && job.Status == jobs.StatusIdle &&
 		time.Since(lastProgress) >= time.Duration(heartbeatSec)*time.Second &&
 		time.Since(lastProgress) < time.Duration(stallSec)*time.Second &&
-		!idleNudgedAt.After(lastProgress) {
+		(idleNudgedAt.IsZero() || time.Since(idleNudgedAt) >= nudgeCooldown) {
 		if hasOpenTasks {
 			_ = c.nudgeTeamworkOrchestrator("")
 		} else {

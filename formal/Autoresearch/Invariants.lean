@@ -1371,24 +1371,28 @@ arriving while the mode is off still arms — "armed after re-entry" is
 reachable and A3 must treat it as such. -/
 theorem armedResume_of_step {s : State} {e : Event} {s' : State}
     (h : step s e s') (hna : s.armedResume = false) (ha : s'.armedResume = true) :
-    (∃ dir cap, e = .InitExperiment dir cap) ∨
+    (∃ goal, e = .StartAutoresearch goal) ∨
+      (∃ dir cap, e = .InitExperiment dir cap) ∨
       (∃ runId, e = .RunExperiment runId) ∨
       (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-      (∃ runId st j, e = .LogExperiment runId st j) := by
+      (∃ runId st j, e = .LogExperiment runId st j) ∨
+      (∃ body, e = .UpdateNotes body) := by
   have hnf : ¬s.armedResume = true :=
     fun h => by rw [hna] at h; exact absurd h (by decide)
   cases e with
-  | StartAutoresearch goal => obtain ⟨_, rfl⟩ := h; exact absurd ha hnf
-  | InitExperiment dir cap => obtain ⟨_, rfl⟩ := h; exact Or.inl ⟨dir, cap, rfl⟩
+  | StartAutoresearch goal => obtain ⟨_, rfl⟩ := h; exact Or.inl ⟨goal, rfl⟩
+  | InitExperiment dir cap => obtain ⟨_, rfl⟩ := h; exact Or.inr (Or.inl ⟨dir, cap, rfl⟩)
   | NewSegment baseline => obtain ⟨_, rfl⟩ := h; exact absurd ha hnf
-  | RunExperiment runId => obtain ⟨_, rfl⟩ := h; exact Or.inr (Or.inl ⟨runId, rfl⟩)
+  | RunExperiment runId => obtain ⟨_, rfl⟩ := h; exact Or.inr (Or.inr (Or.inl ⟨runId, rfl⟩))
   | RunComplete runId exitCode parsedMetric =>
       obtain ⟨_, rfl⟩ := h
-      exact Or.inr (Or.inr (Or.inl ⟨runId, exitCode, parsedMetric, rfl⟩))
+      exact Or.inr (Or.inr (Or.inr (Or.inl ⟨runId, exitCode, parsedMetric, rfl⟩)))
   | LogExperiment runId status justification =>
       obtain ⟨_, rfl⟩ := h
-      exact Or.inr (Or.inr (Or.inr ⟨runId, status, justification, rfl⟩))
-  | UpdateNotes body => obtain ⟨_, rfl⟩ := h; exact absurd ha hnf
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨runId, status, justification, rfl⟩))))
+  | UpdateNotes body =>
+      obtain ⟨_, rfl⟩ := h
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨body, rfl⟩))))
   | ContinueLoop =>
       obtain ⟨_, rfl⟩ := h
       have hf : (continueLoopEffect s).armedResume = false := rfl
@@ -2021,11 +2025,13 @@ example : happyS5.armedResume = true := continueLoopGuard_armed (s := happyS5) (
 example : saS2.armedResume = false := continueLoopEffect_disarms saS1
 example : continueLoopGuard saS2 = false :=
   continueLoopGuard_false_of_not_armed saS2 (by decide)
-example : (∃ dir cap, (.InitExperiment .Lower (some 5) : Event) = .InitExperiment dir cap) ∨
-    (∃ runId, (.InitExperiment .Lower (some 5) : Event) = .RunExperiment runId) ∨
-    (∃ runId ec pm, (.InitExperiment .Lower (some 5) : Event) = .RunComplete runId ec pm) ∨
-    (∃ runId st j, (.InitExperiment .Lower (some 5) : Event) = .LogExperiment runId st j) :=
-  armedResume_of_step (s := happyS1) (e := .InitExperiment .Lower (some 5)) (s' := happyS2)
+example : (∃ goal, (.StartAutoresearch "minimize val_bpb" : Event) = .StartAutoresearch goal) ∨
+    (∃ dir cap, (.StartAutoresearch "minimize val_bpb" : Event) = .InitExperiment dir cap) ∨
+    (∃ runId, (.StartAutoresearch "minimize val_bpb" : Event) = .RunExperiment runId) ∨
+    (∃ runId ec pm, (.StartAutoresearch "minimize val_bpb" : Event) = .RunComplete runId ec pm) ∨
+    (∃ runId st j, (.StartAutoresearch "minimize val_bpb" : Event) = .LogExperiment runId st j) ∨
+    (∃ body, (.StartAutoresearch "minimize val_bpb" : Event) = .UpdateNotes body) :=
+  armedResume_of_step (s := happyS0) (e := .StartAutoresearch "minimize val_bpb") (s' := happyS1)
     ⟨by decide, rfl⟩ (by decide) (by decide)
 
 /-- Baseline single writer (AR-BASELINE-STABLE): NewSegment writes it; every

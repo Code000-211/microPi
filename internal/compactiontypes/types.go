@@ -20,6 +20,8 @@ type CompactionSettings struct {
 	KeepRecentTokens int  `json:"keepRecentTokens"` // tokens to keep from recent history; default 20000
 	// MaxContextTokens also caps the threshold, whatever the window; 0 is no cap (µPi compaction.ts maxContextTokens, default 128000).
 	MaxContextTokens int `json:"maxContextTokens,omitempty"`
+	// µPi: MaxContextPercent caps the threshold as a percentage (1..100) of the active model's context window; 0 is unset.
+	MaxContextPercent int `json:"maxContextPercent,omitempty"`
 	// SummaryMaxTokens is the output cap of the summary (a split turn's prefix summary gets half); 0 derives it from ReserveTokens (µPi
 	// compaction.ts summaryMaxTokens).
 	SummaryMaxTokens int `json:"summaryMaxTokens,omitempty"`

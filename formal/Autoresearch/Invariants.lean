@@ -609,7 +609,7 @@ theorem pendingRunCount_logExperimentEffect_le (s : State) (runId : String)
     (fun y _ _ => by intro h; cases h)
 
 /-- SINGLE-STEP AR-ONE-PENDING: `step` preserves at-most-one Pending run.
-`InitExperiment` can only drop Pending runs (abandon path, note 12/15);
+`InitExperiment` can only drop Pending runs (abandon path, note 15);
 `RunExperiment` is guard-blocked while one is in flight (D1 hardening);
 `RunComplete`/`LogExperiment` move a run out of Pending; every other event
 leaves the run list untouched. A3 lifts this over `StepStar`. -/

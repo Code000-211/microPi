@@ -483,7 +483,7 @@ def startAutoresearchEffect (s : State) (goal : String) : State :=
     goal := goal
     orchestrator := { s.orchestrator with teamworkActive := false, swarmActive := false } }
 
-/-- init_experiment (note 5, 9, 12): direction + cap rewritten (cap re-supply
+/-- init_experiment (note 5, 9, 15): direction + cap rewritten (cap re-supply
 rule), resume armed, nudge budget refreshed, Pending runs abandoned
 (init-experiment.ts:118), and a Session record appended when the current
 branch has no open session (one open per branch, note 6). -/

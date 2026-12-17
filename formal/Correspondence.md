@@ -430,7 +430,7 @@ effects :480-564, `stepCase` :571, `step` :602. Trace relation `StepStar`
 Cross-checked against Model.lean notes 1–15 (Model.lean:57-162); the note number
 is given for each item. Iter-2 hardenings (A1 recovery) are 2–4; the D1/D2/D3
 hardenings (notes 3/4/6) are 5–7, completing the notes 1–15 coverage; item 19 is
-the Compose.lean header doc-drift (A5-owned).
+the Compose.lean header doc-drift (A5-owned; fixed in A6).
 
 1. CAP BOUND IS LOG-GATE FORM ONLY (note 5). The unconditional claim "logged runs
    per segment <= maxIterations" is UNPROVABLE: the cap re-supply rule (OMP keeps
@@ -529,13 +529,16 @@ the Compose.lean header doc-drift (A5-owned).
     (tools/update-notes.ts), per-run timeout (bounds one run, not the loop),
     wall-clock/cost arithmetic, branch-name allocator (git.ts:187-207; B1
     environment).
-19. COMPOSE.LEAN HEADER DOC-DRIFT (doc-only, fix pending; A5-owned).
-    Compose.lean's header cites two theorem ids that do not exist in the file:
-    `AR_SWARM_COMPOSE_SWARM_INV` (:47; real names: `cSwarmInv_preserved` :198 /
-    `cSwarmInv_reachable` :221) and `AR_SWARM_COMPOSE_INNER_BOARD_ISOLATION`
-    (:59; real names: `cStep_inner_board_eq` :283 / `CInnerStar_board_eq`
-    :343). Doc-only drift — the properties it describes are proved under the
-    real names (§10.4); the header fix is deferred to the A5 owner.
+19. COMPOSE.LEAN HEADER DOC-DRIFT (doc-only; FIXED in A6 — kept as history).
+    Compose.lean's header had cited two theorem ids that did not exist in the
+    file: `AR_SWARM_COMPOSE_SWARM_INV` (old header :47; real names:
+    `cSwarmInv_preserved` :199 / `cSwarmInv_reachable` :222) and
+    `AR_SWARM_COMPOSE_INNER_BOARD_ISOLATION` (old header :59; real names:
+    `cStep_inner_board_eq` :284 / `CInnerStar_board_eq` :344). Doc-only drift —
+    the properties it describes are proved under the real names (§10.4). The
+    header was fixed in A6: it now cites the real names (the A6 header rewrite
+    also shifted every theorem line in the file by +1; the §10.4 anchors and
+    the real-name lines above reflect the post-A6 numbering).
 
 A0 anchor-table quirks (unreachable `onActiveBranch` guard, OMP_AUTORESEARCH_DB_DIR
 divergence, stale `baseline_warning`, duplicated branch readers): recorded in the
@@ -582,13 +585,13 @@ projection.
 
 | Property | Lean theorem(s) (Compose.lean) | Scope / caveat |
 |---|---|---|
-| SwarmInv on the composed board | `cSwarmInv_preserved` (:198), `cSwarmInv_reachable` (:221) | board component only; the lineage list plays no role (payload-opacity) |
-| Unique unit ids along a composed trace | `AR_SWARM_COMPOSE_UNIQUE_IDS` (:232) | corollary of `cSwarmInv_reachable`; the opaque lineage handles never collide |
-| Bounded concurrency | `AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY` (:240) | lifted form of SwarmBoundedConcurrency (caveat above) |
-| Mode exclusivity (no composed event activates Teamwork) | `AR_SWARM_COMPOSE_MODE_EXCLUSIVITY` (:250) | board component |
-| Inner/outer isolation | `cStep_inner_board_eq` (:283), `cStep_swarm_lineages_eq` (:279), `CInnerStar_board_eq` (:343) | structural from `cStep` |
-| Done-metric payload | `AR_SWARM_COMPOSE_DONE_METRIC` (:310), `AR_SWARM_COMPOSE_PAYLOAD_STRING` (:323) | payload pinned to the AR_BEST_METRIC fold at reachable endpoints; Done extraction deferred to the Go wiring |
-| Per-lineage cap intact under unit-hood | `AR_SWARM_COMPOSE_CAP_INTACT` (:391) | inner-trace scoped: the log-gate property of the lineage's own `CInnerStar` trace; the board never enters the statement |
+| SwarmInv on the composed board | `cSwarmInv_preserved` (:199), `cSwarmInv_reachable` (:222) | board component only; the lineage list plays no role (payload-opacity) |
+| Unique unit ids along a composed trace | `AR_SWARM_COMPOSE_UNIQUE_IDS` (:233) | corollary of `cSwarmInv_reachable`; the opaque lineage handles never collide |
+| Bounded concurrency | `AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY` (:241) | lifted form of SwarmBoundedConcurrency (caveat above) |
+| Mode exclusivity (no composed event activates Teamwork) | `AR_SWARM_COMPOSE_MODE_EXCLUSIVITY` (:251) | board component |
+| Inner/outer isolation | `cStep_inner_board_eq` (:284), `cStep_swarm_lineages_eq` (:280), `CInnerStar_board_eq` (:344) | structural from `cStep` |
+| Done-metric payload | `AR_SWARM_COMPOSE_DONE_METRIC` (:311), `AR_SWARM_COMPOSE_PAYLOAD_STRING` (:324) | payload pinned to the AR_BEST_METRIC fold at reachable endpoints; Done extraction deferred to the Go wiring |
+| Per-lineage cap intact under unit-hood | `AR_SWARM_COMPOSE_CAP_INTACT` (:392) | inner-trace scoped: the log-gate property of the lineage's own `CInnerStar` trace; the board never enters the statement |
 
 ## 11. Hub ('Hardened wait'): wait/scoped-wait/claim ↔ Lean ↔ Go ↔ tests
 

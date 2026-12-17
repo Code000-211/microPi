@@ -15,7 +15,10 @@ func TestClaimAddressedIndependentOfReportGate(t *testing.T) {
 	// sub7's own session job carries a pending report it cannot claim (ParentID "" belongs to
 	// root) plus a hub message addressed to sub7.
 	sub := mgr.Add(JobSpec{Kind: KindSubagent, Role: "worker", Command: "sub7 session", Deliver: func(HubMessage) error { return nil }}, time.Now())
-	sub.Update(func(j *Job) { j.PendingReport = "child turn report" })
+	sub.Update(func(j *Job) {
+		j.PendingReport = "child turn report"
+		j.Tail = "sub7 session tail"
+	})
 	msg, err := mgr.SendMessage(RootAgentID, sub.Job.ID, "hello sub7")
 	if err != nil {
 		t.Fatalf("SendMessage(root->sub7): %v", err)
@@ -28,9 +31,15 @@ func TestClaimAddressedIndependentOfReportGate(t *testing.T) {
 	if len(ended[0].PendingAddressed) != 1 || ended[0].PendingAddressed[0].ID != msg.ID {
 		t.Fatalf("claimed addressed entries = %+v, want [%+v]", ended[0].PendingAddressed, msg)
 	}
+	// µPi: 'Hardened wait' M3 MAJOR-1: an addressed-only claim must not carry the unclaimed
+	// report body (or tail) into the caller's snapshot; rendering it there would disclose a
+	// report that is still pending for its rightful audience.
+	if ended[0].PendingReport != "" || ended[0].Tail != "" {
+		t.Fatalf("addressed-only claim carried the unclaimed report/tail: PendingReport=%q Tail=%q", ended[0].PendingReport, ended[0].Tail)
+	}
 	// The report outside the audience stays pending for its rightful audience (root).
-	if snap, ok := mgr.Get(sub.Job.ID); !ok || snap.PendingReport != "child turn report" {
-		t.Fatalf("unclaimable report was consumed: %+v", snap)
+	if snap, ok := mgr.Get(sub.Job.ID); !ok || snap.PendingReport != "child turn report" || snap.Tail != "sub7 session tail" {
+		t.Fatalf("unclaimable report/tail was consumed by the addressed-only claim: %+v", snap)
 	}
 	outcome, ended = mgr.WaitAndTakeUnreportedScoped(t.Context(), 0, ReportedWait, "", nil)
 	if outcome != OutcomeEnded || len(ended) != 1 || ended[0].PendingReport != "child turn report" {
@@ -66,6 +75,48 @@ func TestSendMessageDeliverErrorRollsBackAddressed(t *testing.T) {
 	}
 	if snap, ok := mgr.Get(sub.Job.ID); !ok || len(snap.PendingAddressed) != 1 {
 		t.Fatalf("addressed entries after retry = %+v, want 1", snap)
+	}
+}
+
+// µPi: 'Hardened wait' F2, M3 MAJOR-2. Rollback of a failed delivery removes the addressed
+// entry by its unique message ID, not the slice tail: a concurrent send appended after the
+// failed one must not be removed, and the failed message must not leave a ghost entry.
+func TestSendMessageConcurrentRollbackRemovesByID(t *testing.T) {
+	mgr := NewManager()
+	deliverStarted := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce bool
+	sub := mgr.Add(JobSpec{Kind: KindSubagent, Role: "worker", Command: "sub session", Deliver: func(msg HubMessage) error {
+		if msg.Body == "first" {
+			if !startedOnce {
+				startedOnce = true
+				close(deliverStarted)
+			}
+			<-release
+			return errors.New("inbox full")
+		}
+		return nil
+	}}, time.Now())
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := mgr.SendMessage(RootAgentID, sub.Job.ID, "first")
+		firstErr <- err
+	}()
+	<-deliverStarted // "first" is appended and in delivery; append order is fixed.
+	if _, err := mgr.SendMessage(RootAgentID, sub.Job.ID, "second"); err != nil {
+		t.Fatalf("concurrent SendMessage(second): %v", err)
+	}
+	close(release)
+	if err := <-firstErr; err == nil {
+		t.Fatal("SendMessage(first) with a failing Deliver must return the delivery error")
+	}
+
+	// The failed "first" entry is gone; the concurrently appended "second" entry survives
+	// (a tail-only rollback would have removed "second" and left a ghost "first").
+	snap, ok := mgr.Get(sub.Job.ID)
+	if !ok || len(snap.PendingAddressed) != 1 || snap.PendingAddressed[0].Body != "second" {
+		t.Fatalf("addressed entries after failed first delivery = %+v, want exactly the \"second\" entry", snap.PendingAddressed)
 	}
 }
 

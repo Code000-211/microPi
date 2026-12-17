@@ -124,7 +124,11 @@ func (t *WaitTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 			for _, msg := range j.PendingAddressed {
 				msgBlocks = append(msgBlocks, fmt.Sprintf("Message from %s (hub):\n%s", msg.From, msg.Body))
 			}
-			if j.Status.IsTerminal() || j.PendingReport != "" || j.Tail != "" {
+			// µPi: 'Hardened wait' M3 MAJOR-1: only jobs whose report this take actually
+			// claimed render a report block. An addressed-only claim on a job whose report is
+			// still pending for another audience must not surface it: the snapshot already
+			// blanks PendingReport/Tail, and an unclaimed terminal job has no report to render.
+			if j.ReportedBy != "" && (j.Status.IsTerminal() || j.PendingReport != "" || j.Tail != "") {
 				reportJobs = append(reportJobs, j)
 			}
 		}
@@ -168,9 +172,9 @@ func (t *WaitTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 				}
 				var msg string
 				if len(messaged) == 1 {
-					msg = fmt.Sprintf("Nothing to wait for: no background job is running. The report of %s came as its own message just now.", strings.Join(named, ", "))
+					msg = fmt.Sprintf("Nothing to wait for: none of your background jobs is running. The report of %s came as its own message just now.", strings.Join(named, ", "))
 				} else {
-					msg = fmt.Sprintf("Nothing to wait for: no background job is running. The reports of %s came as their own messages just now.", strings.Join(named, ", "))
+					msg = fmt.Sprintf("Nothing to wait for: none of your background jobs is running. The reports of %s came as their own messages just now.", strings.Join(named, ", "))
 				}
 				return agent.AgentToolResult{
 					Content: []ai.ToolResultMessageContent{ai.TextContent{Text: msg}},
@@ -178,8 +182,11 @@ func (t *WaitTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 				}, nil
 			}
 		}
+		// µPi: 'Hardened wait' M3 MINOR-3: owner-scoped wording. This message is the root
+		// bare-wait path; root's own join excludes KindSubagent jobs (N4), so running
+		// subagents must not make "no background job is running" false.
 		return agent.AgentToolResult{
-			Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Nothing to wait for: no background job is running."}},
+			Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Nothing to wait for: none of your background jobs is running. Subagents run in their own sessions: pass one to on to watch its work."}},
 			Details: map[string]any{"jobs": []string{}},
 		}, nil
 	}
@@ -282,8 +289,11 @@ func (t *WaitTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 				continue
 			}
 		case jobs.OutcomeWoken:
+			// µPi: 'Hardened wait' M3 NIT-8: a woken wait with nothing claimed may have been
+			// woken by user input or by a hub message another parallel waiter of the same
+			// session already claimed; the text must not misattribute it to the user alone.
 			return agent.AgentToolResult{
-				Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Wait ended for a message from the user."}},
+				Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Wait ended for an incoming message (user input or a hub message)."}},
 				Details: map[string]any{"jobs": []string{}},
 			}, nil
 		case jobs.OutcomeEnded:

@@ -142,7 +142,7 @@ func TestWaitToolOutcomesAndLadder(t *testing.T) {
 			runtime.Gosched()
 		}
 		mgr.Wake()
-		if got := <-resCh; got != "Wait ended for a message from the user." {
+		if got := <-resCh; got != "Wait ended for an incoming message (user input or a hub message)." {
 			t.Fatalf("woken text = %q", got)
 		}
 	})
@@ -292,7 +292,7 @@ func TestWaitToolConcurrentWaitersNoSpuriousTimeout(t *testing.T) {
 			if strings.Contains(r.text, h.Job.ID) {
 				gotReport++
 			}
-			if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+			if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 				gotNothing++
 			}
 		}
@@ -450,7 +450,7 @@ func TestWaitToolParallelTOCTOUNoSleepStress(t *testing.T) {
 			if strings.Contains(r.text, h.Job.ID) {
 				gotReport++
 			}
-			if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+			if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 				gotNothing++
 			}
 		}
@@ -518,7 +518,7 @@ func TestWaitToolRaceWithJobReporterTakeUnreportedNoSleep(t *testing.T) {
 			if strings.Contains(r.text, "No background job ended within") {
 				t.Fatalf("round %d caller %d spurious timeout: %q", i, idx, r.text)
 			}
-			if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+			if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 				if reporterClaimed.Load() && !strings.Contains(r.text, "came as its own message just now") {
 					t.Fatalf("round %d caller %d missing ReportedMessage notice: %q", i, idx, r.text)
 				}
@@ -640,7 +640,7 @@ func TestWaitToolSubagentIdleNotifyParent(t *testing.T) {
 				if strings.Contains(r.text, "turn done") {
 					gotReport++
 				}
-				if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+				if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 					gotNothing++
 				}
 			}

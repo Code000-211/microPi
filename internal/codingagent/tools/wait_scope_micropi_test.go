@@ -294,3 +294,194 @@ func TestWaitScopeTimeoutNamesScopeAndSplitsReported(t *testing.T) {
 		}
 	}
 }
+
+// µPi: 'Hardened wait' M3 MAJOR-1. In the D6 parent scenario the child's turn report is an
+// addressed message on the parent's own hub job while the parent's session job carries an
+// unclaimable pending report: the parent's woken scoped wait must render only the addressed
+// message, never the unclaimed report body, and root must later claim the report with its
+// body intact.
+func TestWaitScopeAddressedClaimDoesNotLeakUnclaimedReport(t *testing.T) {
+	mgr := jobs.NewManager()
+	parent := mgr.Add(jobs.JobSpec{Kind: jobs.KindSubagent, Role: "Orchestrator", Command: "orch session", Deliver: func(jobs.HubMessage) error { return nil }}, time.Now())
+	child := mgr.Add(jobs.JobSpec{Kind: jobs.KindSubagent, Role: "Researcher", Command: "child session", ParentID: parent.Job.ID}, time.Now())
+	// The parent's session job carries a pending report routed to root: the parent (owner =
+	// its own hub job ID) cannot claim it, so an addressed claim on the job is addressed-only.
+	parent.Update(func(j *jobs.Job) { j.PendingReport = "root-bound report body" })
+
+	wt := CreateWaitTool(&WaitToolOptions{BackgroundJobs: mgr, AgentID: parent.Job.ID})
+	params := json.RawMessage(fmt.Sprintf(`{"on":[%q]}`, child.Job.ID))
+
+	type resPair struct {
+		text string
+		err  error
+	}
+	ch := make(chan resPair, 1)
+	go func() {
+		res, err := wt.Execute(context.Background(), "w", params, nil)
+		ch <- resPair{text: res.Text(), err: err}
+	}()
+	for !mgr.HasWaiters() {
+		runtime.Gosched()
+	}
+	if _, err := mgr.SendMessage(child.Job.ID, parent.Job.ID, "child turn report body"); err != nil {
+		t.Fatalf("SendMessage(child->parent): %v", err)
+	}
+	select {
+	case rp := <-ch:
+		if rp.err != nil {
+			t.Fatalf("WaitTool err: %v", rp.err)
+		}
+		if !strings.Contains(rp.text, "child turn report body") {
+			t.Fatalf("WaitTool result = %q, want the addressed message body", rp.text)
+		}
+		if strings.Contains(rp.text, "root-bound report body") {
+			t.Fatalf("WaitTool result leaked the unclaimed report body: %q", rp.text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("addressed message did not wake the parent's scoped wait")
+	}
+	// Root claims the still-pending report later, with its body intact.
+	ended := mgr.TakeUnreported(jobs.ReportedWait)
+	var found bool
+	for _, j := range ended {
+		if j.ID == parent.Job.ID && j.PendingReport == "root-bound report body" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("root take = %+v, want the parent job's pending report with its body", ended)
+	}
+}
+
+// µPi: 'Hardened wait' D7, M3 MINOR-5. The ladder scope-filter hold branch: once a rung has
+// aged past waitLadderReset, a later wait only re-holds it when its scope still overlaps the
+// jobs the rung waited on. A non-overlapping scope must drop the rung (idle state cleared,
+// rung not advanced); an overlapping scope must hold it (next rung).
+func TestWaitScopeLadderHoldNeedsScopedOverlap(t *testing.T) {
+	origLadder := WaitLadder
+	origReset := waitLadderReset
+	t.Cleanup(func() { WaitLadder = origLadder; waitLadderReset = origReset })
+	WaitLadder = [3]time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond}
+	// Age every rung immediately so the hold can only come from the scope-overlap loop.
+	waitLadderReset = 0
+
+	mgr := jobs.NewManager()
+	x := mgr.Add(jobs.JobSpec{Command: "x", ParentID: "sub7"}, time.Now())
+	mgr.Add(jobs.JobSpec{Command: "y", ParentID: "sub7"}, time.Now())
+	dead := mgr.Add(jobs.JobSpec{Command: "dead", ParentID: "sub7"}, time.Now())
+	code := 0
+	dead.End(jobs.StatusDone, &code, "done")
+	mgr.TakeUnreported(jobs.ReportedWait)
+
+	wt8 := CreateWaitTool(&WaitToolOptions{BackgroundJobs: mgr, AgentID: "sub8"})
+	onX := json.RawMessage(fmt.Sprintf(`{"on":[%q]}`, x.Job.ID))
+	onDead := json.RawMessage(fmt.Sprintf(`{"on":[%q]}`, dead.Job.ID))
+
+	// Rung 0: a genuine timeout on x records the ladder state for [x].
+	if res, err := wt8.Execute(context.Background(), "w1", onX, nil); err != nil {
+		t.Fatalf("wait 1 err: %v", err)
+	} else if !strings.Contains(res.Text(), "No background job ended within") {
+		t.Fatalf("wait 1 text = %q, want a genuine scoped timeout", res.Text())
+	}
+
+	// Negative: a wait whose scope holds no live event returns immediately; the aged rung is
+	// not held (no overlap) and no ladder state survives.
+	if res, err := wt8.Execute(context.Background(), "w2", onDead, nil); err != nil {
+		t.Fatalf("wait 2 err: %v", err)
+	} else if !strings.Contains(res.Text(), "Nothing to wait for") {
+		t.Fatalf("wait 2 text = %q, want an immediate honest return", res.Text())
+	}
+	wt8.mu.Lock()
+	idle := wt8.idle
+	wt8.mu.Unlock()
+	if idle != nil {
+		t.Fatalf("WaitLadder state = %+v after a non-overlapping immediate wait, want nil (rung not held)", idle)
+	}
+
+	// Re-arm the rung on x, then wait on x again: the overlap holds the aged rung and the
+	// next wait runs on rung 1 (the back-to-back-waits notice is rung >= 1).
+	if res, err := wt8.Execute(context.Background(), "w3", onX, nil); err != nil {
+		t.Fatalf("wait 3 err: %v", err)
+	} else if !strings.Contains(res.Text(), "No background job ended within") {
+		t.Fatalf("wait 3 text = %q, want a genuine scoped timeout", res.Text())
+	}
+	res4, err := wt8.Execute(context.Background(), "w4", onX, nil)
+	if err != nil {
+		t.Fatalf("wait 4 err: %v", err)
+	}
+	if !strings.Contains(res4.Text(), "back-to-back waits") {
+		t.Fatalf("wait 4 text = %q, want the rung-1 back-to-back notice (overlap must hold the aged rung)", res4.Text())
+	}
+	wt8.mu.Lock()
+	idle = wt8.idle
+	wt8.mu.Unlock()
+	if idle == nil || idle.rung != 1 {
+		t.Fatalf("WaitLadder state = %+v, want rung 1 held by the scope overlap", idle)
+	}
+}
+
+// µPi: 'Hardened wait' M3 NIT-8. Two parallel scoped waiters of one session woken by an
+// addressed hub message: one claims the message, the other returns the woken text, which must
+// not misattribute the wake to the user alone.
+func TestWaitScopeParallelWokenAttribution(t *testing.T) {
+	mgr := jobs.NewManager()
+	bg := mgr.Add(jobs.JobSpec{Command: "build", ParentID: "sub7"}, time.Now())
+	sub := mgr.Add(jobs.JobSpec{Kind: jobs.KindSubagent, Role: "worker", Command: "sub session", Deliver: func(jobs.HubMessage) error { return nil }}, time.Now())
+	wtA := CreateWaitTool(&WaitToolOptions{BackgroundJobs: mgr, AgentID: sub.Job.ID})
+	wtB := CreateWaitTool(&WaitToolOptions{BackgroundJobs: mgr, AgentID: sub.Job.ID})
+	params := json.RawMessage(fmt.Sprintf(`{"on":[%q]}`, bg.Job.ID))
+
+	type resPair struct {
+		text string
+		err  error
+	}
+	chA := make(chan resPair, 1)
+	chB := make(chan resPair, 1)
+	go func() {
+		res, err := wtA.Execute(context.Background(), "w-a", params, nil)
+		chA <- resPair{text: res.Text(), err: err}
+	}()
+	for !mgr.HasWaiters() {
+		runtime.Gosched()
+	}
+	go func() {
+		res, err := wtB.Execute(context.Background(), "w-b", params, nil)
+		chB <- resPair{text: res.Text(), err: err}
+	}()
+	// Both waiters must be parked before the message: an addressed entry claimed before
+	// wtB registers would leave it parked on the still-running job instead of woken.
+	for mgr.WaiterCount() < 2 {
+		runtime.Gosched()
+	}
+	if _, err := mgr.SendMessage(jobs.RootAgentID, sub.Job.ID, "parallel attribution probe"); err != nil {
+		t.Fatalf("SendMessage(root->sub): %v", err)
+	}
+
+	var texts []string
+	for i, ch := range []chan resPair{chA, chB} {
+		select {
+		case rp := <-ch:
+			if rp.err != nil {
+				t.Fatalf("waiter %d err: %v", i, rp.err)
+			}
+			texts = append(texts, rp.text)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("waiter %d never returned after the addressed wake", i)
+		}
+	}
+	var sawMessage, sawWoken bool
+	for _, text := range texts {
+		if strings.Contains(text, "parallel attribution probe") {
+			sawMessage = true
+		}
+		if strings.Contains(text, "Wait ended for an incoming message (user input or a hub message).") {
+			sawWoken = true
+		}
+		if strings.Contains(text, "message from the user") {
+			t.Fatalf("wait result misattributes the hub wake to the user: %q", text)
+		}
+	}
+	if !sawMessage || !sawWoken {
+		t.Fatalf("wait results = %q, want one with the claimed message and one woken attribution", texts)
+	}
+}

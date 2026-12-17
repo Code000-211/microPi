@@ -514,6 +514,14 @@ func (m *Manager) claimUnreportedLocked(by ReportedBy, owner string, scope JobSc
 			j.ReportedBy = by
 			j.PendingReport = ""
 			snap.ReportedBy = by
+		} else {
+			// µPi: 'Hardened wait' M3 MAJOR-1: an addressed-only claim must not carry the
+			// unclaimed report body into the caller's result: the report is still pending for
+			// its rightful audience, and rendering it here would disclose it early (the D6
+			// parent scenario: a child's turn report to a subagent parent). The live job keeps
+			// its PendingReport and Tail untouched.
+			snap.PendingReport = ""
+			snap.Tail = ""
 		}
 		out = append(out, snap)
 	}
@@ -584,6 +592,13 @@ func (m *Manager) HasWaiters() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.waiters) > 0
+}
+
+// WaiterCount reports how many wait calls are currently blocked on jobs.
+func (m *Manager) WaiterCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.waiters)
 }
 
 // WaitForEnd blocks until a job ends or a subagent posts a parent report (plus JobSettleWindow if more are still running),

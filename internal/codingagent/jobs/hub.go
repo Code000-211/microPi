@@ -203,11 +203,16 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 	m.mu.Unlock()
 
 	if err := spec.Deliver(msg); err != nil {
-		// µPi: 'Hardened wait' F2: roll back the addressed entry when inbox delivery
-		// fails, so no claimable entry outlives a message that was never delivered.
+		// µPi: 'Hardened wait' F2 (M3 MAJOR-2): roll back the addressed entry by its unique
+		// message ID, not the slice tail: a concurrent send may have appended its entry after
+		// this one while this delivery was in flight, and a tail-only rollback would remove
+		// the wrong entry and leave a ghost claimable for the failed message.
 		m.mu.Lock()
-		if n := len(target.PendingAddressed); n > 0 && target.PendingAddressed[n-1].ID == msg.ID {
-			target.PendingAddressed = target.PendingAddressed[:n-1]
+		for i, pending := range target.PendingAddressed {
+			if pending.ID == msg.ID {
+				target.PendingAddressed = append(target.PendingAddressed[:i], target.PendingAddressed[i+1:]...)
+				break
+			}
 		}
 		m.mu.Unlock()
 		return HubMessage{}, err

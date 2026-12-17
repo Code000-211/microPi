@@ -88,16 +88,28 @@ func TestChildTurnReportWakesSubagentParentScopedWait(t *testing.T) {
 	// parent via hub.SendMessage, which wakes the orchestrator's scoped waiter.
 	select {
 	case res := <-resCh:
-		if res.outcome != jobs.OutcomeEnded || len(res.ended) != 1 {
-			t.Fatalf("orchestrator scoped wait = (%q, %+v), want (ended, [orch job])", res.outcome, res.ended)
+		if res.outcome != jobs.OutcomeEnded {
+			t.Fatalf("orchestrator scoped wait = (%q, %+v), want ended", res.outcome, res.ended)
 		}
-		if res.ended[0].ID != orch.ID {
-			t.Fatalf("claimed job = %q, want the orchestrator job %q", res.ended[0].ID, orch.ID)
+		// µPi: 'Hardened wait' M3 MINOR-6b: the child's job may go terminal before the final
+		// take, so its (root-routed, in-scope) report can ride the same claim and ended may
+		// hold 2 entries. Assert on the orchestrator's entry specifically instead of the slice
+		// length: it must be present, exactly once, carrying the child's addressed report.
+		var orchEntries int
+		var addressed []jobs.HubMessage
+		for i := range res.ended {
+			if res.ended[i].ID == orch.ID {
+				orchEntries++
+				addressed = res.ended[i].PendingAddressed
+			}
 		}
-		if len(res.ended[0].PendingAddressed) != 1 {
-			t.Fatalf("claimed addressed entries = %+v, want the child's turn report", res.ended[0].PendingAddressed)
+		if orchEntries != 1 {
+			t.Fatalf("claimed jobs = %+v, want the orchestrator job %q exactly once", res.ended, orch.ID)
 		}
-		got := res.ended[0].PendingAddressed[0]
+		if len(addressed) != 1 {
+			t.Fatalf("claimed addressed entries = %+v, want the child's turn report", addressed)
+		}
+		got := addressed[0]
 		if got.From != child.ID {
 			t.Fatalf("addressed entry From = %q, want the child %q", got.From, child.ID)
 		}

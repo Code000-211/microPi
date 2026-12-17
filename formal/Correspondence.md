@@ -37,7 +37,8 @@ lake env lean Explore.lean       # BOTH explorations (Teamwork + Swarm), exit 0
 6. **Every spec hardening is labeled** — §5 (HARDENING register).
 7. **Every deviation is labeled** — §6 register (teamwork + swarm 1–8);
    autoresearch deviations, Compose doc-drift and bounded-search limits:
-   §10.2–§10.4 (slice A7).
+   §10.2–§10.4 (slice A7); researcher-clause (Karpathy hardening) deviations:
+   §10.6 (slice G6).
 8. **All line anchors verified** — §8.
 9. **Zero sorry; build + explore exit 0** — §9.
 
@@ -201,6 +202,7 @@ every blocked call). The new background Lean checker
 | (k) OMP double-pending race (autoresearch D1) | `AR_ONE_PENDING` (Proofs.lean:186) + `atMostOnePending_of_step` (Invariants.lean:616) + demo traces dpS0..dpS5 (Model.lean) |
 | (l) OMP cross-branch clear (autoresearch D2) | `AR_BRANCH_SCOPED_CLEAR` (Proofs.lean:619) + `clear_preserves_other_sessions` (Invariants.lean:1223) + demo traces xbS0..xbS7 (Model.lean) |
 | (m) OMP unverified keep status (autoresearch D3) | `AR_KEEP_CLEAN` (Proofs.lean:362) + `AR_LOG_ONCE` (:208) + `logExperimentGuard_keep_clean` (Invariants.lean:501) + demo traces keepS0..keepS9 (Model.lean) |
+| (n) Cram incident class: unsurveyed escalation + blocking question (Karpathy researcher clause) | `AR_ESCALATION_SURVEYED` (Proofs.lean:887) guards the unsurveyed-escalation half model-side; the ask_question block is Go/tool-layer only (prompt/tool surface elided, Model.lean note 15) — no Lean witness by design (§10.5) |
 
 Severity note: (e) medium vs (g-2b) high for the same cap-bypass mechanism is
 reconciled inside BugLedger entry (e) (transient window vs unbounded-loop
@@ -635,6 +637,188 @@ projection.
 | Inner/outer isolation | `cStep_inner_board_eq` (:284), `cStep_swarm_lineages_eq` (:280), `CInnerStar_board_eq` (:344) | structural from `cStep` |
 | Done-metric payload | `AR_SWARM_COMPOSE_DONE_METRIC` (:311), `AR_SWARM_COMPOSE_PAYLOAD_STRING` (:324) | payload pinned to the AR_BEST_METRIC fold at reachable endpoints; Done extraction deferred to the Go wiring |
 | Per-lineage cap intact under unit-hood | `AR_SWARM_COMPOSE_CAP_INTACT` (:392) | inner-trace scoped: the log-gate property of the lineage's own `CInnerStar` trace; the board never enters the statement |
+
+### 10.5 Design philosophy (Karpathy ground truth)
+
+The researcher-clause milestone (plan slices L1–L4, G1–G5) hardens the
+*researcher* half of Karpathy's loop: the delivered comparator half froze the
+harness command, METRIC parser, keep-gate, one-pending, branch-scoped clear,
+caps and nudge budget; the cram incident (BugLedger (n)) showed a loop that
+plateaus in-space and then stops with an unsurveyed escalation plus a blocking
+`ask_question`. The six user-endorsed tenets map to the artifact as follows.
+
+Source pin: `karpathy/autoresearch`, default branch `master`, commit
+`228791fb499afffb54b46200aca536f79142f117` (pinned at G6 via `git ls-remote
+--symref https://github.com/karpathy/autoresearch HEAD`, whose recorded output
+— `ref: refs/heads/master<TAB>HEAD` plus the sha line — is kept at
+teamwork/logs/g6-pin-symref.log; replaces the deleted `/tmp/autoresearch`
+snapshot the Model.lean header cites — that cite is historical). The
+load-bearing
+clauses — three layers (frozen `prepare.py` protocol / open `train.py`
+hypothesis space / human-edited `program.md` org code), "NEVER STOP … do NOT
+pause to ask the human if you should continue", the plateau "think harder"
+repertoire, and the simplicity criterion — are quoted in the plan's Context
+section.
+
+| Tenet | Lean artifact | Go mechanism | Go test |
+|---|---|---|---|
+| 1. Freeze the protocol, not the object | Protocol is environment, never a modeled event; the measurement side is `Run.parsedMetric` + `MetricDirection` (Model.lean note 1); no event edits the harness command or eval set | `run_experiment` executes the fixed harness command; `parseAutoresearchMetrics` parses METRIC lines (`autoresearch_tools.go`) | `TestAutoresearchMetricParser`; the 35 fixtures pin the run/log state+event schema |
+| 2. The artifact is a hypothesis space, not a parameterization | By design NO `ResearchMove`/hypothesis-space event (plan "Out of scope"): mechanism edits are ordinary `RunExperiment`→`LogExperiment`→keep/discard iterations, indistinguishable at the model level | No new tool surface for "space edits"; the existing run/log tools carry them | `TestAutoresearchEffectTraces/happy path` (a mechanism edit logs exactly like a parameter edit) |
+| 3. Plateau is a stimulus, not a terminal | `plateauStreak` is derived from the ledger tail (no state field), `plateauThreshold = 3` documented deviation (note 16); `AR_PLATEAU_LEDGER_LOCAL` (Proofs.lean:998) proves LEDGER LOCALITY ONLY (the streak changes only via the LogExperiment keep-reset rule, NewSegment resets, every other event leaves it fixed — no StepStar/non-terminal corollary); the model's `continueLoopGuard` carries no plateau conjunct | `plateauStreak` (`autoresearch.go:197`) conditions ONLY `escalateGuard`; `onAutoresearchBeforeSettle` has no plateau branch | `TestAutoresearchBeforeSettleTable/"plateau is not terminal: armed continue at plateauStreak >= threshold"` (9dd180a2e); fixture `autoresearch-plateau-continue-ok` |
+| 4. Escalation is a surveyed artifact, not a question | `Escalate` event + `escalations` field, distinct from human `StopAutoresearch` (note 16); `AR_ESCALATION_SURVEYED` (Proofs.lean:887): at plateau the guard requires non-empty directions | `escalate` tool (`autoresearch_tools.go:682`), `escalateGuard`/`escalateEffect` (`autoresearch.go:384`/:534); `ask_question` blocked with a redirect while mode on (`checkAutoresearchAskQuestionToolCall`, `autoresearch.go:839`; `OnToolCall` wiring `extension.go:106`; reason constant `autoresearch.go:832`) | `TestAutoresearchEscalateTool`, `TestAutoresearchPlateauEscalation`, `TestAutoresearchAskQuestionBlock`; fixtures `autoresearch-escalation-unsurveyed-block` / `-surveyed-ok` |
+| 5. Keep/discard weighs complexity | `LogExperiment` gains the optional `justification` arg; `AR_KEEP_JUSTIFIED` (Proofs.lean:915); `AR_KEEP_CLEAN` re-proved under the extended conjunct | `logExperimentGuard` (`autoresearch.go:346`) + `autoresearchKeepJustificationOK` (:257): a non-improving keep needs a justification | fixtures `autoresearch-keep-unjustified-block` / `-keep-justified-ok` (the 120=120 tie pair); `TestAutoresearchLogExperimentTool` |
+| 6. Human edits the program, agent edits the artifact | Notes carry no invariant content: `UpdateNotes` guard/effect only (Model.lean) | `update_notes` tool + `append_idea` variant (`autoresearch_tools.go`); the researcher clause itself is µPi org-code: `autoresearchResearcherClause` (`autoresearch.go:1070`) injected into the start message (`autoresearchStartMessage`, :1084) and the continuation nudge (`autoresearchContinueNudge`, `autoresearch_loop.go:181`) | `TestAutoresearchUpdateNotesTool`, `TestAutoresearchAppendIdea`; doctrine: `TestAutoresearchResearcherDoctrine` |
+
+Doctrine notes (the clause text, `autoresearch.go:1070-1080`):
+
+- **NEVER STOP** (tenet 4's unattended half): the clause is carried verbatim in
+  the start message and every continuation nudge; `ask_question` is blocked at
+  the Controller layer while mode is on, with the redirect "write findings to
+  notes, record directions via escalate, or `/autoresearch off`" —
+  unattended semantics enforced at the tool layer, not hoped for (G4).
+- **Plateau as stimulus** with the five repertoire moves, all ordinary logged
+  experiments (no new event): re-read the in-scope files for new angles; read
+  the papers/docs they reference; combine previous near-misses from the notes;
+  try more radical architectural changes; decompose the goal into sub-metrics.
+- **Escalate-with-map is the only sanctioned stop**: the `escalate` tool takes a
+  `summary` of the stuck mechanism plus `directions` (the map); at plateau the
+  guard rejects an empty map (`AR_ESCALATION_SURVEYED`). Wording tension with
+  the mechanical caps: §10.6-8.
+- **Simplicity criterion**: equal-or-better with less code is a keep; a tiny
+  gain bought with a hack is not. Judgment stays prompt-side — the gate carries
+  only the decidable fragment (justification presence), no complexity proxy
+  (plan "Out of scope").
+- **ask_question block redirect**: the block reason itself carries the doctrine
+  (`autoresearchAskQuestionBlockReason`, `autoresearch.go:832`).
+
+The cram incident class this slice guards (BugLedger (n)): an unsurveyed
+escalation plus a blocking question. Model side: `AR_ESCALATION_SURVEYED`
+makes an escalation at plateau impossible without directions. Go side: the
+`ask_question` block removes the blocking-question stall (for the
+subagent-session hole in that block, §10.6-10a); the `escalate` tool gives
+the agent a sanctioned, non-blocking stop that carries a map — directions are
+required at plateau, the only place the guard demands them (§10.6-6).
+
+### 10.6 Deviations register — researcher clause (slice G6; gate origins G1–G5)
+
+Each entry: item, deviation, rationale, gate origin. Carried from the gate
+reviews (teamwork/GATE_STATUS.md); docs-only slice — every behavior below is
+as-built, nothing is changed here.
+
+1. **plateauThreshold = 3** — Karpathy's `program.md` defines no threshold;
+   `plateauThreshold = 3` (`autoresearch.go:39`; Model.lean note 16) is a µPi
+   addition. Rationale: a documented constant; the streak is derived and
+   ledger-local and the threshold only conditions escalation — tenet 3 means no
+   terminal depends on it. Origin: L1 (T1).
+2. **Escalate vs Stop** — `Escalate` is an agent-initiated terminal DISTINCT
+   from the human `StopAutoresearch`; the `escalate` tool supersedes the plain
+   stop path (it records the `Escalation`, then stops the mode). Rationale:
+   tenet 4 — a stop at plateau must carry a map; the run ledger and session
+   records survive for re-entry. Origin: L1 note 16 (T1), G1 (T5).
+3. **ask_question block is Controller-level only** — the block is a tool-call
+   rejection (`Block: true` + redirect reason) in the Controller `OnToolCall`
+   path (`extension.go:106`); no UI changes, and `ask_question` is untouched
+   while mode is off. Rationale: unattended semantics enforced where the tool
+   call is dispatched; the plan scoped out UI work. Origin: G4 (T8).
+4. **Justification is an event-local fragment** — `LogExperiment`'s
+   `:justification` is NOT persisted to state (Model.lean note 17; the effect
+   drops it). Rationale: mirrors OMP, where the agent's explanation lives in
+   the tool call, not the run row; `AR_KEEP_JUSTIFIED` is therefore guard-local
+   and the persisted-state theorems (`AR_KEEP_CLEAN`) are unaffected. Origin:
+   L2 carry (T2), implemented G1 (T5).
+5. **Prompt elision** — the researcher clause content is elided from the model
+   (Model.lean note 15); doctrine lives Go/doc-side only and never touches the
+   state or guards. Rationale: prompt text has no state-invariant content;
+   modeling it would enlarge the event surface for no theorem. Origin: G3 (T7).
+6. **directions optional vs the plan's minItems 1** — the `escalate` schema
+   declares `directions` as an optional array WITHOUT `minItems: 1`
+   (`autoresearch_tools.go:698`); the guard requires non-empty directions at
+   plateau, matching the Lean `escalateGuard`. Rationale: a schema-level
+   minItems would block pre-plateau escalations (allowed and useful — tenet 3
+   makes plateau a stimulus, not a gate on escalating); the requirement belongs
+   in the guard, where the Lean model states it. Origin: G1 challenger M6,
+   ruled to the register at the T6 no-op.
+7. **Escalate summary trim** — `escalateExecute` trims `summary` and rejects
+   empty-after-trim (`autoresearch_tools.go:715-717`); the recorded `Escalation
+   .Summary` is the trimmed form. Rationale: normalization at the tool boundary;
+   the model's `summary` is an opaque string. Origin: G1 challenger M5 (T5).
+8. **Doctrine/nudge wording tension: cap vs only-sanctioned-stop** — the clause
+   says "the only sanctioned stop is a surveyed escalation", yet the nudge
+   budget (`maxAutoresearchNudges = 3`, note 10), the per-segment iteration cap
+   (note 5) and opaque budget exhaustion can end the loop mechanically without
+   an `Escalate` event. The doctrine wording is normative (what the agent
+   should do); the caps are mechanical backstops proved separately
+   (`AR_NUDGE_BOUNDED`, `AR_CAP_BOUNDED` log-gate form) — no theorem claims the
+   caps are escalation-only. Origin: G3 reviewer M1 (T7).
+9. **Doctrine test pins helpers, not wiring; weak markers** —
+   `TestAutoresearchResearcherDoctrine` asserts short markers ("NEVER STOP",
+   "plateau", "escalate") via `strings.Contains` in the start message and
+   nudge; the G3-audit wiring probe showed the test stays green if the call
+   site reverts to an inline pre-G3 form (it pins `autoresearchResearcherClause`
+   content, not the wiring), and the markers are weak to loss of individual
+   clause elements. Suggested follow-up: pin with
+   `strings.Contains(text, autoresearchResearcherClause)`. Origin: G3
+   challenger minors 1–2 + auditor wiring probe (T7).
+10. **ask_question block limitations** — (a) the block does NOT inherit to
+    subagent sessions: each session builds a fresh Controller, so an
+    autoresearch session's children can still call `ask_question` (follow-up:
+    propagate the mode or block at the shared tool layer); (b) the G4 test
+    indexes `pi.OnToolCallHandlers[0]` (`autoresearch_loop_test.go:572`):
+    production registers a single `OnReadOnlyTransparentToolCall` handler
+    (`extension.go:89`) with the inline autoresearch check (`extension.go:106`),
+    but a future SECOND OnToolCall registration in the factory would retarget
+    the test's `handlers[0]` pick; (c) the check ignores `c.disposed`
+    (harmless: a disposed controller processes no tool calls); (d) test coverage
+    exercises the Fake fallback lane only (Fake lacks
+    `ReadOnlyTransparentToolCallRegistrar`). Origin: G4 challenger minors (T8).
+11. **Non-carrying `:tests` entries in the manifest** — some `:tests` lists in
+    `spec_manifest.csexp` name tests that do not carry the claim (context
+    listings; the carrying witness is the `satisfies_lean_claim` call-site).
+    Concretely (G5 challenger m1): `TestSpecOracleDifferential` is listed as a
+    witness test on the AR-KEEP-JUSTIFIED / AR-PLATEAU-LEDGER_LOCAL rows but
+    carries no `satisfies_lean_claim` call for those refs; the rows are carried
+    by other tests, so this is cosmetic and was NOT fixed at 9dd180a2e.
+    Disposition: documented; no manifest change in this docs-only slice.
+    Origin: G5 reviewer minor + G5 challenger m1 (T9).
+12. **AR_BEST_METRIC none-metric equivalence under keep-clean** — the
+    direction-aware fold returns `none`/`ok=false` when no kept run has a
+    parsed metric; under `AR_KEEP_CLEAN` every keep-logged run HAS a parsed
+    metric, so the `none` branch is exercised only in the vacuous region (zero
+    kept runs) — the Lean `none` ↔ Go `ok=false` equivalence is not
+    independently falsifiable through kept-run states. Origin: G5 challenger
+    m3 (T9).
+13. **Invalid-MetricDirection behavior inconsistency (documented, not fixed)**
+    — `autoresearchBestMetric` (`autoresearch.go:218`) keeps the FIRST kept
+    metric when `MetricDirection` is neither `lower` nor `higher` (neither
+    comparison branch fires), while `autoresearchMetricImproves` (:241) treats
+    any non-`lower` direction as `higher` (strict `best < m`). The two disagree
+    on an unknown direction. Unreachable through the tool surface: the init
+    parser rejects unknown directions (`autoresearch_tools.go:222-228`,
+    "direction must be 'lower' or 'higher'") and the Lean `MetricDirection`
+    enum has exactly two constructors — the inconsistency is reachable only by
+    direct state construction. DOCUMENTED current behavior; G6 is docs-only,
+    so no code change. Origin: G1 challenger M4 (T5).
+14. **Event-locality assertion is weak (len check); locality is structural**
+    — `TestAutoresearchKeepJustificationTool`'s "event-local" assertion is only
+    `len(st.Runs) == 2` (G5 challenger m2); the earlier G1 reviewer flagged a
+    tautological event-locality assertion (carried at T5). Event-locality is
+    nonetheless STRUCTURAL: `AutoresearchRun` has no justification field and
+    `logExperimentEffect` does not persist it (Model.lean note 17), so the
+    property holds by construction. Disposition: documented; hardening the
+    test assertion is a follow-up, out of this docs-only slice. Origin: G1
+    reviewer minor 3 (carried) + G5 challenger m2 (T5/T9).
+15. **G5 worker-report mislabel (disposition only)** — the G5 worker report
+    said "spec_coverage_test.go changes: registered tests wiring", but that
+    file is untouched by the slice; the wiring is via `SatisfiesLeanClaim`
+    calls in the two autoresearch test files. Report-wording only; no artifact
+    change needed. Origin: G5 reviewer minor 3 (T9).
+16. **Stale `activeMode` comment (pre-existing; disposition only)** —
+    `state.go:30` enumerates `"" | "grill" | "plan" | "goal" | "teamwork"`
+    and omits `swarm`/`autoresearch`. PRE-EXISTING (not from the G4 diff);
+    not fixed in this docs-only slice. Origin: G4 reviewer minor (T8).
+
+A0 anchor-table quirks and the slice-A7 register remain §10.2; this register
+covers only the researcher-clause slice.
 
 ## 11. Hub ('Hardened wait'): wait/scoped-wait/claim ↔ Lean ↔ Go ↔ tests
 

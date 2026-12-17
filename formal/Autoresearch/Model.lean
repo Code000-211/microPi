@@ -193,6 +193,14 @@ the gate can audit them):
     the tool call, not in the run row), so AR-KEEP-JUSTIFIED is guard-local
     and the persisted-state theorems (AR-KEEP-CLEAN) are unaffected. OMP
     itself only warns on a dirty keep (note 4); this gate is µPi hardening.
+
+Correspondence (slice G6): the Karpathy ground-truth mapping (six tenets <->
+Lean artifact <-> Go mechanism <-> tests), the researcher-clause deviations
+register, and the source pin (karpathy/autoresearch @ master
+228791fb499afffb54b46200aca536f79142f117) live in
+formal/Correspondence.md §10.5-§10.6; the cram incident class this hardening
+guards is BugLedger.md entry (n). This header is a comment only — no
+definition, lemma or statement is affected.
 -/
 /-! ## Metric direction, log statuses, run lifecycle -/
 

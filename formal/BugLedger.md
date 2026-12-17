@@ -156,3 +156,55 @@ written). Lean witnesses cite `formal/Autoresearch/`.
   `AR_LOG_ONCE` (Proofs.lean:208) freezing the record; demo traces
   keepS0..keepS9 (Autoresearch/Model.lean). Severity: medium — corrupts the
   results record (best-metric math), not the working tree.
+
+## Researcher-clause incident (Karpathy hardening, slices L1–G5)
+
+- (n) Cram incident class: unsurveyed escalation + blocking question. The
+  user's cram test (`~/repos/cram`, "make CRAM pass >= 20% of ARC AGI")
+  exposed the missing *researcher* half of the loop: the run plateaued
+  in-space, tried two bounded predictors, and stopped with "the mechanism
+  class is unreachable" — an escalation with NO directions (no map) — while
+  its own pre-registration said "the autoresearch loop EXPECTS mechanism
+  edits". The same run then stalled the unattended session on a blocking
+  `ask_question`. Two defects in one incident: (1) the stop carried no
+  surveyed directions, so the human had to reconstruct the state; (2) the
+  blocking question froze an unattended loop (Karpathy `program.md`:
+  "NEVER STOP … do NOT pause to ask the human if you should continue").
+  µPi guards, by layer:
+  - Model: `AR_ESCALATION_SURVEYED` (Autoresearch/Proofs.lean:887) — at
+    plateau (`plateauStreak >= plateauThreshold`) an `Escalate` step requires
+    non-empty `directions`; the unsurveyed-escalation transition does not
+    exist in the modeled relation. `AR_PLATEAU_LEDGER_LOCAL`
+    (Proofs.lean:998) keeps the plateau signal LEDGER-LOCAL only (the streak
+    changes only via the LogExperiment keep-reset rule, NewSegment resets,
+    every other event leaves it fixed; the theorem has no StepStar/non-terminal
+    corollary — the manifest disclaims one). Non-termality is witnessed on the
+    Go side: `onAutoresearchBeforeSettle` has no plateau branch, pinned by
+    `TestAutoresearchBeforeSettleTable/"plateau is not terminal: armed
+    continue at plateauStreak >= threshold"` (9dd180a2e) and the fixture
+    `autoresearch-plateau-continue-ok` (Model.lean note 16 states the design
+    intent).
+  - Go: the `escalate` tool is the only sanctioned stop and carries a map
+    (summary + directions; `escalateGuard`, autoresearch.go:384 — directions
+    are REQUIRED only at plateau, pre-plateau escalations may carry none,
+    Correspondence §10.6-6);
+    `ask_question` is blocked at the Controller `OnToolCall` layer while the
+    mode is on, with a redirect to notes / escalate / `/autoresearch off`
+    (`checkAutoresearchAskQuestionToolCall`, autoresearch.go:839; wiring
+    extension.go:106) — unattended semantics enforced at the tool layer,
+    not hoped for. The researcher doctrine (NEVER STOP, plateau repertoire,
+    simplicity criterion, escalate-with-map) is injected into the start
+    message and continuation nudge (`autoresearchResearcherClause`,
+    autoresearch.go:1070) — prompt content elided from the model (note 15).
+  - Fixtures: `autoresearch-escalation-unsurveyed-block` (plateau, empty
+    directions → outcome false), `autoresearch-escalation-surveyed-ok`,
+    `autoresearch-plateau-continue-ok` (formal/fixtures/).
+  - Tests: `TestAutoresearchPlateauEscalation`, `TestAutoresearchEscalateTool`,
+    `TestAutoresearchAskQuestionBlock`, `TestAutoresearchResearcherDoctrine`,
+    `TestAutoresearchBeforeSettleTable/"plateau is not terminal: armed
+    continue at plateauStreak >= threshold"`.
+  Severity: high for unattended runs — the incident both wasted the plateau
+  (in-space resampling) and deadlocked the session. Correspondence: §10.5
+  (tenet mapping), §10.6 (deviations register).
+  Source pin: karpathy/autoresearch @ master
+  228791fb499afffb54b46200aca536f79142f117 (Correspondence §10.5).

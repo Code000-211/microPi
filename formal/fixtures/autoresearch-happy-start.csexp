@@ -87,6 +87,8 @@
       ()
       :activeBranch
       "autoresearch/demo"
+      :escalations
+      ()
     )
   )
   (
@@ -185,6 +187,8 @@
         ()
         :activeBranch
         "autoresearch/demo"
+        :escalations
+        ()
       )
     )
   )

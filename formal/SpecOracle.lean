@@ -258,6 +258,12 @@ private def encodeRun (r : Autoresearch.Run) : Sexp.Sexp :=
 private def encodeSession (x : Autoresearch.Session) : Sexp.Sexp :=
   .list #[.sym "Session", .kw "branch", .str x.branch, .kw "closed", .bool x.closed]
 
+/-- Surveyed escalation record (slice L4, note 16): keyword fields in
+`Escalation` declaration order, per `fixtures/README.md`. -/
+private def encodeEscalation (e : Autoresearch.Escalation) : Sexp.Sexp :=
+  .list #[.sym "Escalation", .kw "summary", .str e.summary,
+    .kw "directions", encodeStringList e.directions]
+
 /-- `(AutoresearchState :toState <State form> ...)` — mirrors the fixture
 encoder in `Fixtures.decodeAutoresearchState`. -/
 private def encodeAutoresearchState (s : Autoresearch.State) : Sexp.Sexp :=
@@ -273,10 +279,13 @@ private def encodeAutoresearchState (s : Autoresearch.State) : Sexp.Sexp :=
     .kw "nudgeCount", .int (Int.ofNat s.nudgeCount),
     .kw "budgetExhausted", .bool s.budgetExhausted,
     .kw "sessions", .list ((s.sessions.map encodeSession).toArray),
-    .kw "activeBranch", .str s.activeBranch]
+    .kw "activeBranch", .str s.activeBranch,
+    .kw "escalations", .list ((s.escalations.map encodeEscalation).toArray)]
 
-/-- Encode an initial/expected sort value back into its c-sexp sort form. -/
-private def encodeSort (sv : Fixtures.SortVal) : Sexp.Sexp := match sv with
+/-- Encode an initial/expected sort value back into its c-sexp sort form.
+Public so the fixture-builder traces reuse the exact oracle encoding
+(byte-identical expected states, no second encoder to drift). -/
+def encodeSort (sv : Fixtures.SortVal) : Sexp.Sexp := match sv with
   | .ledger ls => .list (#[Sexp.Sexp.sym "Ledger"] ++ (ls.map encodeGateEntry).toArray)
   | .tasks ts => .list (#[Sexp.Sexp.sym "Tasks"] ++ (ts.map encodeTask).toArray)
   | .watchdog wd => encodeWatchdog wd
@@ -309,6 +318,43 @@ private def requireState (sv : Fixtures.SortVal) (name : String) :
   match sv with
   | .state s => .ok s
   | _ => .error s!"event {name}: requires a (State ...) initial sort"
+
+/-- Option String decode (mirrors `Fixtures.decodeOptStr`). -/
+private def decodeOptStr' (t : Sexp.Sexp) : Except String (Option String) :=
+  match t with
+  | .sym "none" => .ok none
+  | .str s => .ok (some s)
+  | _ => .error "expected `none` or a quoted string (pinned Option String encoding)"
+
+/-- Optional keyword field: `none` when the keyword is absent (slice L4:
+`LogExperiment :justification`), otherwise the Option String decoding of its
+value (mirrors `Fixtures.fieldOptStr`). -/
+private def fieldOptStr (items : Array Sexp.Sexp) (name : String) :
+    Except String (Option String) :=
+  match items.findIdx? (fun (t : Sexp.Sexp) => match t with | .kw n => n == name | _ => false) with
+  | none => .ok none
+  | some i =>
+      match (items[i+1]? : Option Sexp.Sexp) with
+      | some v => decodeOptStr' v
+      | none => .error s!":field {name} has no value"
+
+/-- Unknown-argument rejection (slice L4, T2 finding m4), mirrors
+`Fixtures.checkKnownArgs`: unknown autoresearch event args error, never
+silently ignored. -/
+private def checkKnownArgs (evName : String) (allowed : Array String)
+    (args : Array Sexp.Sexp) : Except String Unit := do
+  -- keyword positions are the even indices; values (odd) are type-checked
+  -- by the field decoders below.
+  let mut i := 0
+  while i < args.size do
+    match args[i]? with
+    | some (.kw n) =>
+        if !allowed.contains n then
+          .error s!"event {evName}: unknown argument :{n} (T2 m4: unknown args error, never ignored; pinned set: README event table)"
+    | some t => .error s!"event {evName}: expected keyword arguments, got {showT t}"
+    | none => pure ()
+    i := i + 2
+  pure ()
 
 private def requireHubState (sv : Fixtures.SortVal) (name : String) :
     Except String Hub.State :=
@@ -447,10 +493,12 @@ private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
       let wd ← requireWatchdog sv evName
       pure (.bool (restartCapReached { initialState with watchdog := wd }))
   | "StartAutoresearch" => do
+      let _ ← checkKnownArgs evName #["goal"] args
       let g ← fieldStr args "goal"
       arOutcome sv evName Autoresearch.startAutoresearchGuard
         (Autoresearch.startAutoresearchEffect · g)
   | "InitExperiment" => do
+      let _ ← checkKnownArgs evName #["direction", "cap"] args
       let ds ← fieldSym args "direction"
       let d ← decodeMetricDirection ds
       let capT ← field args "cap"
@@ -458,10 +506,12 @@ private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
       arOutcome sv evName Autoresearch.initExperimentGuard
         (Autoresearch.initExperimentEffect · d cap)
   | "RunExperiment" => do
+      let _ ← checkKnownArgs evName #["runId"] args
       let rid ← fieldStr args "runId"
       arOutcome sv evName (Autoresearch.runExperimentGuard · rid)
         (Autoresearch.runExperimentEffect · rid)
   | "RunComplete" => do
+      let _ ← checkKnownArgs evName #["runId", "exitCode", "parsedMetric"] args
       let rid ← fieldStr args "runId"
       let ec ← fieldNat args "exitCode"
       let pmT ← field args "parsedMetric"
@@ -469,19 +519,33 @@ private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
       arOutcome sv evName (Autoresearch.runCompleteGuard · rid)
         (Autoresearch.runCompleteEffect · rid ec pm)
   | "LogExperiment" => do
+      -- `:justification` is optional (missing = none, note 17) and decoded,
+      -- never silently ignored (T2 m4); the effect stays 3-arg (event-local).
+      let _ ← checkKnownArgs evName #["runId", "status", "justification"] args
       let rid ← fieldStr args "runId"
       let ss ← fieldSym args "status"
       let st ← decodeLogStatus ss
-      arOutcome sv evName (Autoresearch.logExperimentGuard · rid st)
+      let j ← fieldOptStr args "justification"
+      arOutcome sv evName (Autoresearch.logExperimentGuard · rid st j)
         (Autoresearch.logExperimentEffect · rid st)
-  | "ContinueLoop" =>
+  | "ContinueLoop" => do
+      let _ ← checkKnownArgs evName #[] args
       arOutcome sv evName Autoresearch.continueLoopGuard Autoresearch.continueLoopEffect
-  | "BudgetExhausted" =>
+  | "BudgetExhausted" => do
+      let _ ← checkKnownArgs evName #[] args
       arOutcome sv evName Autoresearch.budgetExhaustedGuard Autoresearch.budgetExhaustedEffect
   | "ClearAutoresearch" => do
+      let _ ← checkKnownArgs evName #["branch"] args
       let br ← fieldStr args "branch"
       arOutcome sv evName (Autoresearch.clearAutoresearchGuard · br)
         (Autoresearch.clearAutoresearchEffect · br)
+  | "Escalate" => do
+      let _ ← checkKnownArgs evName #["summary", "directions"] args
+      let sm ← fieldStr args "summary"
+      let dsT ← field args "directions"
+      let ds ← decodeStringList dsT "directions"
+      arOutcome sv evName (Autoresearch.escalateGuard · ds)
+        (Autoresearch.escalateEffect · sm ds)
   | n => do
       -- Hub model event ('Hardened wait' S4/T4): deterministic Hub.stepCase path.
       match n with

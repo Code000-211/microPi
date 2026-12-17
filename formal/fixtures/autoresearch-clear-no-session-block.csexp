@@ -102,6 +102,8 @@
       )
       :activeBranch
       "autoresearch/cur"
+      :escalations
+      ()
     )
   )
   (

@@ -71,6 +71,24 @@ Record encodings (keyword fields, all fields required, in declaration order):
 - `Objective` = `(Objective :requirements (<string>*) :covered (<string>*))`.
 - `WorktreeRec` = `(WorktreeRec :branch <string> :subagentId <string> :merged <bool>)`.
 
+**Autoresearch State encoding** (slice A8; `:escalations` added in slice L4): `(AutoresearchState :toState
+<State form> :sessionOpened <bool> :goal <string> :metricDirection <sym>
+:maxIterations <opt-nat> :segment <int> :runs (<Run>*) :baseline <opt-str>
+:notes <string> :armedResume <bool> :pendingInput <bool> :nudgeCount <int>
+:budgetExhausted <bool> :sessions (<Session>*) :activeBranch <string>
+:escalations (<Escalation>*))`.
+The inherited Teamwork state is nested under `:toState` and encoded with the
+**same `(State ...)` encoding as above** (re-use, not a copy); the remaining
+fields follow `Autoresearch.State`'s declaration order.
+
+- `Run` = `(Run :id <string> :segment <int> :stage <sym> :exitCode <opt-nat>
+  :parsedMetric <opt-int> :logStatus <none | sym>)`, `stage` ∈ `Pending |
+  Completed | Logged`, `logStatus` ∈ `none` or a `LogStatus` symbol.
+- `Session` = `(Session :branch <string> :closed <bool>)`.
+- `Escalation` = `(Escalation :summary <string> :directions (<string>*))`
+  (slice L4; a surveyed escalation record appended by the `Escalate` event,
+  declaration order `summary` then `directions`).
+
 Hub model records (`Hub/State.lean`, 'Hardened wait' S4/T4), same keyword
 convention, declaration-order fields:
 
@@ -91,20 +109,6 @@ String.
 bare empty string; the hub address `"root"` appears only inside `HubMessage`
 fields. The two are never conflated (plan: root ownership token `""` vs hub
 addressing `"root"`).
-
-**Autoresearch State encoding** (slice A8): `(AutoresearchState :toState
-<State form> :sessionOpened <bool> :goal <string> :metricDirection <sym>
-:maxIterations <opt-nat> :segment <int> :runs (<Run>*) :baseline <opt-str>
-:notes <string> :armedResume <bool> :pendingInput <bool> :nudgeCount <int>
-:budgetExhausted <bool> :sessions (<Session>*) :activeBranch <string>)`.
-The inherited Teamwork state is nested under `:toState` and encoded with the
-**same `(State ...)` encoding as above** (re-use, not a copy); the remaining
-fields follow `Autoresearch.State`'s declaration order.
-
-- `Run` = `(Run :id <string> :segment <int> :stage <sym> :exitCode <opt-nat>
-  :parsedMetric <opt-int> :logStatus <none | sym>)`, `stage` ∈ `Pending |
-  Completed | Logged`, `logStatus` ∈ `none` or a `LogStatus` symbol.
-- `Session` = `(Session :branch <string> :closed <bool>)`.
 
 **Option String encoding**: `none` (the symbol) for `none`, or a bare quoted
 string for `some "x"`. This applies uniformly (`:assignee`, `:parent`,
@@ -154,13 +158,21 @@ upper-case):
    | `InitExperiment` | `:direction <sym>` (`Lower`/`Higher`), `:cap <opt-nat>` | mode on; sets direction + cap, arms resume |
    | `RunExperiment` | `:runId <string>` | mode on, no run in flight, id unused; appends a `Pending` run |
    | `RunComplete` | `:runId <string>`, `:exitCode <int>` (Lean field is `Nat`, so non-negative; signal deaths map to `128 + signum`), `:parsedMetric <opt-int>` | named run `Pending`; marks it `Completed` |
-   | `LogExperiment` | `:runId <string>`, `:status <sym>` | mode on, run `Completed` in the current segment, `keep` requires exit 0 + metric; the cap conjunct gates ANY status, not just `keep` (the corpus pins this via `autoresearch-cap-block.csexp`: a `discard` log blocks at the cap); marks it `Logged` |
+   | `LogExperiment` | `:runId <string>`, `:status <sym>`, `:justification <opt-str>` (slice L4; **optional** — missing = `none`, the existing fixtures decode unchanged) | mode on, run `Completed` in the current segment, `keep` requires exit 0 + metric **and** — when a prior kept run has a parsed metric — a strict direction-aware improvement of the best OR a justification (a tie at the best is NOT an improvement; `autoresearch-keep-unjustified-block` pins the tie-block); the cap conjunct gates ANY status, not just `keep` (the corpus pins this via `autoresearch-cap-block.csexp`: a `discard` log blocks at the cap); marks it `Logged`. The justification is event-local: the effect does not persist it |
+   | `Escalate` | `:summary <string>`, `:directions (<string>*)` (slice L4) | mode on, and — at plateau (`plateauStreak >= 3`) — the directions must be non-empty (a surveyed map, not a bare question); effect: mode off, resume disarmed, the `Escalation` record appended to `:escalations` (the run ledger and session records stay for re-entry) |
    | `ContinueLoop` | none | mode on, armed, no pending input, budget not stopped, nudges < 3 |
    | `ClearAutoresearch` | `:branch <string>` | open session on that branch; closes it, stops the mode only if it is the active branch |
    | `BudgetExhausted` | none | mode on; sets `budgetExhausted`, stops the mode |
 
    A blocked autoresearch guard is pinned as `(outcome false)` — never a sort
    form (the "Expected" rule applies to autoresearch events too).
+
+   **Unknown-argument rejection (slice L4, T2 finding m4)**: every keyword of
+   an autoresearch event argument list must be in the pinned argument set
+   above; an unknown (or typo'd) keyword is a decode ERROR, never silently
+   ignored. This is what makes the optional `:justification` safe: a missing
+   `:justification` decodes to `none`, but a misspelled one cannot quietly
+   change keep-gate semantics.
 
 3. **Hub protocol event** ('Hardened wait' S4/T4) — head symbol is a
    `Hub.Event` constructor requiring a `(HubState ...)` initial sort, with
@@ -225,6 +237,11 @@ upper-case):
 | `autoresearch-clear-no-session-block.csexp` | event, guard-blocked | `ClearAutoresearch` on a branch with no open session blocks |
 | `autoresearch-nudge-cap-block.csexp` | event, guard-blocked | `ContinueLoop` at the nudge cap (3) blocks |
 | `autoresearch-stale-arm-block.csexp` | event, guard-blocked | `ContinueLoop` with resume not armed blocks |
+| `autoresearch-escalation-unsurveyed-block.csexp` | event, guard-blocked | `Escalate` at plateau (streak 3) with empty directions blocks — an escalation must carry a map (slice L4) |
+| `autoresearch-escalation-surveyed-ok.csexp` | deterministic transition | `Escalate` at plateau with non-empty directions: mode off, resume disarmed, the `Escalation` record appended to `:escalations` |
+| `autoresearch-plateau-continue-ok.csexp` | deterministic transition | `ContinueLoop` at plateau (streak 3) is allowed — plateau is a stimulus, not a terminal (slice L4, tenet 3) |
+| `autoresearch-keep-unjustified-block.csexp` | event, guard-blocked | `keep` tied at the direction-aware best (120 = 120) with NO justification blocks — a tie is not an improvement (slice L4, T2 finding M1) |
+| `autoresearch-keep-justified-ok.csexp` | deterministic transition | the same tie WITH `:justification` is allowed (the justification is event-local; the effect does not persist it) |
 
 ### Substitution note for the plan's `restart-under-cap` example
 
@@ -243,6 +260,10 @@ value (3), so the cap is fully exercised from the fixture side.
 
 ## Verification
 
+The corpus pins **35 fixtures** (30 pre-slice-L4 + 5 slice-L4): `Fixtures.lean`'s
+`pinnedFixtureIds` lists every id and the build-time self-check fails if any
+pinned id is missing from `fixtures/`.
+
 - Lean: `cd formal && lake build Fixtures` — elaborating `formal/Fixtures.lean`
   parses every `*.csexp` here with `Sexp.parse`, checks the schema shape above,
   asserts write→parse→write byte idempotence, and runs each fixture's
@@ -256,8 +277,8 @@ value (3), so the cap is fully exercised from the fixture side.
   `startAutoresearchGuard`/`Effect`, `initExperimentGuard`/`Effect`,
   `runExperimentGuard`/`Effect`, `runCompleteGuard`/`Effect`,
   `logExperimentGuard`/`Effect`, `continueLoopGuard`/`Effect`,
-  `clearAutoresearchGuard`/`Effect`, `budgetExhaustedGuard`/`Effect` from
-  `Autoresearch.Model`), failing the build on any mismatch. It must
+  `escalateGuard`/`Effect`, `clearAutoresearchGuard`/`Effect`,
+  `budgetExhaustedGuard`/`Effect` from `Autoresearch.Model`), failing the build on any mismatch. It must
   run with `formal/` as the working directory (it reads `./fixtures`). Note
   lake does not track the fixture files as build inputs, so after editing a
   fixture force a re-check with `rm -f .lake/build/lib/lean/Fixtures.olean`.

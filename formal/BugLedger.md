@@ -116,3 +116,43 @@ ledger.
   guarded path. Go anchors: coding/workflows/teamwork.go L499-524
   (stopTeamwork), L516 (`mgr.Kill(orchID)`), cascade via
   coding/subagents/manager.go L1019/L1054 (collectDescendants).
+
+## OMP autoresearch defects (hardened as proved invariants; slice A7)
+
+Source of record: the A0 anchor table (upstream `can1357/oh-my-pi`,
+`packages/coding-agent/src/autoresearch/`, fetched via `gh api`). Each defect
+below is fixed in the µPi model as a proved invariant (plan Decisions 2/3) and,
+in the planned Go, by a guard (B2/B4; functions marked planned — files not yet
+written). Lean witnesses cite `formal/Autoresearch/`.
+
+- (k) Double-pending race (D1). OMP's `abandonPendingRuns` and `insertRun` are
+  separate statements with no constraint or transaction
+  (tools/run-experiment.ts:76-82 + storage.ts:505-522, 425-441; doc "Tables":
+  "not enforced by a constraint or a transaction"): two overlapping
+  `run_experiment` calls can leave two pending rows. µPi fix (planned Go: B2
+  `runExperimentTool` + B4 guard map): `runExperimentGuard` refuses a second
+  start while a run is Pending. Lean witness: `AR_ONE_PENDING`
+  (Autoresearch/Proofs.lean:186; single-step `atMostOnePending_of_step`,
+  Autoresearch/Invariants.lean:616); demo traces dpS0..dpS5 (Autoresearch/Model.lean).
+  Severity: medium — corrupts the run ledger the cap and keep-gate count.
+- (l) Cross-branch clear (D2). OMP's `handleClear` resolves the session via
+  `getActiveSession()` with NO branch filter (index.ts:401-402 +
+  storage.ts:287-293; doc "Clearing": "that looks like a defect") — a clear can
+  hard-reset to another branch's baseline and close it. µPi fix (planned Go: B1
+  `clearAutoresearch`): `ClearAutoresearch` carries the branch and touches only
+  that branch's sessions. Lean witness: `AR_BRANCH_SCOPED_CLEAR`
+  (Autoresearch/Proofs.lean:619; single-step `clear_preserves_other_sessions`,
+  Autoresearch/Invariants.lean:1223, `hasOpenSessionOn_clear_ne` :1202); demo
+  traces xbS0..xbS7 (Autoresearch/Model.lean). Severity: high — destructive
+  (tree reset to the wrong baseline).
+- (m) Unverified keep status (D3). OMP records the agent-chosen status and only
+  WARNS on a dirty keep (tools/log-experiment.ts:96 keep path, :154-158
+  warn-only metric diff; doc: "records, not gates") — a `keep` is stored even on
+  non-zero exit or missing parsed metric. µPi fix (planned Go: B2
+  `logExperimentTool`): `logExperimentGuard` rejects `keep` unless the run
+  Completed with exit 0 AND a parsed primary metric. Lean witnesses:
+  `AR_KEEP_CLEAN` (Autoresearch/Proofs.lean:362; extraction
+  `logExperimentGuard_keep_clean`, Autoresearch/Invariants.lean:501) and
+  `AR_LOG_ONCE` (Proofs.lean:208) freezing the record; demo traces
+  keepS0..keepS9 (Autoresearch/Model.lean). Severity: medium — corrupts the
+  results record (best-metric math), not the working tree.

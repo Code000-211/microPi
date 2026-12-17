@@ -67,7 +67,7 @@ the gate can audit them):
    blocked only by an in-flight (Pending) run; a completed-but-unlogged run
    stays resumable (index.ts:260-266). OMP instead abandons every not-yet-
    logged row when a new run starts — the model keeps completed runs
-   (deviation; the abandon path that remains is InitExperiment, note 12).
+   (deviation; the abandon path that remains is InitExperiment, note 15).
 3. D1 HARDENING (double-pending race): OMP's abandonPendingRuns and
    insertRun are separate statements (run-experiment.ts:76-82 +
    storage.ts:425-441,505-522; doc "Tables": "not enforced by a constraint or
@@ -78,16 +78,16 @@ the gate can audit them):
    only WARNS on a dirty keep (log-experiment.ts:96, :154-158; doc: "records,
    not gates"). The model HARDENS: logExperimentGuard rejects `keep` unless
    the run Completed with exit 0 AND a parsed primary metric. AR-KEEP-CLEAN.
-5. CAP HARDENING: OMP logs first, then flips the mode off when the segment's
-   logged count reaches max_iterations (log-experiment.ts:215-224), and
-   re-entry "buys one run at a time" past the cap (doc "iteration cap"). The
-   model HARDENS: logExperimentGuard blocks any log at cap, so logged runs per
-   segment are <= maxIterations unconditionally (AR-CAP-BOUNDED); the
-   cap-induced mode-off stays inside logExperimentEffect (the session record
-   and run ledger survive it, as in OMP). The past-cap re-entry quirk is NOT
-   modeled (hardening, not faithfulness; the cap re-supply rule IS kept:
-   InitExperiment rewrites maxIterations on every call,
-   init-experiment.ts:52-56,105-112 — an omitted cap clears it).
+5. CAP HARDENING, LOG-GATE FORM ONLY: OMP logs first, then flips the mode off when the segment's
+   logged count reaches max_iterations (log-experiment.ts:215-224), and re-entry "buys one run at a
+   time" past the cap (doc "iteration cap"). The model HARDENS: logExperimentGuard blocks any log at
+   or above cap; the provable form is the log GATE (AR-CAP-BOUNDED / logGateHolds — a guard-local
+   predicate, true at every state): every guard-satisfied log fires strictly below the cap. An
+   unconditional "logged runs per segment <= maxIterations" is UNPROVABLE: the re-supply rule
+   re-caps via InitExperiment while the count survives (capS7: count 2 at cap 2; the re-cap-at-1 counter-step is demonstrated at Invariants.lean:2069-2074).
+   Cap-induced mode-off stays inside logExperimentEffect (session + ledger survive, as in OMP); the
+   past-cap re-entry quirk is NOT modeled. Re-supply kept: InitExperiment rewrites maxIterations on
+   every call, init-experiment.ts:52-56,105-112 — an omitted cap clears it (§10.2 register).
 6. D2 HARDENING (cross-branch clear): OMP's handleClear resolves the session
    without a branch filter (index.ts:401-402 + storage.ts:287-293; doc
    "Clearing": "that looks like a defect"). The model HARDENS:
@@ -154,7 +154,7 @@ the gate can audit them):
     (helpers.ts:88-107), flagged runs + confidence (log-experiment.ts:59-65,
     state.ts:85-110), baseline-metric search (results-data.ts:15,30), harness
     auto-commit and tree-reset mechanics, prompt content (index.ts:282-397),
-    the dashboard widget, per-run timeout (bounds one run, not the loop),
+    the dashboard widget, the append_idea variant (tools/update-notes.ts), per-run timeout (bounds one run, not the loop),
     wall-clock/cost arithmetic (opaque BudgetExhausted, ordering only), the
     branch-name allocator (git.ts:187-207; B1 environment), and the
     InitExperiment reconfigure path abandoning Pending runs is kept faithful
@@ -209,7 +209,7 @@ instance : ToString RunStage where
     | .Completed => "completed"
     | .Logged => "logged"
 
-/-- One experiment run (OMP runs row; elisions per note 12: timestamps,
+/-- One experiment run (OMP runs row; elisions per note 15: timestamps,
 output capture, commit hashes, ASI metadata). `segment` records the segment
 the run belongs to — the per-segment cap counts logged runs by it
 (log-experiment.ts:213-216). `parsedMetric` is the Int proxy for the parsed
@@ -346,7 +346,7 @@ inductive Event where
   branch (tools/init-experiment.ts:16-28 schema, :101-138 open vs update).
   Payload: metric direction + the cap; the cap is REWRITTEN on every call —
   an omitted cap clears it (:52-56, :105-112; note 5 re-supply rule). Effect
-  abandons Pending runs (:118, note 12) and arms resume (:145-146). Opening
+  abandons Pending runs (:118, note 15) and arms resume (:145-146). Opening
   the session appends a branch-tagged Session record (one open per branch,
   note 6). -/
   | InitExperiment (direction : MetricDirection) (cap : Option Nat)
@@ -377,7 +377,7 @@ inductive Event where
   cap (:215-224; µPi B3 reads the same counter in the settle hook). -/
   | LogExperiment (runId : String) (status : LogStatus)
   /-- `update_notes`: replace the notes body (tools/update-notes.ts:10-90;
-  the append_idea-under-## Ideas variant is plumbing, note 12). Notes are
+  the append_idea-under-## Ideas variant is plumbing, note 15). Notes are
   replayed every iteration (prompt content elided). -/
   | UpdateNotes (body : String)
   /-- Resume nudge (the OMP agent_end hook's hidden resume message,
@@ -399,7 +399,7 @@ inductive Event where
   run ledger survives as the results record. -/
   | ClearAutoresearch (branch : String)
   /-- Opaque external budget stop (µPi addition, plan Decision 4; OMP has
-  none). Wall-clock/cost arithmetic is outside the model (note 12); this is
+  none). Wall-clock/cost arithmetic is outside the model (note 15); this is
   ordering-only: it ends the mode like Stop 3 and records the flag so no
   later resume can fire. -/
   | BudgetExhausted
@@ -560,7 +560,7 @@ def clearAutoresearchEffect (s : State) (branch : String) : State :=
   else s1
 
 /-- Opaque budget stop: ends the mode like `off` and records the flag (no
-later resume can fire; ordering-only, note 12). -/
+later resume can fire, note 12; ordering-only, note 15). -/
 def budgetExhaustedEffect (s : State) : State :=
   { s with budgetExhausted := true, sessionOpened := false }
 
@@ -623,8 +623,8 @@ def runLedger (s : State) : String := String.intercalate ", " (s.runs.map runLin
 #eval s!"autoresearch initial: {arSummary autoresearchInitialState}"
 
 /-! ### Happy path: start -> init -> (run, complete, log)* -> resume -> stop.
-Every step is guard-satisfied; the cap (5) never binds because each logged
-iteration refreshes the nudge budget (note 10). -/
+Every step is guard-satisfied; the cap (5) is not reached in this trace (two
+logged runs); the nudge budget refreshes on each log (note 10). -/
 
 def happyS0 : State := autoresearchInitialState
 def happyS1 : State := startAutoresearchEffect happyS0 "minimize val_bpb"
@@ -665,7 +665,7 @@ example : step segS1 (.InitExperiment .Higher none) segS2 := ⟨by decide, rfl�
 
 /-! ### Cap block (AR-CAP-BOUNDED, note 5): with cap = 2, the second logged
 run reaches the cap and flips the mode off; a third log is blocked even with
-the mode forced back on — logged runs per segment never exceed the cap. -/
+the mode forced back on — the cap GATE blocks logs at segmentLoggedCount >= cap; an unconditional count bound is unprovable (note 5, §10.2-1). -/
 
 def capS0 : State := startAutoresearchEffect happyS0 "goal"
 def capS1 : State := initExperimentEffect capS0 .Lower (some 2)

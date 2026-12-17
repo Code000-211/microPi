@@ -106,6 +106,10 @@ type Job struct {
 	EndedAt        *time.Time
 	Tail           string
 	ReportedBy     ReportedBy
+	// PendingAddressed holds hub messages addressed to this agent that no scoped take has claimed yet.
+	// µPi: 'Hardened wait' D6: an addressed SendMessage records the message here so the recipient's
+	// next scoped wait can claim it; inbox delivery is separate and unchanged.
+	PendingAddressed []HubMessage
 }
 
 // EffectiveKind returns KindBash when Kind is empty (preserving legacy bash job defaults).
@@ -171,9 +175,19 @@ const (
 	OutcomeAborted WaitOutcome = "aborted"
 )
 
+// JobScope is the set of hub job IDs a scoped waiter follows ('Hardened wait' D4). A job in
+// the set that ends wakes the waiter, and reports of jobs in the set are claimable by it.
+// An empty or nil scope keeps the hub-wide legacy wake behavior: any job event wakes the waiter.
+type JobScope map[string]bool
+
 type waiterEntry struct {
 	endCh  chan struct{}
 	wakeCh chan struct{}
+	// owner is the hub agent ID of the session the wait belongs to: "" for the root session,
+	// a subagent's instance ID otherwise. µPi: 'Hardened wait' D4: wakes and claims scope to it.
+	owner string
+	// scope is the set of jobs this waiter follows; empty means hub-wide legacy wake behavior.
+	scope JobScope
 }
 
 // Manager tracks background bash jobs, subagents, and hub mailbox messages for a session.
@@ -311,13 +325,28 @@ func (m *Manager) endJob(id string, status JobStatus, exitCode *int, tail string
 	m.pruneLocked()
 	lis := m.copyListenersLocked()
 	snap := *target
-	waiters := m.copyWaitersLocked()
+	// µPi: 'Hardened wait' D4: only waiters whose audience includes this job are signaled;
+	// hub-wide legacy waiters (empty scope) still see every event.
+	waiters := m.waitersForJobLocked(target)
 	m.mu.Unlock()
 
 	for _, fn := range lis {
 		fn(Event{Type: "end", Job: snap})
 	}
 	notifyWaiters(waiters, OutcomeEnded)
+}
+
+// waitersForJobLocked returns the waiters whose audience includes job j: hub-wide legacy
+// waiters (empty scope), waiters watching j, and waiters whose session owns j (j.ParentID).
+// µPi: 'Hardened wait' D4: a scoped waiter is never interrupted by an event outside its scope.
+func (m *Manager) waitersForJobLocked(j *Job) []*waiterEntry {
+	var out []*waiterEntry
+	for w := range m.waiters {
+		if len(w.scope) == 0 || w.scope[j.ID] || j.ParentID == w.owner {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func (m *Manager) copyListenersLocked() []func(Event) {
@@ -337,7 +366,8 @@ func (m *Manager) pruneLocked() {
 	}
 	for i := 0; i < len(m.jobs) && ended > maxEndedJobs; {
 		j := m.jobs[i]
-		if j.Status.IsTerminal() && j.ReportedBy != "" && j.PendingReport == "" {
+		// µPi: 'Hardened wait' D6: an ended job with addressed messages nobody claimed stays until pruned past the cap.
+		if j.Status.IsTerminal() && j.ReportedBy != "" && j.PendingReport == "" && len(j.PendingAddressed) == 0 {
 			m.jobs = append(m.jobs[:i], m.jobs[i+1:]...)
 			ended--
 		} else {
@@ -456,6 +486,78 @@ func (m *Manager) takeUnreportedLocked(by ReportedBy) []Job {
 	return out
 }
 
+// claimUnreportedLocked claims the reports and addressed messages the audience (owner, scope)
+// may take, under m.mu. owner "" (root) claims every unreported job report, the legacy fallback
+// sink; other agents claim only reports of jobs they own (j.ParentID == owner) or watch (scope),
+// and addressed messages are claimed only by the agent they are addressed to.
+// µPi: 'Hardened wait' D5 audience-aware take.
+func (m *Manager) claimUnreportedLocked(by ReportedBy, owner string, scope JobScope) []Job {
+	if by == "" {
+		by = ReportedWait
+	}
+	var out []Job
+	for _, j := range m.jobs {
+		// µPi: 'Hardened wait' F1: addressed claims are evaluated independently of the
+		// report-pending gate. A job whose pending report is outside this audience must
+		// not hide addressed messages on the same job from their recipient.
+		addressed := m.takeAddressedLocked(j, owner)
+		reportPending := (j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != ""
+		claimReport := reportPending && m.claimableLocked(j, owner, scope)
+		if !claimReport && len(addressed) == 0 {
+			continue
+		}
+		// Snapshot before clearing so the claimed report body survives into the caller's
+		// result (a subagent turn report lives only in PendingReport).
+		snap := *j
+		snap.PendingAddressed = addressed
+		if claimReport {
+			j.ReportedBy = by
+			j.PendingReport = ""
+			snap.ReportedBy = by
+		} else {
+			// µPi: 'Hardened wait' M3 MAJOR-1: an addressed-only claim must not carry the
+			// unclaimed report body into the caller's result: the report is still pending for
+			// its rightful audience, and rendering it here would disclose it early (the D6
+			// parent scenario: a child's turn report to a subagent parent). The live job keeps
+			// its PendingReport and Tail untouched.
+			snap.PendingReport = ""
+			snap.Tail = ""
+		}
+		out = append(out, snap)
+	}
+	return out
+}
+
+// claimableLocked reports whether the audience (owner, scope) may claim job j's ended-job or
+// parent report. Root claims any report; other agents claim only jobs they own or watch. A job
+// with ParentID "" belongs to root, so a subagent never claims it as its own.
+func (m *Manager) claimableLocked(j *Job, owner string, scope JobScope) bool {
+	if owner == "" {
+		return true
+	}
+	return j.ParentID == owner || scope[j.ID]
+}
+
+// takeAddressedLocked removes and returns the hub messages addressed to owner that sit on job j.
+// Root claims no one's addressed messages: they belong to the recipient session.
+// The remainder is rebuilt as a new slice so snapshots handed out earlier keep their own array.
+// µPi: 'Hardened wait' D6.
+func (m *Manager) takeAddressedLocked(j *Job, owner string) []HubMessage {
+	if owner == "" || len(j.PendingAddressed) == 0 {
+		return nil
+	}
+	var claimed, rest []HubMessage
+	for _, msg := range j.PendingAddressed {
+		if msg.To == owner {
+			claimed = append(claimed, msg)
+			continue
+		}
+		rest = append(rest, msg)
+	}
+	j.PendingAddressed = rest
+	return claimed
+}
+
 // takeUnreportedIfNoWaiters atomically checks for active waiters and claims unreported jobs under m.mu.
 // µPi: prevents JobReporter from stealing completions between HasWaiters and TakeUnreported.
 func (m *Manager) takeUnreportedIfNoWaiters(by ReportedBy) ([]Job, bool) {
@@ -492,10 +594,17 @@ func (m *Manager) HasWaiters() bool {
 	return len(m.waiters) > 0
 }
 
+// WaiterCount reports how many wait calls are currently blocked on jobs.
+func (m *Manager) WaiterCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.waiters)
+}
+
 // WaitForEnd blocks until a job ends or a subagent posts a parent report (plus JobSettleWindow if more are still running),
 // or until d elapses, Wake is called, or ctx is canceled.
 func (m *Manager) WaitForEnd(ctx context.Context, d time.Duration) WaitOutcome {
-	outcome, _ := m.waitForEnd(ctx, d, false, "")
+	outcome, _ := m.waitForEnd(ctx, d, false, "", "", nil)
 	return outcome
 }
 
@@ -504,10 +613,21 @@ func (m *Manager) WaitForEnd(ctx context.Context, d time.Duration) WaitOutcome {
 // the settle window or between wait completion and TakeUnreported.
 // µPi: atomic wait+take closing the WaitForEnd/TakeUnreported TOCTOU windows against JobReporter.
 func (m *Manager) WaitAndTakeUnreported(ctx context.Context, d time.Duration, by ReportedBy) (WaitOutcome, []Job) {
-	return m.waitForEnd(ctx, d, true, by)
+	return m.waitForEnd(ctx, d, true, by, "", nil)
 }
 
-func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by ReportedBy) (WaitOutcome, []Job) {
+// WaitAndTakeUnreportedScoped blocks like WaitAndTakeUnreported, but the waiter belongs to hub
+// agent owner ("" for the root session) and follows the job set scope: it wakes only on events
+// within its audience (jobs in scope, jobs it owns, or wakes addressed to it) and claims only
+// reports in its audience. An empty scope keeps the hub-wide legacy wake behavior; the claim
+// stays audience-bound (owner "" claims every unreported report).
+// µPi: 'Hardened wait' D4/D5: scoped wait for subagent sessions; S3 computes the scope from
+// the wait tool's on/targets inputs plus the caller's own jobs.
+func (m *Manager) WaitAndTakeUnreportedScoped(ctx context.Context, d time.Duration, by ReportedBy, owner string, scope JobScope) (WaitOutcome, []Job) {
+	return m.waitForEnd(ctx, d, true, by, owner, scope)
+}
+
+func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by ReportedBy, owner string, scope JobScope) (WaitOutcome, []Job) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -517,7 +637,7 @@ func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by
 
 	m.mu.Lock()
 	if take {
-		if ended := m.takeUnreportedLocked(by); len(ended) > 0 {
+		if ended := m.claimUnreportedLocked(by, owner, scope); len(ended) > 0 {
 			m.mu.Unlock()
 			return OutcomeEnded, ended
 		}
@@ -529,9 +649,21 @@ func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by
 		m.mu.Unlock()
 		return OutcomeTimeout, nil
 	}
+	// µPi: 'Hardened wait' F3: copy the caller's scope at registration. Callers build their
+	// scope per call and may reuse or mutate the map afterwards; the manager's reads under
+	// m.mu must never race that mutation. An empty scope stays empty (hub-wide legacy).
+	registeredScope := scope
+	if len(scope) > 0 {
+		registeredScope = make(JobScope, len(scope))
+		for id := range scope {
+			registeredScope[id] = true
+		}
+	}
 	w := &waiterEntry{
 		endCh:  make(chan struct{}, 1),
 		wakeCh: make(chan struct{}, 1),
+		owner:  owner,
+		scope:  registeredScope,
 	}
 	m.waiters[w] = struct{}{}
 	m.mu.Unlock()
@@ -582,7 +714,7 @@ func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by
 	m.mu.Lock()
 	var ended []Job
 	if take && outcome != OutcomeAborted {
-		ended = m.takeUnreportedLocked(by)
+		ended = m.claimUnreportedLocked(by, owner, scope)
 		if len(ended) > 0 {
 			outcome = OutcomeEnded
 		}
@@ -603,10 +735,26 @@ func (m *Manager) hasUnreportedLocked() bool {
 	return false
 }
 
-// Wake ends every blocked WaitForEnd early (e.g., user sent a message).
+// Wake wakes every blocked wait owned by the root session (hub agent ID ""), e.g. user input,
+// and cuts any settle window short. Waits owned by subagent sessions are not interrupted; use
+// WakeAgent for them. µPi: 'Hardened wait' D4: hub-wide wake stays root-scoped so a user message
+// to one session cannot interrupt another session's parked wait.
 func (m *Manager) Wake() {
+	m.WakeAgent("")
+}
+
+// WakeAgent wakes the blocked waits owned by hub agent agentID ("" for the root session, a
+// subagent's instance ID otherwise) and cuts any settle window short. Waiters owned by other
+// agents are not signaled. Waking a waiter that already returned is a no-op.
+// µPi: 'Hardened wait' D4 targeted wake.
+func (m *Manager) WakeAgent(agentID string) {
 	m.mu.Lock()
-	waiters := m.copyWaitersLocked()
+	var waiters []*waiterEntry
+	for w := range m.waiters {
+		if w.owner == agentID {
+			waiters = append(waiters, w)
+		}
+	}
 	m.mu.Unlock()
 	notifyWaiters(waiters, OutcomeWoken)
 }

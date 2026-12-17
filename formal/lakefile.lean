@@ -8,7 +8,7 @@ package «formal» where
 @[default_target]
 lean_lib «Teamwork» where
   srcDir := "."
-  globs := #[.submodules `Teamwork, .submodules `Swarm]
+  globs := #[.submodules `Teamwork, .submodules `Swarm, .submodules `Hub]
 
 /-- Spec coverage registry consumed by the `spec-manifest` generator. -/
 lean_lib «Spec» where

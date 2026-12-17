@@ -34,6 +34,8 @@ in `fixtures/README.md`. One outcome file per fixture id; files are committed.
 import Fixtures
 import Teamwork.Model.State
 import Teamwork.Model.Transition
+import Hub.State
+import Hub.Transition
 
 open Teamwork.Model
 
@@ -135,6 +137,12 @@ private def encodeOptStr (o : Option String) : Sexp.Sexp :=
   | none => .sym "none"
   | some s => .str s
 
+/-- Option Nat encoding: `none` symbol or an integer (hub waiter `deadline`). -/
+private def encodeOptNat (o : Option Nat) : Sexp.Sexp :=
+  match o with
+  | none => .sym "none"
+  | some n => .int (Int.ofNat n)
+
 private def encodeStringList (xs : List String) : Sexp.Sexp :=
   .list ((xs.map (fun s => Sexp.Sexp.str s)).toArray)
 
@@ -182,12 +190,47 @@ private def encodeState (s : State) : Sexp.Sexp :=
     .kw "worktrees", .list ((s.worktrees.map encodeWorktreeRec).toArray),
     .kw "victoryConfirmed", .bool s.victoryConfirmed]
 
+/-! ## Hub model encoders ('Hardened wait' S4/T4) -/
+
+private def hubJobStatusName (s : Hub.JobStatus) : String := match s with
+  | .Running => "Running" | .Idle => "Idle" | .Terminal => "Terminal"
+
+private def hubJobKindName (k : Hub.JobKind) : String := match k with
+  | .Bash => "Bash" | .Subagent => "Subagent"
+
+private def hubReporterName (r : Hub.Reporter) : String := match r with
+  | .None => "None" | .Wait => "Wait" | .Bash => "Bash" | .Message => "Message"
+
+private def encodeHubMessage (m : Hub.HubMessage) : Sexp.Sexp :=
+  .list #[.sym "HubMessage", .kw "id", .str m.id,
+    .kw "sender", .str m.sender, .kw "recipient", .str m.recipient,
+    .kw "body", .str m.body]
+
+private def encodeHubJob (j : Hub.Job) : Sexp.Sexp :=
+  .list #[.sym "Job", .kw "id", .str j.id,
+    .kw "kind", .sym (hubJobKindName j.kind), .kw "owner", .str j.owner,
+    .kw "status", .sym (hubJobStatusName j.status),
+    .kw "reporter", .sym (hubReporterName j.reporter),
+    .kw "pendingReport", .bool j.pendingReport,
+    .kw "addressed", .list ((j.addressed.map encodeHubMessage).toArray)]
+
+private def encodeHubWaiter (w : Hub.Waiter) : Sexp.Sexp :=
+  .list #[.sym "Waiter", .kw "owner", .str w.owner,
+    .kw "scope", encodeStringList w.scope, .kw "deadline", encodeOptNat w.deadline,
+    .kw "parked", .bool w.parked, .kw "woken", .bool w.woken]
+
+private def encodeHubState (s : Hub.State) : Sexp.Sexp :=
+  .list #[.sym "HubState", .kw "jobs", .list ((s.jobs.map encodeHubJob).toArray),
+    .kw "waiters", .list ((s.waiters.map encodeHubWaiter).toArray),
+    .kw "messages", .list ((s.messages.map encodeHubMessage).toArray)]
+
 /-- Encode an initial/expected sort value back into its c-sexp sort form. -/
 private def encodeSort (sv : Fixtures.SortVal) : Sexp.Sexp := match sv with
   | .ledger ls => .list (#[Sexp.Sexp.sym "Ledger"] ++ (ls.map encodeGateEntry).toArray)
   | .tasks ts => .list (#[Sexp.Sexp.sym "Tasks"] ++ (ts.map encodeTask).toArray)
   | .watchdog wd => encodeWatchdog wd
   | .state s => encodeState s
+  | .hub s => encodeHubState s
 
 /-! ## Evaluation: the real model functions -/
 
@@ -214,6 +257,68 @@ private def requireState (sv : Fixtures.SortVal) (name : String) :
   match sv with
   | .state s => .ok s
   | _ => .error s!"event {name}: requires a (State ...) initial sort"
+
+private def requireHubState (sv : Fixtures.SortVal) (name : String) :
+    Except String Hub.State :=
+  match sv with
+  | .hub s => .ok s
+  | _ => .error s!"event {name}: requires a (HubState ...) initial sort"
+
+/-- String-list field decoding (README pinning), same shape as Fixtures'. -/
+private def decodeStringList (t : Sexp.Sexp) (what : String) : Except String (List String) :=
+  match t with
+  | .list ds => do
+      let ss ← ds.mapM fun (d : Sexp.Sexp) =>
+        match d with | .str s => .ok s | _ => .error s!"{what}: expected strings"
+      pure ss.toList
+  | _ => .error s!"{what}: expected a list"
+
+/-- Hub event outcome: `.bool false` when the guard blocks (README blocked-event
+convention), otherwise the canonical `(HubState ...)` effect form. -/
+private def hubEvalOutcome (st : Hub.State) (n : String)
+    (args : Array Sexp.Sexp) : Except String Sexp.Sexp := do
+  match n with
+  | "SpawnJob" => do
+      let jt ← match args[0]? with
+        | some jt => .ok jt
+        | none => .error "SpawnJob: missing job argument"
+      let j ← Fixtures.decodeHubJob jt
+      if Hub.spawnJobGuard st j = false then pure (.bool false)
+      else pure (encodeHubState (Hub.spawnJob st j))
+  | "EndJob" => do
+      let jid ← fieldStr args "jid"
+      if Hub.endJobGuard st jid = false then pure (.bool false)
+      else pure (encodeHubState (Hub.endJobEffect st jid))
+  | "AgentMessage" => do
+      let sender ← fieldStr args "sender"
+      let to ← fieldStr args "to"
+      let body ← fieldStr args "body"
+      if Hub.agentMessageGuard st to = false then pure (.bool false)
+      else pure (encodeHubState (Hub.agentMessageEffect st sender to body))
+  | "UserInput" => do
+      let to ← fieldStr args "to"
+      if Hub.userInputGuard st to = false then pure (.bool false)
+      else pure (encodeHubState (Hub.userInputEffect st to))
+  | "WaitBegin" => do
+      let owner ← fieldStr args "owner"
+      let scT ← field args "scope"
+      let scope ← decodeStringList scT "scope"
+      let dur ← fieldNat args "dur"
+      if Hub.waitBeginGuard st owner scope dur = false then pure (.bool false)
+      else pure (encodeHubState (Hub.waitBeginEffect st owner scope dur))
+  | "WaitTimeout" => do
+      let owner ← fieldStr args "owner"
+      if Hub.waitTimeoutGuard st owner = false then pure (.bool false)
+      else pure (encodeHubState (Hub.waitTimeoutEffect st owner))
+  | "Claim" => do
+      let claimer ← fieldStr args "claimer"
+      let scT ← field args "scope"
+      let scope ← decodeStringList scT "scope"
+      let byS ← fieldSym args "byR"
+      let byR ← Fixtures.decodeHubReporter byS
+      if Hub.claimGuard st claimer scope = false then pure (.bool false)
+      else pure (encodeHubState (Hub.claimEffect st claimer scope byR))
+  | _ => .error s!"unknown Hub event {n}"
 
 /-- Evaluate one fixture's probe/event through the real Lean model functions and
 return the outcome as a c-sexp term: `.bool` for guard probes and blocked
@@ -242,23 +347,30 @@ private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
       let wd ← requireWatchdog sv evName
       pure (.bool (restartCapReached { initialState with watchdog := wd }))
   | n => do
-      -- Protocol event (Event constructor, capitalized): deterministic only.
-      let st ← requireState sv n
+      -- Hub model event ('Hardened wait' S4/T4): deterministic Hub.stepCase path.
       match n with
-      | "GateRecord" => do
-          let ms ← fieldStr args "milestone"
-          let it ← fieldNat args "iteration"
-          let rs ← fieldSym args "role"
-          let r ← decodeGateRole rs
-          let vs ← fieldSym args "verdict"
-          let v ← decodeVerdict vs
-          if gateRecordGuard st ms it r v = false then
-            -- README: an event whose guard blocks has no transition; the
-            -- outcome is `false`, never a sort form.
-            pure (.bool false)
-          else
-            pure (encodeState (gateRecord st ms it r v))
-      | _ => .error s!"unknown probe or event {n} (pinned set: README.md)"
+      | "SpawnJob" | "EndJob" | "AgentMessage" | "UserInput"
+      | "WaitBegin" | "WaitTimeout" | "Claim" =>
+          let st ← requireHubState sv n
+          hubEvalOutcome st n args
+      | _ => do
+          -- Protocol event (Event constructor, capitalized): deterministic only.
+          let st ← requireState sv n
+          match n with
+          | "GateRecord" => do
+              let ms ← fieldStr args "milestone"
+              let it ← fieldNat args "iteration"
+              let rs ← fieldSym args "role"
+              let r ← decodeGateRole rs
+              let vs ← fieldSym args "verdict"
+              let v ← decodeVerdict vs
+              if gateRecordGuard st ms it r v = false then
+                -- README: an event whose guard blocks has no transition; the
+                -- outcome is `false`, never a sort form.
+                pure (.bool false)
+              else
+                pure (encodeState (gateRecord st ms it r v))
+          | _ => .error s!"unknown probe or event {n} (pinned set: README.md)"
 
 /-! ## Fixture driver -/
 

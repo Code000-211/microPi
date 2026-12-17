@@ -368,3 +368,48 @@ and the Lean doc comments was updated and re-verified against the merged tree
   PlanStepSnapshot has no DependsOn field, desktop_facade.go:200-204).
 - All M6 iter-2 corrected anchors (§8 iter-2 block) re-verified against source
   before commit.
+
+## 11. Hub ('Hardened wait'): wait/scoped-wait/claim ↔ Lean ↔ Go ↔ tests
+
+The background-job hub model: `formal/Hub/State.lean` (jobs, waiters, hub
+messages) and `formal/Hub/Transition.lean` (guards/effects, `step`,
+preservation theorems); bounded BFS explorer in `formal/Hub/Explore.lean`
+(`Hub.Explore.run`, invoked by `lake exe explore`). Model semantics are the
+as-built Go on current main; the root ownership token `""` and the hub address
+`"root"` are kept distinct (State.lean header). Fixtures:
+`fixtures/hub-{incident-post-fix,bug-a,bug-b,f5-reporter-blocked}.csexp`;
+the pre-fix counterexample (root reporter steals a scoped waiter's entry when
+the guard is keyed only on root waiters) is documented in Transition.lean and
+was the motivation for F5 (board N10).
+
+| Property (spec ID) | Lean theorem(s) | Go mechanism (anchor) | Go test | Coverage |
+|---|---|---|---|---|
+| WaitWellDefined (HU-WAIT-WELL-DEFINED, P1) | `Hub.waitWellDefined_preservation`; binder `Hub.waitBeginBinds` (non-empty scope, positive dur, events bound, scope copied F3) | `wait.go` `WaitTool.Execute` P1 gate + `computeWaitScope` (wait.go:401); `jobs.go` `Manager.WaitAndTakeUnreportedScoped` (jobs.go:626) single-lock claim+register | `TestHubSpecWaitScopedBindingPreserved` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestWaitScopeIncidentSub8WaitsOnSub7Job`; `TestWaitScopeEmptyReturnsImmediately` (wait_scope_micropi_test.go); `TestWaiterScopeCopiedAtRegistration` (scoped_claim_fixes_test.go) | T |
+| InterruptCoverage (HU-INTERRUPT-COVERAGE, P2) | `Hub.interruptCoverage_preservation` (UserInput(to a) / AgentMessage(to a) / EndJob(j) with j owned or watched by a ⇒ parked `a` woken or claimable) | `jobs.go` `Manager.WakeAgent` (jobs.go:750); `hub.go` `Manager.SendMessage` audience wakes (hub.go:104); `interactive_transcript.go` `InteractiveMode.wakeUserInput` (:848) | `TestHubSpecInterruptCoverageWakesAudience` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestScopedWaiterWokenByAudienceEvents`, `TestScopedWakeTargeting` (scoped_wait_test.go); `TestUserSteerWakesParkedWait` (interactive_user_input_wake_test.go); `TestChildTurnReportWakesSubagentParentScopedWait` (wait_report_path_test.go); `TestSubagentHubMailboxAndIdleWakeup` (hub_subagents_test.go) | T |
+| NoScopedSteal (HU-NO-SCOPED-STEAL, P3 + F5) | `Hub.noScopedSteal_preservation`; corollary `Hub.noScopedSteal_entry_survives`; F5 block lemma `Hub.reporterBlocked_of_parkedWaiterOfScoped` | `jobs.go` `Manager.takeUnreportedIfNoWaiters` (jobs.go:563) F5 any-parked-waiter block; `JobReporter.report` (jobs.go:966) | `TestHubSpecNoScopedStealReporterBlocked` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestScopedTakeAudience` (scoped_wait_test.go); `TestClaimAddressedIndependentOfReportGate`, `TestSendMessageDeliverErrorRollsBackAddressed` (scoped_claim_fixes_test.go); `TestWaitAndTakeUnreportedNoJobReporterTheftRace` (jobs_test.go) | T |
+| Explorer soundness (HU-SUCC-SOUND) | `Hub.Explore.successors_sound` (explored edges ⊆ `Hub.step`); incident/BugA/BugB trace re-reachability | bounded hub exploration (`formal/Hub/Explore.lean`, `lake exe explore`) | — | **GAP** (P): model-level witness, mirrors TW-SUCC-SOUND/SW-SUCC-SOUND |
+
+F5 encoding note: the claim guard for the root reporter (`Claim ""`) is
+`!reporterBlockedB s`, keyed on ANY parked waiter — including scoped subagent
+waiters whose audience excludes the report. Without that conjunct the property
+would over-claim (root would claim hub-wide and strip a scoped waiter's
+entry); the pre-fix counterexample in Transition.lean shows the guard returning
+false (steal allowed) versus the as-built true (blocked). Per-instance ladder
+keying (board N13) is collapsed into the per-call `dur` parameter, as
+documented in State.lean.
+
+Scope note (challenger finding 6, board N25): two Go wake/retention paths are
+OUTSIDE the modeled surface. (1) `notifyParent` (hub.go:65) — a subagent turn
+report waking its parent's audience — is not a modeled event; the model's
+`EndJob` covers job completion, and the parent-report wake is covered
+behaviorally by `TestChildTurnReportWakesSubagentParentScopedWait` (the
+addressed-message path of `SendMessage` IS modeled, as Bug B). (2) prune and
+retention (F4: maxEndedJobs/maxHubMessages caps, addressed-entry retention in
+`pruneLocked`) — the model has no caps; every explored state is finite by the
+bounded BFS instance, and cap-driven eviction is not represented.
+
+Fixtures pin the four behavioral claims through the real Lean model functions
+(`lake build Fixtures` + `lake exe spec-oracle --check`): the post-fix incident
+(sub8 woken, bg2 terminal), Bug A (UserInput wakes a parked root wait), Bug B
+(addressed hub message wakes + claimable entry), and the F5 block (root claim
+blocked while a scoped waiter is parked).

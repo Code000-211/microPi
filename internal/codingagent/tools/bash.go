@@ -51,6 +51,9 @@ type BashTool struct {
 	SpawnHook BashSpawnHook
 	// BackgroundJobs manages backgrounded bash commands and wakeup notifications.
 	BackgroundJobs *jobs.Manager
+	// OwnerAgentID is the hub agent ID of the agent this tool belongs to: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: backgrounded jobs record it as JobSpec.ParentID so wait can scope jobs per agent ('Hardened wait' D1).
+	OwnerAgentID string
 	// Remote routes execution over SSH when active.
 	Remote *remote.Manager
 	// Tracker, given, takes the files a command printed whole with `cat` as read, and the files it changed as edit
@@ -204,6 +207,7 @@ func (t *BashTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 		binDir:                   t.BinDir,
 		spawnHook:                t.SpawnHook,
 		backgroundJobs:           t.BackgroundJobs,
+		ownerAgentID:             t.OwnerAgentID,
 		remote:                   t.Remote,
 		tracker:                  t.Tracker,
 		checks:                   t.Checks,

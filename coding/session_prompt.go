@@ -52,16 +52,18 @@ type QueueInputOptions struct {
 
 // Steer awaits input handlers and skill/template expansion, rejects extension commands, and queues the result before the next model call.
 func (s *Session) Steer(ctx context.Context, text string, images []ai.ImageContent, options *QueueInputOptions) (QueuedInputDisposition, error) {
+	// µPi: 'Hardened wait' D4: user input wakes the waits this session owns, not other sessions'.
 	if s.backgroundJobs != nil {
-		s.backgroundJobs.Wake()
+		s.backgroundJobs.WakeAgent(s.hubAgentID)
 	}
 	return s.queueUserInput(ctx, text, images, extension.DeliverAsSteer, options)
 }
 
 // FollowUp awaits input handlers and skill/template expansion, rejects extension commands, and queues the result after the current turn's tools and steering finish.
 func (s *Session) FollowUp(ctx context.Context, text string, images []ai.ImageContent, options *QueueInputOptions) (QueuedInputDisposition, error) {
+	// µPi: 'Hardened wait' D4: user input wakes the waits this session owns, not other sessions'.
 	if s.backgroundJobs != nil {
-		s.backgroundJobs.Wake()
+		s.backgroundJobs.WakeAgent(s.hubAgentID)
 	}
 	return s.queueUserInput(ctx, text, images, extension.DeliverAsFollowUp, options)
 }
@@ -175,8 +177,9 @@ func (s *Session) buildSystemPromptOptions(toolNames []string) *extension.BuildS
 
 // Prompt awaits command/input dispatch, optional resource expansion, queueing or an ordinary turn. Extension command arguments retain all text after the first space. Invocation options do not replace system-prompt construction state.
 func (s *Session) Prompt(ctx context.Context, text string, options ...*PromptOptions) error {
+	// µPi: 'Hardened wait' D4: user input wakes the waits this session owns, not other sessions'.
 	if s.backgroundJobs != nil {
-		s.backgroundJobs.Wake()
+		s.backgroundJobs.WakeAgent(s.hubAgentID)
 	}
 	var opts PromptOptions
 	if len(options) > 0 && options[0] != nil {

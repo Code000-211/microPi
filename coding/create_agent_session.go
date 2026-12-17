@@ -40,6 +40,9 @@ type CreateAgentSessionFromServicesOptions struct {
 	// µPi: BackgroundJobs and SharedBackgroundJobs allow child subagent sessions to share the root session's hub.
 	BackgroundJobs       *jobs.Manager
 	SharedBackgroundJobs bool
+	// µPi: HubAgentID is the hub agent ID of the created session: "" for the root session, a subagent's instance ID otherwise.
+	// It flows to the session's tools so background jobs and wait scopes carry the spawning agent ('Hardened wait' D1).
+	HubAgentID string
 	// µPi: Remote and SharedRemote allow child subagent sessions to share the root session's SSH remote connection.
 	Remote       *remote.Manager
 	SharedRemote bool
@@ -147,6 +150,7 @@ func createAgentSessionOver(options CreateAgentSessionFromServicesOptions, resou
 		ResourceLoader:         resourceLoader,
 		BackgroundJobs:         options.BackgroundJobs,
 		SharedBackgroundJobs:   options.SharedBackgroundJobs,
+		HubAgentID:             options.HubAgentID,
 		Remote:                 options.Remote,
 		SharedRemote:           options.SharedRemote,
 		SkipDocsearchWarm:      options.SkipDocsearchWarm,

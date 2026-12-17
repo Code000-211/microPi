@@ -157,9 +157,11 @@ type Session struct {
 
 	backgroundJobs       *jobs.Manager
 	sharedBackgroundJobs bool
-	jobReporter          *jobs.JobReporter
-	jobReporterCancel    context.CancelFunc // µPi: cancels in-flight job report turns on Dispose/Close
-	backgroundChecks     *checks.BackgroundChecks
+	// µPi: hubAgentID is the hub agent ID this session's tools act as: "" for the root session, a subagent's instance ID otherwise ('Hardened wait' D1).
+	hubAgentID        string
+	jobReporter       *jobs.JobReporter
+	jobReporterCancel context.CancelFunc // µPi: cancels in-flight job report turns on Dispose/Close
+	backgroundChecks  *checks.BackgroundChecks
 	// µPi: M3↔M4 fileTracker reference for compaction/pruning residency invalidation and nested instruction reset.
 	fileTracker *filetracking.Tracker
 	// µPi: M2↔M4 interactive PTY session manager closed on Session.Close.
@@ -370,6 +372,9 @@ type SessionOptions struct {
 	fileTracker          *filetracking.Tracker
 	BackgroundJobs       *jobs.Manager
 	SharedBackgroundJobs bool
+	// µPi: HubAgentID is the hub agent ID of the session: "" for the root session, a subagent's instance ID otherwise.
+	// It flows to the session's tools so background jobs and wait scopes carry the spawning agent ('Hardened wait' D1).
+	HubAgentID string
 	// µPi: SkipDocsearchWarm disables eager background docsearch indexing at session start
 	// (used for temporary child subagent worktrees so spawning workers does not re-index).
 	SkipDocsearchWarm bool
@@ -966,6 +971,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		},
 		backgroundJobs:             opts.BackgroundJobs,
 		sharedBackgroundJobs:       opts.SharedBackgroundJobs,
+		hubAgentID:                 opts.HubAgentID,
 		backgroundChecks:           opts.BackgroundChecks,
 		fileTracker:                opts.fileTracker,
 		ptyManager:                 registry.ptyManager,
@@ -1915,6 +1921,10 @@ func (s *Session) closeSuperseded(successor *Session) error {
 // BackgroundJobs returns the session's background job manager.
 func (s *Session) BackgroundJobs() *jobs.Manager { return s.backgroundJobs }
 
+// HubAgentID returns the hub agent ID this session's tools act as: "" for the root session, the subagent's
+// instance ID otherwise ('Hardened wait' D1).
+func (s *Session) HubAgentID() string { return s.hubAgentID }
+
 // BackgroundChecks returns the session's background compiler and linter checks coordinator,
 // or nil if none was initialized.
 //
@@ -2660,6 +2670,7 @@ func (s *Session) QueueSteer(text string, images []ai.ImageContent) {
 	s.queueMu.Unlock()
 	s.emitQueueUpdate()
 	s.agent.Steer(s.QueuedUserMessage(text, images))
+	s.wakeScopedWaiters()
 }
 
 // QueueFollowUp admits already-processed input after the active turn. Modes that own input dispatch use this boundary to avoid running handlers twice.
@@ -2669,6 +2680,17 @@ func (s *Session) QueueFollowUp(text string, images []ai.ImageContent) {
 	s.queueMu.Unlock()
 	s.emitQueueUpdate()
 	s.agent.FollowUp(s.QueuedUserMessage(text, images))
+	s.wakeScopedWaiters()
+}
+
+// wakeScopedWaiters wakes the background hub waits owned by this session ('Hardened wait' Bug A/D4):
+// user input admitted at this boundary interrupts this session's parked waits and no other
+// session's. Waking a waiter that already returned is a no-op, so the extra wake from
+// Session.Steer/FollowUp/Prompt is idempotent.
+func (s *Session) wakeScopedWaiters() {
+	if s.backgroundJobs != nil {
+		s.backgroundJobs.WakeAgent(s.hubAgentID)
+	}
 }
 
 // QueuedUserMessage is the user message QueueSteer and QueueFollowUp admit. A message with images is marked, and its images are

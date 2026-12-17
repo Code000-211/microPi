@@ -51,6 +51,15 @@ var specOracleMappedClaims = []string{
 // entry must carry a reason (ORACLE_DESIGN.md §2 mapping).
 var specOracleSkippedClaims = map[string]string{
 	"gate-record-approve": "GateRecord is a deterministic transition implemented only inside the live team_gate_record tool runtime (actor state, persistence, GATE_STATUS.md rendering); it has no pure Go predicate over the fixture domain",
+	// Hub fixtures ('Hardened wait' S4): the HubState step semantics are verified
+	// Lean-side only (lake exe spec-oracle --check regenerates and compares the
+	// committed outcomes); a pure Go probe would re-implement the model, which is
+	// exactly what the harness avoids. Behavior-level Go coverage lives in
+	// internal/codingagent/jobs and the S5 covering tests in coding/subagents.
+	"hub-incident-post-fix":   "HubState step model (formal/Hub/Transition.lean) has no pure Go predicate; fidelity is checked Lean-side by lake exe spec-oracle --check, behaviorally by the internal/codingagent/jobs scoped-wait suite",
+	"hub-bug-a":               "HubState step model (formal/Hub/Transition.lean) has no pure Go predicate; fidelity is checked Lean-side by lake exe spec-oracle --check, behaviorally by the internal/codingagent/jobs scoped-wait suite",
+	"hub-bug-b":               "HubState step model (formal/Hub/Transition.lean) has no pure Go predicate; fidelity is checked Lean-side by lake exe spec-oracle --check, behaviorally by the internal/codingagent/jobs scoped-wait suite",
+	"hub-f5-reporter-blocked": "HubState step model (formal/Hub/Transition.lean) has no pure Go predicate; fidelity is checked Lean-side by lake exe spec-oracle --check, behaviorally by the internal/codingagent/jobs scoped-wait suite",
 }
 
 func TestSpecOracleDifferential(t *testing.T) {

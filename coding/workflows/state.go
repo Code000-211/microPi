@@ -41,6 +41,8 @@ type Controller struct {
 	goal     *goalState
 	teamwork *teamworkState
 	swarm    *swarmState
+	// autoresearch holds the /autoresearch loop state (coding/workflows/autoresearch.go).
+	autoresearch *AutoresearchState
 
 	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once
@@ -211,6 +213,25 @@ func (c *Controller) loadArtifacts() {
 			}
 		}
 	}
+	// µPi: /autoresearch resumes on restart: the loop is settle-hook-driven (no
+	// orphaned background scheduler like swarm's), so a persisted open session
+	// re-enters the mode. Baseline and run ledger replay verbatim (single-writer
+	// rule, AR-BASELINE-STABLE); pendingInput is not persisted.
+	if st, ok := readAutoresearchBoard(filepath.Join(dir, "autoresearch")); ok {
+		// µPi M1 (B2 gate): only adopt the autoresearch mode when no other mode
+		// is active; a tampered or stale board.json must not hijack a plan/goal
+		// activeMode. The refusal path must leave a CONSISTENT state: the record
+		// is still loaded for /autoresearch status, but SessionOpened is
+		// normalized to false so the tool guards, the active-mode tool list and
+		// startAutoresearch (which would otherwise claim "already active") all
+		// agree the mode is off.
+		if st.SessionOpened && c.activeMode == "" {
+			c.activeMode = "autoresearch"
+		} else {
+			st.SessionOpened = false
+		}
+		c.autoresearch = st
+	}
 }
 
 // µPi: sync external edits made to plan.md on disk (e.g. during /grill-me) before persisting
@@ -352,10 +373,12 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 		c.stopTeamwork("")
 	case "swarm":
 		c.stopSwarm("")
+	case "autoresearch":
+		c.stopAutoresearch("")
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -386,6 +409,14 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["board_post"] = true
 		want["board_read"] = true
 		want["bash_chain"] = true
+	case "autoresearch":
+		// Autoresearch experiment tools are active only while the mode is on
+		// (OMP init/run/log/update_notes mirror, B2).
+		want["init_experiment"] = true
+		want["run_experiment"] = true
+		want["log_experiment"] = true
+		want["escalate"] = true
+		want["update_notes"] = true
 	}
 
 	current := c.pi.GetActiveTools()
@@ -600,6 +631,8 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 		} else {
 			parts = append(parts, "swarm")
 		}
+	case "autoresearch":
+		parts = append(parts, "autoresearch")
 	}
 	if s.DeepReasoning {
 		if s.DeepPhase != "" {

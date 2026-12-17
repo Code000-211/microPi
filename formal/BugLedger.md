@@ -116,3 +116,95 @@ ledger.
   guarded path. Go anchors: coding/workflows/teamwork.go L499-524
   (stopTeamwork), L516 (`mgr.Kill(orchID)`), cascade via
   coding/subagents/manager.go L1019/L1054 (collectDescendants).
+
+## OMP autoresearch defects (hardened as proved invariants; slice A7)
+
+Source of record: the A0 anchor table (upstream `can1357/oh-my-pi`,
+`packages/coding-agent/src/autoresearch/`, fetched via `gh api`). Each defect
+below is fixed in the µPi model as a proved invariant (plan Decisions 2/3) and,
+in the planned Go, by a guard (B2/B4; functions marked planned — files not yet
+written). Lean witnesses cite `formal/Autoresearch/`.
+
+- (k) Double-pending race (D1). OMP's `abandonPendingRuns` and `insertRun` are
+  separate statements with no constraint or transaction
+  (tools/run-experiment.ts:76-82 + storage.ts:505-522, 425-441; doc "Tables":
+  "not enforced by a constraint or a transaction"): two overlapping
+  `run_experiment` calls can leave two pending rows. µPi fix (planned Go: B2
+  `runExperimentTool` + B4 guard map): `runExperimentGuard` refuses a second
+  start while a run is Pending. Lean witness: `AR_ONE_PENDING`
+  (Autoresearch/Proofs.lean:186; single-step `atMostOnePending_of_step`,
+  Autoresearch/Invariants.lean:616); demo traces dpS0..dpS5 (Autoresearch/Model.lean).
+  Severity: medium — corrupts the run ledger the cap and keep-gate count.
+- (l) Cross-branch clear (D2). OMP's `handleClear` resolves the session via
+  `getActiveSession()` with NO branch filter (index.ts:401-402 +
+  storage.ts:287-293; doc "Clearing": "that looks like a defect") — a clear can
+  hard-reset to another branch's baseline and close it. µPi fix (planned Go: B1
+  `clearAutoresearch`): `ClearAutoresearch` carries the branch and touches only
+  that branch's sessions. Lean witness: `AR_BRANCH_SCOPED_CLEAR`
+  (Autoresearch/Proofs.lean:619; single-step `clear_preserves_other_sessions`,
+  Autoresearch/Invariants.lean:1223, `hasOpenSessionOn_clear_ne` :1202); demo
+  traces xbS0..xbS7 (Autoresearch/Model.lean). Severity: high — destructive
+  (tree reset to the wrong baseline).
+- (m) Unverified keep status (D3). OMP records the agent-chosen status and only
+  WARNS on a dirty keep (tools/log-experiment.ts:96 keep path, :154-158
+  warn-only metric diff; doc: "records, not gates") — a `keep` is stored even on
+  non-zero exit or missing parsed metric. µPi fix (planned Go: B2
+  `logExperimentTool`): `logExperimentGuard` rejects `keep` unless the run
+  Completed with exit 0 AND a parsed primary metric. Lean witnesses:
+  `AR_KEEP_CLEAN` (Autoresearch/Proofs.lean:362; extraction
+  `logExperimentGuard_keep_clean`, Autoresearch/Invariants.lean:501) and
+  `AR_LOG_ONCE` (Proofs.lean:208) freezing the record; demo traces
+  keepS0..keepS9 (Autoresearch/Model.lean). Severity: medium — corrupts the
+  results record (best-metric math), not the working tree.
+
+## Researcher-clause incident (Karpathy hardening, slices L1–G5)
+
+- (n) Cram incident class: unsurveyed escalation + blocking question. The
+  user's cram test (`~/repos/cram`, "make CRAM pass >= 20% of ARC AGI")
+  exposed the missing *researcher* half of the loop: the run plateaued
+  in-space, tried two bounded predictors, and stopped with "the mechanism
+  class is unreachable" — an escalation with NO directions (no map) — while
+  its own pre-registration said "the autoresearch loop EXPECTS mechanism
+  edits". The same run then stalled the unattended session on a blocking
+  `ask_question`. Two defects in one incident: (1) the stop carried no
+  surveyed directions, so the human had to reconstruct the state; (2) the
+  blocking question froze an unattended loop (Karpathy `program.md`:
+  "NEVER STOP … do NOT pause to ask the human if you should continue").
+  µPi guards, by layer:
+  - Model: `AR_ESCALATION_SURVEYED` (Autoresearch/Proofs.lean:887) — at
+    plateau (`plateauStreak >= plateauThreshold`) an `Escalate` step requires
+    non-empty `directions`; the unsurveyed-escalation transition does not
+    exist in the modeled relation. `AR_PLATEAU_LEDGER_LOCAL`
+    (Proofs.lean:998) keeps the plateau signal LEDGER-LOCAL only (the streak
+    changes only via the LogExperiment keep-reset rule, NewSegment resets,
+    every other event leaves it fixed; the theorem has no StepStar/non-terminal
+    corollary — the manifest disclaims one). Non-termality is witnessed on the
+    Go side: `onAutoresearchBeforeSettle` has no plateau branch, pinned by
+    `TestAutoresearchBeforeSettleTable/"plateau is not terminal: armed
+    continue at plateauStreak >= threshold"` (9dd180a2e) and the fixture
+    `autoresearch-plateau-continue-ok` (Model.lean note 16 states the design
+    intent).
+  - Go: the `escalate` tool is the only sanctioned stop and carries a map
+    (summary + directions; `escalateGuard`, autoresearch.go:384 — directions
+    are REQUIRED only at plateau, pre-plateau escalations may carry none,
+    Correspondence §10.6-6);
+    `ask_question` is blocked at the Controller `OnToolCall` layer while the
+    mode is on, with a redirect to notes / escalate / `/autoresearch off`
+    (`checkAutoresearchAskQuestionToolCall`, autoresearch.go:839; wiring
+    extension.go:106) — unattended semantics enforced at the tool layer,
+    not hoped for. The researcher doctrine (NEVER STOP, plateau repertoire,
+    simplicity criterion, escalate-with-map) is injected into the start
+    message and continuation nudge (`autoresearchResearcherClause`,
+    autoresearch.go:1070) — prompt content elided from the model (note 15).
+  - Fixtures: `autoresearch-escalation-unsurveyed-block` (plateau, empty
+    directions → outcome false), `autoresearch-escalation-surveyed-ok`,
+    `autoresearch-plateau-continue-ok` (formal/fixtures/).
+  - Tests: `TestAutoresearchPlateauEscalation`, `TestAutoresearchEscalateTool`,
+    `TestAutoresearchAskQuestionBlock`, `TestAutoresearchResearcherDoctrine`,
+    `TestAutoresearchBeforeSettleTable/"plateau is not terminal: armed
+    continue at plateauStreak >= threshold"`.
+  Severity: high for unattended runs — the incident both wasted the plateau
+  (in-space resampling) and deadlocked the session. Correspondence: §10.5
+  (tenet mapping), §10.6 (deviations register).
+  Source pin: karpathy/autoresearch @ master
+  228791fb499afffb54b46200aca536f79142f117 (Correspondence §10.5).

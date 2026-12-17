@@ -35,7 +35,10 @@ lake env lean Explore.lean       # BOTH explorations (Teamwork + Swarm), exit 0
    6 swarm targets + `SwarmInv` (§2), and the T4 bridges (§4) each carry a Go
    mechanism and either a test or a GAP flag.
 6. **Every spec hardening is labeled** — §5 (HARDENING register).
-7. **Every deviation is labeled** — §6 register (teamwork + swarm 1–8).
+7. **Every deviation is labeled** — §6 register (teamwork + swarm 1–8);
+   autoresearch deviations, Compose doc-drift and bounded-search limits:
+   §10.2–§10.4 (slice A7); researcher-clause (Karpathy hardening) deviations:
+   §10.6 (slice G6).
 8. **All line anchors verified** — §8.
 9. **Zero sorry; build + explore exit 0** — §9.
 
@@ -196,6 +199,10 @@ every blocked call). The new background Lean checker
 | (h) Race 3 message-at-boundary drain | `race3S0..race3S2` + `orphanedMessages` |
 | (i) kill-with-pending-inbox orphan | `killOrphanS0..killOrphanS3` |
 | (j) stop-with-pending-inbox orphan | `stopOrphanS0..stopOrphanS3` |
+| (k) OMP double-pending race (autoresearch D1) | `AR_ONE_PENDING` (Proofs.lean:186) + `atMostOnePending_of_step` (Invariants.lean:616) + demo traces dpS0..dpS5 (Model.lean) |
+| (l) OMP cross-branch clear (autoresearch D2) | `AR_BRANCH_SCOPED_CLEAR` (Proofs.lean:619) + `clear_preserves_other_sessions` (Invariants.lean:1223) + demo traces xbS0..xbS7 (Model.lean) |
+| (m) OMP unverified keep status (autoresearch D3) | `AR_KEEP_CLEAN` (Proofs.lean:362) + `AR_LOG_ONCE` (:208) + `logExperimentGuard_keep_clean` (Invariants.lean:501) + demo traces keepS0..keepS9 (Model.lean) |
+| (n) Cram incident class: unsurveyed escalation + blocking question (Karpathy researcher clause) | `AR_ESCALATION_SURVEYED` (Proofs.lean:887) guards the unsurveyed-escalation half model-side; the ask_question block is Go/tool-layer only (prompt/tool surface elided, Model.lean note 15) — no Lean witness by design (§10.5) |
 
 Severity note: (e) medium vs (g-2b) high for the same cap-bypass mechanism is
 reconciled inside BugLedger entry (e) (transient window vs unbounded-loop
@@ -368,6 +375,450 @@ and the Lean doc comments was updated and re-verified against the merged tree
   PlanStepSnapshot has no DependsOn field, desktop_facade.go:200-204).
 - All M6 iter-2 corrected anchors (§8 iter-2 block) re-verified against source
   before commit.
+
+## 10. Autoresearch: targets ↔ Lean ↔ Go ↔ tests (slice A7)
+
+Status: Phase 1 (Lean) — `formal/Autoresearch/{Model,Invariants,Proofs,Explore,Compose}.lean`,
+`lake build` green, zero `sorry`, bounded explorer exit 0. The Go column names the
+functions of plan slices B1–B4 (the OMP contract of
+record is the A0 anchor table, source `can1357/oh-my-pi`
+`packages/coding-agent/src/autoresearch/`). B1 (state + commands,
+`coding/workflows/autoresearch.go`) and B2 (experiment tools,
+`coding/workflows/autoresearch_tools.go`) have landed and their rows cite the
+real Go files and tests; the B3/B4 rows remain planned paths and **GAP**.
+`AR-SWARM-COMPOSE` (plan slice A5, `formal/Autoresearch/Compose.lean`) is merged
+to main; its theorems are covered in §10.4 (model-level; Go wiring deferred).
+
+Reproduce:
+
+```sh
+cd formal
+lake build                                # exit 0, zero sorry
+lake env lean Autoresearch/Explore.lean   # bounded search, exit 0
+```
+
+### 10.1 Targets ↔ Lean ↔ Go ↔ tests
+
+Coverage classes per §1: (T) proof + Go test, (P) proof + code reading,
+(GAP) no Go test yet. Go mechanism anchors are the merged files
+`coding/workflows/autoresearch.go` (guards/effects, B1) and
+`coding/workflows/autoresearch_tools.go` (tools, B2); B3/B4 rows keep their
+planned paths. The A0 anchor table records the OMP contract of record.
+
+| Property (spec id) | Lean theorem(s) | Go mechanism (B1–B4) | Go test | Coverage |
+|---|---|---|---|---|
+| At most one Pending run (AR-ONE-PENDING; D1 hardening, BugLedger (k)) | `AR_ONE_PENDING` (Proofs.lean:186; reachability via `onePending_reachable` :180; single-step `atMostOnePending_of_step` Invariants.lean:616) | B2 `runExperimentExecute` refuses a second start while a run is Pending (`autoresearch_tools.go`; guard `runExperimentGuard`, `autoresearch.go`); B4 guard map — planned | `TestAutoresearchGuardFixtures/double-pending block (AR-ONE-PENDING, dpS*)`; `TestAutoresearchRunExperimentTool/double-pending block (D1)` | **T** (guard + tool level) |
+| Run-id uniqueness (iter-2 hardening) | `noDupRunIds_of_step` (Invariants.lean:735); faithfulness: OMP ids are DB autoincrement PKs (storage.ts), never reused | B2 auto id allocation + duplicate rejection in `runExperimentExecute` (`autoresearch_tools.go`); guard `runExperimentGuard` (`autoresearch.go`) | `TestAutoresearchGuardFixtures/duplicate run-id (iter-2 hardening, dupS*)`; `TestAutoresearchRunExperimentTool/duplicate run id blocked` + `/auto ids advance past completed runs` | **T**; faithful to OMP except the caller-settable `run_id` param (§10.2-2, §10.2-20) — no legitimate sequence blocked |
+| METRIC parse (no AR id; feeds AR-KEEP-CLEAN/AR-BEST-METRIC; note 1, §10.2-8) | no AR-* invariant of its own: the model records parsedMetric presence/value only (Model.lean note 1) | B2 `parseAutoresearchMetrics`/`autoresearchMetricInt` (`autoresearch_tools.go`) | `TestAutoresearchMetricParser` (grammar, Int proxy, denied keys, repeat last-wins, missing-line → keep-gate block) | **T** |
+| Logged is terminal (AR-LOG-ONCE) | `AR_LOG_ONCE` (Proofs.lean:208; single-step `logged_stage_of_step` Invariants.lean:846) | B2 `logExperimentExecute` finalizes once; stage conjunct in `autoresearchLogBlockReason` (`autoresearch_tools.go`) | `TestAutoresearchEffectTraces/happy path` (Logged stage asserted); terminal re-log itself untested | **P** + scoped **GAP** (re-log of a Logged run has no direct test) |
+| keep requires a clean run (AR-KEEP-CLEAN; D3 hardening, BugLedger (m)) | `AR_KEEP_CLEAN` (Proofs.lean:362; `keepRunsClean` :228; extraction `logExperimentGuard_keep_clean` Invariants.lean:501) | B2 keep-gate in `logExperimentExecute`/`autoresearchLogBlockReason` (`autoresearch_tools.go`); guard `logExperimentGuard` (`autoresearch.go`) | `TestAutoresearchGuardFixtures/keep-gate (AR-KEEP-CLEAN, keepS*)`; `TestAutoresearchLogExperimentTool` (dirty keep blocked; exitCode conjunct isolated (M2); no-metric keep blocked) | **T** |
+| Iteration cap — LOG-GATE FORM ONLY (AR-CAP-BOUNDED) | `AR_CAP_BOUNDED` (Proofs.lean:417), `AR_CAP_BOUNDED_INITIAL` (:423); `logGateHolds` (:392); extraction `logExperimentGuard_cap` (Invariants.lean:533); guard `logExperimentGuard` (Model.lean:445, segment-scoped) | B2 log-gate in `logExperimentGuard` + `autoresearchLogBlockReason` (`autoresearch.go`, `autoresearch_tools.go`); B3 settle-hook cap check — planned | `TestAutoresearchGuardFixtures/cap block (AR-CAP-BOUNDED, capS*)`; `TestAutoresearchLogExperimentTool/cap block auto-offs the mode and clears activeMode (M8)` + `/cap block before logging (autoresearch-cap-block)` | **T** for the log-gate form; §10.2-1 wording carries (per-segment bound unprovable via cap re-supply; predicate is guard-local) |
+| Resume only when armed (AR-RESUME-ARMED) | `AR_RESUME_ARMED` (Proofs.lean:452; single-step `armedResume_of_step` Invariants.lean:1356) | B3 arming flags in `onAutoresearchBeforeSettle` (`autoresearch.go`) — planned | — | **GAP** |
+| Nudge budget (AR-NUDGE-BOUNDED; µPi addition) | `AR_NUDGE_BOUNDED` (Proofs.lean:505; single-step `nudgeCount_le_of_step` Invariants.lean:1266) | B3 nudge counter (`autoresearch.go`) — planned; mirrors `maxSwarmSettleNudges` (swarm.go L79, value 3) | — | **GAP**; OMP has no nudge budget (§10.2-15) |
+| Baseline single writer (AR-BASELINE-STABLE) | `AR_BASELINE_STABLE` (Proofs.lean:533; single-step `baseline_of_step` Invariants.lean:1410) | B2 segment bump in `initExperimentTool`/`newSegmentEffect` (`autoresearch_tools.go`) | `TestAutoresearchEffectTraces/new segment is the only baseline writer`; `TestAutoresearchInitExperimentTool/new_segment without an open session does not bump` | **T** |
+| Mode exclusivity, start direction (AR-MODE-EXCLUSIVITY) | `AR_MODE_EXCLUSIVITY_START` (Proofs.lean:571), `AR_MODE_EXCLUSIVITY` (:581); `startAutoresearchGuard_facts` (Invariants.lean:1444), `noOtherMode_of_step` (:1472) | B1 start guard refuses while teamwork/swarm active (`autoresearch.go`) — planned; HARDENING vs `deactivateOtherModes` teardown (§10.2-11) | — | **GAP** + **H**; one-way only (§10.2-12) |
+| Branch-scoped clear (AR-BRANCH-SCOPED-CLEAR; D2 hardening, BugLedger (l)) | `AR_BRANCH_SCOPED_CLEAR` (Proofs.lean:619, over `ClearScopedTo` :611; single-step `clear_preserves_other_sessions` Invariants.lean:1223, `hasOpenSessionOn_clear_ne` :1202) | B1 `clearAutoresearch` resolves by current branch (`autoresearch.go`) — planned | — | **GAP** |
+| Best metric = direction-aware fold over kept runs (AR-BEST-METRIC) | `AR_BEST_METRIC` (Proofs.lean:848; derived best, no state field) | B2 best/baseline computation (`autoresearch_metrics.go`) — planned | — | **GAP** |
+| Notes update (update_notes tool; no AR id — prompt content elided, §10.2-18) | no AR-* invariant (notes carry no state-invariant content): `updateNotesGuard` (Model.lean:457), `updateNotesEffect` (:537); demo happyS6→happyS7; incidentally covered by the single-step families (`segmentLoggedCount_of_step_ne_log`, Invariants.lean:1862) | B2 `updateNotesTool`/`updateNotesExecute` + `appendAutoresearchIdea` (`autoresearch_tools.go`) | `TestAutoresearchUpdateNotesTool` (body replace, append_idea, param error, mode-off guard); `TestAutoresearchAppendIdea` | **T** |
+| Explicit off `/autoresearch off` (Stop 3; no AR id) | no AR-* invariant: `stopAutoresearchGuard` (Model.lean:465), `stopAutoresearchEffect` (:547) — session record + run ledger survive for re-entry; the disarm is covered by `armedResume_of_step` (Invariants.lean:1356) | B1 `/autoresearch off` command route (`autoresearch.go`) — planned | — | **GAP** |
+| Resume pause on pending user input (Stop 1, index.ts:254-257; no AR id) | `continueLoopGuard` requires `!pendingInput` (Model.lean:461-463); pendingInput is environment-set (note 7, §10.2-10); the pause blocks resume without leaving the mode (note 9) | B3 resume gate in `onAutoresearchBeforeSettle` (`autoresearch.go`) — planned | — | **GAP** |
+| Budget exhaustion (BudgetExhausted; µPi addition, note 12) | no AR-* invariant: `budgetExhaustedGuard` (Model.lean:472), `budgetExhaustedEffect` (:564) record the flag permanently; `continueLoopGuard` requires `!budgetExhausted` (:461-463); one-way stop (§10.2-13) | B3/B4 budget stop (`autoresearch.go`, `autoresearch_guards.go`) — planned; opaque external stop, no OMP counterpart | — | **GAP**; µPi addition — mapped like the nudge row (§10.2-15) |
+| Bounded explorer soundness (AR-SUCC-SOUND) | `successors_sound` (Explore.lean:192) — the plan table's AR-SUCC-SOUND maps to Explore.lean, NOT Proofs.lean | none (constrains the explorer, not Go) | — | witness (Swarm pattern, §4) |
+
+Model surface anchors (formal/Autoresearch/Model.lean, 853 lines): `MetricDirection` :169,
+`LogStatus` :182, `RunStage` :200, `Run` :218, `Session` :232, `State` :246,
+`maxAutoresearchNudges` :264, `segmentLoggedCount` :308, `Event` :335, guards :412-472,
+effects :480-564, `stepCase` :571, `step` :602. Trace relation `StepStar`
+(Invariants.lean:71). Bounded search entry `run` (Explore.lean:261) — limits in
+§10.3.
+
+### 10.2 Autoresearch deviations register (slice A7)
+
+Cross-checked against Model.lean notes 1–15 (Model.lean:57-162); the note number
+is given for each item. Iter-2 hardenings (A1 recovery) are 2–4; the D1/D2/D3
+hardenings (notes 3/4/6) are 5–7, completing the notes 1–15 coverage; item 19 is
+the Compose.lean header doc-drift (A5-owned; fixed in A6); items 20–21 are B2
+tool-surface divergences registered at the M-B2 iter-2 gate.
+
+1. CAP BOUND IS LOG-GATE FORM ONLY (note 5). The unconditional claim "logged runs
+   per segment <= maxIterations" is UNPROVABLE: the cap re-supply rule (OMP keeps
+   it, init-experiment.ts:52-56,105-112 — InitExperiment rewrites maxIterations on
+   every call) lets a re-entry re-cap at a smaller value while the logged count
+   survives. The re-cap-at-1 counter-step is the example at
+   Invariants.lean:2069-2074: capS0..capS7 (Model.lean) build cap 2 with two
+   logged runs (capS7: count 2 — that is all capS7 shows); InitExperiment
+   re-caps capS7 at 1 while the count survives — 2 > 1. AR-CAP-BOUNDED therefore ships in
+   log-gate form only (`logExperimentGuard_cap` / `AR_CAP_BOUNDED`). Additionally
+   (A3 challenger N30): `logGateHolds` is guard-local — `logGateHolds_of_state`
+   (Proofs.lean) proves it at EVERY state, so the StepStar implication carries no
+   trace content; the real content is the single-step guard extraction
+   `logExperimentGuard_cap` (Invariants.lean:533). Registered wording: "log-gate
+   form only; per-segment bound unprovable via cap re-supply; predicate is
+   guard-local". Do NOT read AR_CAP_BOUNDED as a state-invariant bound.
+2. RUN-ID UNIQUENESS (iter-2 hardening). `runExperimentGuard` requires
+   `findRun s runId = none` (Model.lean:427): `setRun` rewrites ALL rows with a
+   matching id, so duplicate ids would falsify the cap/keep theorems. Faithful to
+   OMP: run ids are DB autoincrement PKs (storage.ts) and never reused, so the
+   guard blocks no legitimate OMP sequence.
+3. SEGMENT-SCOPED LOG GUARD (iter-2 hardening). `logExperimentGuard` requires
+   `r.segment == s.segment` (Model.lean:445): the cap counts logged runs of the
+   CURRENT segment, so logging an old-segment run would bypass that segment's cap.
+4. OLD-SEGMENT COMPLETED RUNS ARE UN-LOGGABLE (hardening BEYOND OMP). Consequence
+   of 3: after NewSegment, a completed-but-unlogged run from an earlier segment can
+   never be logged (witness dupS4, Model.lean). OMP permits old-segment logging —
+   `getPendingRun` has no segment filter (storage.ts:519-525). Deliberate µPi
+   divergence; the model's relation is strictly smaller than OMP's here.
+5. D1 DOUBLE-PENDING RACE IS HARDENED (note 3, BugLedger (k)). OMP's
+   abandonPendingRuns and insertRun are separate statements with no constraint
+   or transaction (run-experiment.ts:76-82 + storage.ts:425-441,505-522; doc
+   "Tables": "not enforced by a constraint or a transaction"): two overlapping
+   run_experiment calls can leave two pending rows. The model HARDENS:
+   `runExperimentGuard` requires no Pending run (Model.lean:427-428).
+   AR-ONE-PENDING (Proofs.lean:186); demo traces dpS0..dpS5 (Model.lean).
+6. D3 UNVERIFIED KEEP IS GATED (note 4, BugLedger (m)). OMP records the
+   agent-chosen status and only WARNS on a dirty keep (log-experiment.ts:96,
+   :154-158; doc: "records, not gates"). The model HARDENS:
+   `logExperimentGuard` rejects `keep` unless the run Completed with exit 0 AND
+   a parsed primary metric (Model.lean:445-455). AR-KEEP-CLEAN
+   (Proofs.lean:362); demo traces keepS0..keepS9 (Model.lean).
+7. D2 CROSS-BRANCH CLEAR IS SCOPED (note 6, BugLedger (l)). OMP's handleClear
+   resolves the session without a branch filter (index.ts:401-402 +
+   storage.ts:287-293; doc "Clearing": "that looks like a defect"). The model
+   HARDENS: `ClearAutoresearch` carries the branch, touches only sessions with
+   that branch tag, and stops the mode only when the cleared branch is the
+   active one. AR-BRANCH-SCOPED-CLEAR (Proofs.lean:619); demo traces
+   xbS0..xbS7 (Model.lean).
+8. METRIC VALUES ARE INT PROXIES (note 1). `parsedMetric : Option Int`; parsing
+   collapses to parsed-or-not; `Int` gives a decidable linear order for
+   AR-KEEP-CLEAN / AR-BEST-METRIC. Float precision, repeat-name last-wins and the
+   name grammar are elided (note 15).
+9. RUN LIFECYCLE REFINES OMP'S ROW MODEL (note 2). Pending → Completed → Logged,
+   Logged terminal; a completed-but-unlogged run stays resumable. OMP instead
+   abandons every not-yet-logged row when a new run starts; the remaining abandon
+   path is InitExperiment (note 15).
+10. ACTIVE BRANCH AND PENDING INPUT ARE ENVIRONMENT-SET (note 7). No modeled event
+   writes `activeBranch`/`pendingInput` (branch switches and user typing happen
+   outside the tool/hook surface); AR-BRANCH-SCOPED-CLEAR's "other branches
+   untouched" conjunct is structural, and multi-branch demo states are built by
+   direct construction.
+11. MODE EXCLUSIVITY IS A BLOCKING GUARD (note 11; Swarm deviation-4 class).
+   Go would tear the other modes down (`deactivateOtherModes`, state.go
+   L337-356); the model refuses the start while another mode is active.
+   HARDENING.
+12. MODE EXCLUSIVITY IS ONE-WAY (note 14). Swarm/Teamwork's own start guards cannot
+   see autoresearch (their models are closed over their own state); exclusivity
+   holds only in the autoresearch-start direction.
+13. BUDGET EXHAUSTION IS ONE-WAY (note 12). `BudgetExhausted` sets
+    `budgetExhausted` permanently; no modeled event clears it. After re-entry the
+    tools still work (guard is `sessionOpened`) but ContinueLoop can never fire
+    again. The stop is opaque — wall-clock/cost arithmetic is outside the model
+    (note 15).
+14. MODE-OFF RUN COMPLETE LEAVES A STALE ARM (note 13). RunComplete is not
+    mode-gated; its resume arm survives a later StartAutoresearch (Start does not
+    reset loop state). Kept faithful — OMP also records completion unconditionally
+    (hub callback) — and AR-RESUME-ARMED treats "armed after re-entry" as
+    reachable.
+15. NUDGE CAP IS A µPi ADDITION (note 10). OMP's loop is hook-driven and uncapped;
+    `maxAutoresearchNudges = 3` mirrors `maxSwarmSettleNudges` (swarm.go L79, value 3). The
+    counter resets on the three arming tools, so a strictly tool-driven cycle can
+    never exceed 1; cap-blocked states are demonstrated by direct construction.
+16. BASELINE HAS A SINGLE WRITER (note 8). Only NewSegment writes `baseline` —
+    stronger than OMP, which also sets it at open (init-experiment.ts:101-138).
+17. RESUME ARMING FOLDED INTO ONE CONSUMED FLAG (note 9). OMP arms from
+    init/run/log (init-experiment.ts:145-146, run-experiment.ts:205-206,
+    log-experiment.ts:194-195) and resumes once per completed-unlogged run
+    (index.ts:260-266; notePendingRun index.ts:455-464 dedup); the model folds
+    both into `armedResume`, consumed by ContinueLoop.
+18. TEMPORAL AND PLUMBING ELISIONS (note 15). Timestamps, output capture, commit
+    hashes, ASI metadata (helpers.ts:88-107), flagged runs + confidence
+    (log-experiment.ts:59-65, state.ts:85-110), baseline-metric search
+    (results-data.ts:15,30), harness auto-commit/tree-reset mechanics, prompt
+    content (index.ts:282-397), dashboard widget, append_idea variant
+    (tools/update-notes.ts), per-run timeout (bounds one run, not the loop),
+    wall-clock/cost arithmetic, branch-name allocator (git.ts:187-207; B1
+    environment).
+19. COMPOSE.LEAN HEADER DOC-DRIFT (doc-only; FIXED in A6 — kept as history).
+    Compose.lean's header had cited two theorem ids that did not exist in the
+    file: `AR_SWARM_COMPOSE_SWARM_INV` (old header :47; real names:
+    `cSwarmInv_preserved` :199 / `cSwarmInv_reachable` :222) and
+    `AR_SWARM_COMPOSE_INNER_BOARD_ISOLATION` (old header :59; real names:
+    `cStep_inner_board_eq` :284 / `CInnerStar_board_eq` :344). Doc-only drift —
+    the properties it describes are proved under the real names (§10.4). The
+    header was fixed in A6: it now cites the real names (the A6 header rewrite
+    also shifted every theorem line in the file by +1; the §10.4 anchors and
+    the real-name lines above reflect the post-A6 numbering).
+20. CALLER-SETTABLE `run_id` PARAM (tool-surface deviation; B2, M-B2 iter-2).
+    OMP's `run_experiment` schema takes only `timeout_seconds`
+    (run-experiment.ts:35-37; A0 anchor table) and its run ids are DB
+    autoincrement PKs (storage.ts; item 2). µPi adds an optional caller-settable
+    `run_id` param: (a) it makes the model's duplicate-id conjunct
+    (`runExperimentGuard`: `findRun s runId = none`) reachable from the tool
+    surface and directly testable, and (b) with the param omitted the auto ids
+    (`run-N`, first free number) keep the never-reuse property. Deviation from
+    OMP autoincrement: ids are caller-chosen strings, not DB-generated
+    integers. The theorems are unaffected: a colliding id is rejected by the
+    same guard conjunct that blocks OMP-impossible duplicates, so `setRun`'s
+    all-rows rewrite still never fires, and the AR-CAP-BOUNDED (log-gate) /
+    AR-KEEP-CLEAN counts are over logged runs per segment regardless of id
+    shape. Registered test:
+    `TestAutoresearchRunExperimentTool/duplicate run id blocked`.
+21. PER-RUN TIMEOUT SEMANTICS AND EXIT-CODE SENTINELS (tool-surface deviation;
+    B2, M-B2 iter-2; extends item 18's per-run-timeout elision — the timeout
+    bounds one run, not the loop, so no model invariant depends on it).
+    (a) `timeout_seconds <= 0` means truly unbounded in µPi; OMP falls back to
+    ~2_147_000_000 ms (~24.8 days) (run-experiment.ts:117-121; A0 anchor table
+    "≤0 ≈ unbounded"). Values above ~4.6e9 seconds are rejected: the cap is
+    `maxAutoresearchTimeoutSeconds` = MaxInt64/2 ns (MaxInt64 ns ≈ 9.2e9
+    seconds), and the 2x margin absorbs float rounding at the boundary of the
+    seconds-to-nanoseconds conversion; a wrapped duration would fire the
+    deadline instantly and record a spurious 124. Positive sub-cap timeouts
+    are effectively unbounded on practical timescales — a run is aborted only
+    via the tool context's cancellation, and a re-init abandons a pending row.
+    (b) Exit codes: OMP records `killed=true` with `exitCode null`; the Go
+    model's `Run.exitCode : Option Nat` (note 1) stores an int, so killed runs
+    record non-negative sentinels inside the domain — 124 for the timeout kill
+    (shell convention), 128+signum for a signal kill (os/exec's -1 is outside
+    the domain; mapped in `autoresearch_exit_*.go`), and 255 as the documented
+    unknown-signal sentinel on platforms without POSIX signals. Registered
+    tests:
+    `TestAutoresearchRunExperimentTool/timeout kills the harness and records 124`,
+    `/signal-killed harness maps into the non-negative exit domain`,
+    `/out-of-range timeout is rejected, not wrapped`.
+
+A0 anchor-table quirks (unreachable `onActiveBranch` guard, OMP_AUTORESEARCH_DB_DIR
+divergence, stale `baseline_warning`, duplicated branch readers): recorded in the
+A0 table §6; only the cap re-supply rule is model-relevant (item 1), the rest are
+elided (item 18) or avoided by design (one open session per branch tag, note 6).
+
+### 10.3 Bounded-search limits (Explore.lean)
+
+- TRUNCATION: BFS runs at depth ≤ 8 with a 1000-state cap; the cap IS hit (the
+  visited set overshoots to 1229 states / 9298 edges because a frontier level
+  expands past the cap, and the driver prints a truncation warning). The printed
+  state count is a LOWER BOUND on the reachable set, not an enumeration of it.
+- UNEXPLORED PARAMETER REGIONS (documented, not proven absent): cap values other
+  than {none, 2} (e.g. 0, 1), metric values other than {some 120/some 110, none}
+  (e.g. 0, negative), and a third run id. The A3 challenger judged these
+  behaviorally inert at the explored depth; they remain unexplored.
+- REACHABILITY PRINTS: the explorer's `capOffReachable` predicate
+  (!sessionOpened ∧ ∃ Logged run ∧ !budgetExhausted) is labeled "cap-induced
+  mode-off" in Explore.lean but is also satisfied by a plain StopAutoresearch —
+  the predicate does not establish cap-inducedness (A4 challenger MAJOR). The
+  fact is documented here as "mode-off reachable" only. The underlying
+  cap-induced fact is true and independently witnessed: within the depth-8 bounded
+  search there is a trace where the cap flips the mode off (cap 2; two discard
+  logs in segment 0; the second log's effect — `logExperimentEffect`,
+  Model.lean:527 — sets `sessionOpened := false`), matching the capS0..capS7
+  demo in Model.lean. Do not cite the explore output line as evidence of
+  cap-inducedness.
+- Invariant PASS is within the bounded search only; the unbounded statements are
+  the single-step lemmas + AR-* theorems of §10.1.
+
+### 10.4 AR-SWARM-COMPOSE (slice A5, Compose.lean) — model-level; Go wiring deferred
+
+`formal/Autoresearch/Compose.lean` (merged to main) proves the composition row
+(dispatching an autoresearch lineage as a swarm unit) at the MODEL level only.
+The Go wiring of swarm-composed lineages (experiment unit type, metric payload
+on units, collect-ranking, lineage execution inside the dispatched worker) is
+phase-2 work (plan.md "Deferred"); every row below is **GAP** (no Go test; Go
+wiring deferred). Wording caveat: the PayloadOpacity example family
+instantiates FIVE of the six Swarm protocol theorems directly on composed
+boards; SwarmBoundedConcurrency is LIFTED, not applied directly (a composed
+trace is not a Swarm StepStar from `swarmInitialState`) —
+`AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY` proves the same bound via the board
+projection.
+
+| Property | Lean theorem(s) (Compose.lean) | Scope / caveat |
+|---|---|---|
+| SwarmInv on the composed board | `cSwarmInv_preserved` (:199), `cSwarmInv_reachable` (:222) | board component only; the lineage list plays no role (payload-opacity) |
+| Unique unit ids along a composed trace | `AR_SWARM_COMPOSE_UNIQUE_IDS` (:233) | corollary of `cSwarmInv_reachable`; the opaque lineage handles never collide |
+| Bounded concurrency | `AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY` (:241) | lifted form of SwarmBoundedConcurrency (caveat above) |
+| Mode exclusivity (no composed event activates Teamwork) | `AR_SWARM_COMPOSE_MODE_EXCLUSIVITY` (:251) | board component |
+| Inner/outer isolation | `cStep_inner_board_eq` (:284), `cStep_swarm_lineages_eq` (:280), `CInnerStar_board_eq` (:344) | structural from `cStep` |
+| Done-metric payload | `AR_SWARM_COMPOSE_DONE_METRIC` (:311), `AR_SWARM_COMPOSE_PAYLOAD_STRING` (:324) | payload pinned to the AR_BEST_METRIC fold at reachable endpoints; Done extraction deferred to the Go wiring |
+| Per-lineage cap intact under unit-hood | `AR_SWARM_COMPOSE_CAP_INTACT` (:392) | inner-trace scoped: the log-gate property of the lineage's own `CInnerStar` trace; the board never enters the statement |
+
+### 10.5 Design philosophy (Karpathy ground truth)
+
+The researcher-clause milestone (plan slices L1–L4, G1–G5) hardens the
+*researcher* half of Karpathy's loop: the delivered comparator half froze the
+harness command, METRIC parser, keep-gate, one-pending, branch-scoped clear,
+caps and nudge budget; the cram incident (BugLedger (n)) showed a loop that
+plateaus in-space and then stops with an unsurveyed escalation plus a blocking
+`ask_question`. The six user-endorsed tenets map to the artifact as follows.
+
+Source pin: `karpathy/autoresearch`, default branch `master`, commit
+`228791fb499afffb54b46200aca536f79142f117` (pinned at G6 via `git ls-remote
+--symref https://github.com/karpathy/autoresearch HEAD`, whose recorded output
+— `ref: refs/heads/master<TAB>HEAD` plus the sha line — is kept at
+teamwork/logs/g6-pin-symref.log; replaces the deleted `/tmp/autoresearch`
+snapshot the Model.lean header cites — that cite is historical). The
+load-bearing
+clauses — three layers (frozen `prepare.py` protocol / open `train.py`
+hypothesis space / human-edited `program.md` org code), "NEVER STOP … do NOT
+pause to ask the human if you should continue", the plateau "think harder"
+repertoire, and the simplicity criterion — are quoted in the plan's Context
+section.
+
+| Tenet | Lean artifact | Go mechanism | Go test |
+|---|---|---|---|
+| 1. Freeze the protocol, not the object | Protocol is environment, never a modeled event; the measurement side is `Run.parsedMetric` + `MetricDirection` (Model.lean note 1); no event edits the harness command or eval set | `run_experiment` executes the fixed harness command; `parseAutoresearchMetrics` parses METRIC lines (`autoresearch_tools.go`) | `TestAutoresearchMetricParser`; the 35 fixtures pin the run/log state+event schema |
+| 2. The artifact is a hypothesis space, not a parameterization | By design NO `ResearchMove`/hypothesis-space event (plan "Out of scope"): mechanism edits are ordinary `RunExperiment`→`LogExperiment`→keep/discard iterations, indistinguishable at the model level | No new tool surface for "space edits"; the existing run/log tools carry them | `TestAutoresearchEffectTraces/happy path` (a mechanism edit logs exactly like a parameter edit) |
+| 3. Plateau is a stimulus, not a terminal | `plateauStreak` is derived from the ledger tail (no state field), `plateauThreshold = 3` documented deviation (note 16); `AR_PLATEAU_LEDGER_LOCAL` (Proofs.lean:998) proves LEDGER LOCALITY ONLY (the streak changes only via the LogExperiment keep-reset rule, NewSegment resets, every other event leaves it fixed — no StepStar/non-terminal corollary); the model's `continueLoopGuard` carries no plateau conjunct | `plateauStreak` (`autoresearch.go:197`) conditions ONLY `escalateGuard`; `onAutoresearchBeforeSettle` has no plateau branch | `TestAutoresearchBeforeSettleTable/"plateau is not terminal: armed continue at plateauStreak >= threshold"` (9dd180a2e); fixture `autoresearch-plateau-continue-ok` |
+| 4. Escalation is a surveyed artifact, not a question | `Escalate` event + `escalations` field, distinct from human `StopAutoresearch` (note 16); `AR_ESCALATION_SURVEYED` (Proofs.lean:887): at plateau the guard requires non-empty directions | `escalate` tool (`autoresearch_tools.go:682`), `escalateGuard`/`escalateEffect` (`autoresearch.go:384`/:534); `ask_question` blocked with a redirect while mode on (`checkAutoresearchAskQuestionToolCall`, `autoresearch.go:839`; `OnToolCall` wiring `extension.go:106`; reason constant `autoresearch.go:832`) | `TestAutoresearchEscalateTool`, `TestAutoresearchPlateauEscalation`, `TestAutoresearchAskQuestionBlock`; fixtures `autoresearch-escalation-unsurveyed-block` / `-surveyed-ok` |
+| 5. Keep/discard weighs complexity | `LogExperiment` gains the optional `justification` arg; `AR_KEEP_JUSTIFIED` (Proofs.lean:915); `AR_KEEP_CLEAN` re-proved under the extended conjunct | `logExperimentGuard` (`autoresearch.go:346`) + `autoresearchKeepJustificationOK` (:257): a non-improving keep needs a justification | fixtures `autoresearch-keep-unjustified-block` / `-keep-justified-ok` (the 120=120 tie pair); `TestAutoresearchLogExperimentTool` |
+| 6. Human edits the program, agent edits the artifact | Notes carry no invariant content: `UpdateNotes` guard/effect only (Model.lean) | `update_notes` tool + `append_idea` variant (`autoresearch_tools.go`); the researcher clause itself is µPi org-code: `autoresearchResearcherClause` (`autoresearch.go:1070`) injected into the start message (`autoresearchStartMessage`, :1084) and the continuation nudge (`autoresearchContinueNudge`, `autoresearch_loop.go:181`) | `TestAutoresearchUpdateNotesTool`, `TestAutoresearchAppendIdea`; doctrine: `TestAutoresearchResearcherDoctrine` |
+
+Doctrine notes (the clause text, `autoresearch.go:1070-1080`):
+
+- **NEVER STOP** (tenet 4's unattended half): the clause is carried verbatim in
+  the start message and every continuation nudge; `ask_question` is blocked at
+  the Controller layer while mode is on, with the redirect "write findings to
+  notes, record directions via escalate, or `/autoresearch off`" —
+  unattended semantics enforced at the tool layer, not hoped for (G4).
+- **Plateau as stimulus** with the five repertoire moves, all ordinary logged
+  experiments (no new event): re-read the in-scope files for new angles; read
+  the papers/docs they reference; combine previous near-misses from the notes;
+  try more radical architectural changes; decompose the goal into sub-metrics.
+- **Escalate-with-map is the only sanctioned stop**: the `escalate` tool takes a
+  `summary` of the stuck mechanism plus `directions` (the map); at plateau the
+  guard rejects an empty map (`AR_ESCALATION_SURVEYED`). Wording tension with
+  the mechanical caps: §10.6-8.
+- **Simplicity criterion**: equal-or-better with less code is a keep; a tiny
+  gain bought with a hack is not. Judgment stays prompt-side — the gate carries
+  only the decidable fragment (justification presence), no complexity proxy
+  (plan "Out of scope").
+- **ask_question block redirect**: the block reason itself carries the doctrine
+  (`autoresearchAskQuestionBlockReason`, `autoresearch.go:832`).
+
+The cram incident class this slice guards (BugLedger (n)): an unsurveyed
+escalation plus a blocking question. Model side: `AR_ESCALATION_SURVEYED`
+makes an escalation at plateau impossible without directions. Go side: the
+`ask_question` block removes the blocking-question stall (for the
+subagent-session hole in that block, §10.6-10a); the `escalate` tool gives
+the agent a sanctioned, non-blocking stop that carries a map — directions are
+required at plateau, the only place the guard demands them (§10.6-6).
+
+### 10.6 Deviations register — researcher clause (slice G6; gate origins G1–G5)
+
+Each entry: item, deviation, rationale, gate origin. Carried from the gate
+reviews (teamwork/GATE_STATUS.md); docs-only slice — every behavior below is
+as-built, nothing is changed here.
+
+1. **plateauThreshold = 3** — Karpathy's `program.md` defines no threshold;
+   `plateauThreshold = 3` (`autoresearch.go:39`; Model.lean note 16) is a µPi
+   addition. Rationale: a documented constant; the streak is derived and
+   ledger-local and the threshold only conditions escalation — tenet 3 means no
+   terminal depends on it. Origin: L1 (T1).
+2. **Escalate vs Stop** — `Escalate` is an agent-initiated terminal DISTINCT
+   from the human `StopAutoresearch`; the `escalate` tool supersedes the plain
+   stop path (it records the `Escalation`, then stops the mode). Rationale:
+   tenet 4 — a stop at plateau must carry a map; the run ledger and session
+   records survive for re-entry. Origin: L1 note 16 (T1), G1 (T5).
+3. **ask_question block is Controller-level only** — the block is a tool-call
+   rejection (`Block: true` + redirect reason) in the Controller `OnToolCall`
+   path (`extension.go:106`); no UI changes, and `ask_question` is untouched
+   while mode is off. Rationale: unattended semantics enforced where the tool
+   call is dispatched; the plan scoped out UI work. Origin: G4 (T8).
+4. **Justification is an event-local fragment** — `LogExperiment`'s
+   `:justification` is NOT persisted to state (Model.lean note 17; the effect
+   drops it). Rationale: mirrors OMP, where the agent's explanation lives in
+   the tool call, not the run row; `AR_KEEP_JUSTIFIED` is therefore guard-local
+   and the persisted-state theorems (`AR_KEEP_CLEAN`) are unaffected. Origin:
+   L2 carry (T2), implemented G1 (T5).
+5. **Prompt elision** — the researcher clause content is elided from the model
+   (Model.lean note 15); doctrine lives Go/doc-side only and never touches the
+   state or guards. Rationale: prompt text has no state-invariant content;
+   modeling it would enlarge the event surface for no theorem. Origin: G3 (T7).
+6. **directions optional vs the plan's minItems 1** — the `escalate` schema
+   declares `directions` as an optional array WITHOUT `minItems: 1`
+   (`autoresearch_tools.go:698`); the guard requires non-empty directions at
+   plateau, matching the Lean `escalateGuard`. Rationale: a schema-level
+   minItems would block pre-plateau escalations (allowed and useful — tenet 3
+   makes plateau a stimulus, not a gate on escalating); the requirement belongs
+   in the guard, where the Lean model states it. Origin: G1 challenger M6,
+   ruled to the register at the T6 no-op.
+7. **Escalate summary trim** — `escalateExecute` trims `summary` and rejects
+   empty-after-trim (`autoresearch_tools.go:715-717`); the recorded `Escalation
+   .Summary` is the trimmed form. Rationale: normalization at the tool boundary;
+   the model's `summary` is an opaque string. Origin: G1 challenger M5 (T5).
+8. **Doctrine/nudge wording tension: cap vs only-sanctioned-stop** — the clause
+   says "the only sanctioned stop is a surveyed escalation", yet the nudge
+   budget (`maxAutoresearchNudges = 3`, note 10), the per-segment iteration cap
+   (note 5) and opaque budget exhaustion can end the loop mechanically without
+   an `Escalate` event. The doctrine wording is normative (what the agent
+   should do); the caps are mechanical backstops proved separately
+   (`AR_NUDGE_BOUNDED`, `AR_CAP_BOUNDED` log-gate form) — no theorem claims the
+   caps are escalation-only. Origin: G3 reviewer M1 (T7).
+9. **Doctrine test pins helpers, not wiring; weak markers** —
+   `TestAutoresearchResearcherDoctrine` asserts short markers ("NEVER STOP",
+   "plateau", "escalate") via `strings.Contains` in the start message and
+   nudge; the G3-audit wiring probe showed the test stays green if the call
+   site reverts to an inline pre-G3 form (it pins `autoresearchResearcherClause`
+   content, not the wiring), and the markers are weak to loss of individual
+   clause elements. Suggested follow-up: pin with
+   `strings.Contains(text, autoresearchResearcherClause)`. Origin: G3
+   challenger minors 1–2 + auditor wiring probe (T7).
+10. **ask_question block limitations** — (a) the block does NOT inherit to
+    subagent sessions: each session builds a fresh Controller, so an
+    autoresearch session's children can still call `ask_question` (follow-up:
+    propagate the mode or block at the shared tool layer); (b) the G4 test
+    indexes `pi.OnToolCallHandlers[0]` (`autoresearch_loop_test.go:572`):
+    production registers a single `OnReadOnlyTransparentToolCall` handler
+    (`extension.go:89`) with the inline autoresearch check (`extension.go:106`),
+    but a future SECOND OnToolCall registration in the factory would retarget
+    the test's `handlers[0]` pick; (c) the check ignores `c.disposed`
+    (harmless: a disposed controller processes no tool calls); (d) test coverage
+    exercises the Fake fallback lane only (Fake lacks
+    `ReadOnlyTransparentToolCallRegistrar`). Origin: G4 challenger minors (T8).
+11. **Non-carrying `:tests` entries in the manifest** — some `:tests` lists in
+    `spec_manifest.csexp` name tests that do not carry the claim (context
+    listings; the carrying witness is the `satisfies_lean_claim` call-site).
+    Concretely (G5 challenger m1): `TestSpecOracleDifferential` is listed as a
+    witness test on the AR-KEEP-JUSTIFIED / AR-PLATEAU-LEDGER_LOCAL rows but
+    carries no `satisfies_lean_claim` call for those refs; the rows are carried
+    by other tests, so this is cosmetic and was NOT fixed at 9dd180a2e.
+    Disposition: documented; no manifest change in this docs-only slice.
+    Origin: G5 reviewer minor + G5 challenger m1 (T9).
+12. **AR_BEST_METRIC none-metric equivalence under keep-clean** — the
+    direction-aware fold returns `none`/`ok=false` when no kept run has a
+    parsed metric; under `AR_KEEP_CLEAN` every keep-logged run HAS a parsed
+    metric, so the `none` branch is exercised only in the vacuous region (zero
+    kept runs) — the Lean `none` ↔ Go `ok=false` equivalence is not
+    independently falsifiable through kept-run states. Origin: G5 challenger
+    m3 (T9).
+13. **Invalid-MetricDirection behavior inconsistency (documented, not fixed)**
+    — `autoresearchBestMetric` (`autoresearch.go:218`) keeps the FIRST kept
+    metric when `MetricDirection` is neither `lower` nor `higher` (neither
+    comparison branch fires), while `autoresearchMetricImproves` (:241) treats
+    any non-`lower` direction as `higher` (strict `best < m`). The two disagree
+    on an unknown direction. Unreachable through the tool surface: the init
+    parser rejects unknown directions (`autoresearch_tools.go:222-228`,
+    "direction must be 'lower' or 'higher'") and the Lean `MetricDirection`
+    enum has exactly two constructors — the inconsistency is reachable only by
+    direct state construction. DOCUMENTED current behavior; G6 is docs-only,
+    so no code change. Origin: G1 challenger M4 (T5).
+14. **Event-locality assertion is weak (len check); locality is structural**
+    — `TestAutoresearchKeepJustificationTool`'s "event-local" assertion is only
+    `len(st.Runs) == 2` (G5 challenger m2); the earlier G1 reviewer flagged a
+    tautological event-locality assertion (carried at T5). Event-locality is
+    nonetheless STRUCTURAL: `AutoresearchRun` has no justification field and
+    `logExperimentEffect` does not persist it (Model.lean note 17), so the
+    property holds by construction. Disposition: documented; hardening the
+    test assertion is a follow-up, out of this docs-only slice. Origin: G1
+    reviewer minor 3 (carried) + G5 challenger m2 (T5/T9).
+15. **G5 worker-report mislabel (disposition only)** — the G5 worker report
+    said "spec_coverage_test.go changes: registered tests wiring", but that
+    file is untouched by the slice; the wiring is via `SatisfiesLeanClaim`
+    calls in the two autoresearch test files. Report-wording only; no artifact
+    change needed. Origin: G5 reviewer minor 3 (T9).
+16. **Stale `activeMode` comment (pre-existing; disposition only)** —
+    `state.go:30` enumerates `"" | "grill" | "plan" | "goal" | "teamwork"`
+    and omits `swarm`/`autoresearch`. PRE-EXISTING (not from the G4 diff);
+    not fixed in this docs-only slice. Origin: G4 reviewer minor (T8).
+
+A0 anchor-table quirks and the slice-A7 register remain §10.2; this register
+covers only the researcher-clause slice.
 
 ## 11. Hub ('Hardened wait'): wait/scoped-wait/claim ↔ Lean ↔ Go ↔ tests
 

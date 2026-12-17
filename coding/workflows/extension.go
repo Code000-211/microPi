@@ -101,6 +101,11 @@ func Factory() extension.ExtensionFactory {
 			if block, reason := ctrl.checkTeamworkSentinelToolCall(evt.ToolName, evt.Input); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
+			// µPi G4: ask_question is blocked while /autoresearch runs — a
+			// blocking question would stall the unattended loop.
+			if block, reason := ctrl.checkAutoresearchAskQuestionToolCall(evt.ToolName); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
 			return extension.ToolCallEventResult{}, nil
 		})
 
@@ -117,6 +122,9 @@ func Factory() extension.ExtensionFactory {
 				return res, nil
 			}
 			if res, handled := ctrl.onSwarmBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
+			if res, handled := ctrl.onAutoresearchBeforeSettle(ctx, evt); handled {
 				return res, nil
 			}
 			return extension.AgentBeforeSettleEventResult{}, nil
@@ -199,6 +207,13 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(boardPostRootTool(pi))
 		pi.RegisterTool(boardReadRootTool(pi))
 		pi.RegisterTool(bashChainRootTool(pi))
+		// µPi autoresearch experiment tools (B2, OMP init/run/log/update_notes
+		// mirror); activated only while the autoresearch mode is active.
+		pi.RegisterTool(initExperimentTool(pi))
+		pi.RegisterTool(runExperimentTool(pi))
+		pi.RegisterTool(logExperimentTool(pi))
+		pi.RegisterTool(escalateTool(pi))
+		pi.RegisterTool(updateNotesTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)
@@ -207,6 +222,7 @@ func Factory() extension.ExtensionFactory {
 		registerDeepCommand(pi)
 		registerTeamworkCommand(pi)
 		registerSwarmCommand(pi)
+		registerAutoresearchCommand(pi)
 		return nil
 	}
 }

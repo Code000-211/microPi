@@ -837,17 +837,16 @@ was the motivation for F5 (board N10).
 |---|---|---|---|---|
 | WaitWellDefined (HU-WAIT-WELL-DEFINED, P1) | `Hub.waitWellDefined_preservation`; binder `Hub.waitBeginBinds` (non-empty scope, positive dur, events bound, scope copied F3) | `wait.go` `WaitTool.Execute` P1 gate + `computeWaitScope` (wait.go:401); `jobs.go` `Manager.WaitAndTakeUnreportedScoped` (jobs.go:626) single-lock claim+register | `TestHubSpecWaitScopedBindingPreserved` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestWaitScopeIncidentSub8WaitsOnSub7Job`; `TestWaitScopeEmptyReturnsImmediately` (wait_scope_micropi_test.go); `TestWaiterScopeCopiedAtRegistration` (scoped_claim_fixes_test.go) | T |
 | InterruptCoverage (HU-INTERRUPT-COVERAGE, P2) | `Hub.interruptCoverage_preservation` (UserInput(to a) / AgentMessage(to a) / EndJob(j) with j owned or watched by a ⇒ parked `a` woken or claimable) | `jobs.go` `Manager.WakeAgent` (jobs.go:750); `hub.go` `Manager.SendMessage` audience wakes (hub.go:104); `interactive_transcript.go` `InteractiveMode.wakeUserInput` (:848) | `TestHubSpecInterruptCoverageWakesAudience` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestScopedWaiterWokenByAudienceEvents`, `TestScopedWakeTargeting` (scoped_wait_test.go); `TestUserSteerWakesParkedWait` (interactive_user_input_wake_test.go); `TestChildTurnReportWakesSubagentParentScopedWait` (wait_report_path_test.go); `TestSubagentHubMailboxAndIdleWakeup` (hub_subagents_test.go) | T |
-| NoScopedSteal (HU-NO-SCOPED-STEAL, P3 + F5) | `Hub.noScopedSteal_preservation`; corollary `Hub.noScopedSteal_entry_survives`; F5 block lemma `Hub.reporterBlocked_of_parkedWaiterOfScoped` | `jobs.go` `Manager.takeUnreportedIfNoWaiters` (jobs.go:563) F5 any-parked-waiter block; `JobReporter.report` (jobs.go:966) | `TestHubSpecNoScopedStealReporterBlocked` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestScopedTakeAudience` (scoped_wait_test.go); `TestClaimAddressedIndependentOfReportGate`, `TestSendMessageDeliverErrorRollsBackAddressed` (scoped_claim_fixes_test.go); `TestWaitAndTakeUnreportedNoJobReporterTheftRace` (jobs_test.go) | T |
+| NoScopedSteal (HU-NO-SCOPED-STEAL, P3 + F5) | `Hub.noScopedSteal_preservation`; corollary `Hub.noScopedSteal_entry_survives`; per-job F5 block lemma `Hub.reporterBlocked_of_allPendingClaimed` | `jobs.go` `Manager.takeUnreportedIfNoWaiters` + `waiterClaimsLocked` per-job deferral; `JobReporter.report` | `TestHubSpecNoScopedStealReporterBlocked` (wait_spec_test.go, claim-bearing, scanned pkg); behavioral: `TestJobReporterNotBlockedBySubagentWaiter`, `TestJobReporterLeavesSubagentJobToItsWaiter` (jobs_test.go); `TestScopedTakeAudience` (scoped_wait_test.go); `TestClaimAddressedIndependentOfReportGate`, `TestSendMessageDeliverErrorRollsBackAddressed` (scoped_claim_fixes_test.go); `TestWaitAndTakeUnreportedNoJobReporterTheftRace` (jobs_test.go) | T |
 | Explorer soundness (HU-SUCC-SOUND) | `Hub.Explore.successors_sound` (explored edges ⊆ `Hub.step`); incident/BugA/BugB trace re-reachability | bounded hub exploration (`formal/Hub/Explore.lean`, `lake exe explore`) | — | **GAP** (P): model-level witness, mirrors TW-SUCC-SOUND/SW-SUCC-SOUND |
 
-F5 encoding note: the claim guard for the root reporter (`Claim ""`) is
-`!reporterBlockedB s`, keyed on ANY parked waiter — including scoped subagent
-waiters whose audience excludes the report. Without that conjunct the property
-would over-claim (root would claim hub-wide and strip a scoped waiter's
-entry); the pre-fix counterexample in Transition.lean shows the guard returning
-false (steal allowed) versus the as-built true (blocked). Per-instance ladder
-keying (board N13) is collapsed into the per-call `dur` parameter, as
-documented in State.lean.
+F5 encoding note: the root reporter (`Claim ""`) defers per job: it claims only
+pending reports that no parked waiter's audience can claim (`reporterCanClaimJobB`),
+and its claim guard (`!reporterBlockedB s`) blocks when every pending report is
+held back for a parked waiter. Unrelated root reports still wake the idle root
+immediately while a subagent is parked on its own jobs, without stealing any
+report a parked waiter can claim. Per-instance ladder keying (board N13) is
+collapsed into the per-call `dur` parameter, as documented in State.lean.
 
 Scope note (challenger finding 6, board N25): two Go wake/retention paths are
 OUTSIDE the modeled surface. (1) `notifyParent` (hub.go:65) — a subagent turn

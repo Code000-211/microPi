@@ -503,3 +503,72 @@ func TestWaitAndTakeUnreportedNoJobReporterTheftRace(t *testing.T) {
 		t.Fatal("timed out waiting for idle JobReporter delivery")
 	}
 }
+
+// µPi: guards the idle root waking for its own background job while a subagent is parked in wait: the subagent's
+// waiter cannot claim a root job, so it must not hold back the root's JobReporter (the agent only learned of a finished
+// run when the user asked again).
+func TestJobReporterNotBlockedBySubagentWaiter(t *testing.T) {
+	mgr := NewManager()
+	mgr.settleWindow = 10 * time.Millisecond
+	delivered := make(chan []Job, 4)
+	rep := NewJobReporter(mgr, func(ended []Job) { delivered <- ended })
+	defer rep.Dispose()
+
+	sub := mgr.Add(JobSpec{Kind: KindSubagent, Command: "sub"}, time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	waitDone := make(chan struct{})
+	go func() {
+		defer close(waitDone)
+		// A subagent's wait tool registers a scoped waiter (computeWaitScope), which a root job's end does not wake.
+		mgr.WaitAndTakeUnreportedScoped(ctx, time.Minute, ReportedWait, sub.Job.ID, JobScope{"bg-other": true})
+	}()
+	for !mgr.HasWaiters() {
+		runtime.Gosched()
+	}
+
+	code := 0
+	root := mgr.Add(JobSpec{Command: "train"}, time.Now())
+	root.End(StatusDone, &code, "ok")
+
+	select {
+	case ended := <-delivered:
+		if len(ended) != 1 || ended[0].ID != root.Job.ID {
+			t.Fatalf("reported %+v, want only %s", ended, root.Job.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("root job report held back by a subagent's waiter")
+	}
+	cancel()
+	<-waitDone
+}
+
+// µPi: a subagent's own job stays with its parked waiter; the root reporter keeps it until the waiter claims it.
+func TestJobReporterLeavesSubagentJobToItsWaiter(t *testing.T) {
+	mgr := NewManager()
+	mgr.settleWindow = 10 * time.Millisecond
+	delivered := make(chan []Job, 4)
+	rep := NewJobReporter(mgr, func(ended []Job) { delivered <- ended })
+	defer rep.Dispose()
+
+	sub := mgr.Add(JobSpec{Kind: KindSubagent, Command: "sub"}, time.Now())
+	child := mgr.Add(JobSpec{Command: "child", ParentID: sub.Job.ID}, time.Now())
+	got := make(chan []Job, 1)
+	go func() {
+		_, ended := mgr.WaitAndTakeUnreportedScoped(t.Context(), 5*time.Second, ReportedWait, sub.Job.ID, nil)
+		got <- ended
+	}()
+	for !mgr.HasWaiters() {
+		runtime.Gosched()
+	}
+	code := 0
+	child.End(StatusDone, &code, "ok")
+	ended := <-got
+	if len(ended) != 1 || ended[0].ID != child.Job.ID {
+		t.Fatalf("subagent waiter got %+v, want %s", ended, child.Job.ID)
+	}
+	select {
+	case stolen := <-delivered:
+		t.Fatalf("JobReporter took the subagent's job: %+v", stolen)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

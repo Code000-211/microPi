@@ -507,11 +507,11 @@
       :lean
       "Hub.noScopedSteal_preservation"
       :hash
-      "47c35379f8cf06ec"
+      "7b1adc423e75f0fc"
       :ref
-      "HU-NO-SCOPED-STEAL:47c35379f8cf"
+      "HU-NO-SCOPED-STEAL:7b1adc423e75"
       :go
-      "Manager.takeUnreportedIfNoWaiters F5 any-parked-waiter block + JobReporter.report (codingagent/jobs/jobs.go)"
+      "Manager.takeUnreportedIfNoWaiters per-job F5 waiterClaimsLocked deferral + JobReporter.report (codingagent/jobs/jobs.go)"
       :tests
       (
         "TestHubSpecNoScopedStealReporterBlocked"

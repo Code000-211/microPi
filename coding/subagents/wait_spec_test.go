@@ -196,60 +196,65 @@ func TestHubSpecInterruptCoverageWakesAudience(t *testing.T) {
 }
 
 // TestHubSpecNoScopedStealReporterBlocked covers HU-NO-SCOPED-STEAL (Lean:
-// Hub.noScopedSteal_preservation + Hub.reporterBlocked_of_parkedWaiterOfScoped,
-// F5): root's JobReporter claim goes through takeUnreportedIfNoWaiters, which
-// is blocked by ANY parked waiter — including a scoped subagent waiter whose
-// audience excludes the report. Go counterpart: while a scoped waiter (owner
-// "sub8", watching an unrelated job) is parked, a completed job owned by
-// another agent stays unclaimed (HasUnreported stays true) and the reporter's
-// send callback never fires across two settle windows; once the scoped waiter
-// leaves, the very next reporter pass claims it. The pre-fix guard (blocked
-// only by root waiters) would have let the reporter claim hub-wide here.
+// Hub.noScopedSteal_preservation + Hub.reporterBlocked_of_allPendingClaimed,
+// per-job F5): root's JobReporter claim goes through takeUnreportedIfNoWaiters,
+// which holds back only reports that a parked waiter's audience can claim while
+// reporting unrelated root jobs immediately. Go counterpart: while a scoped
+// waiter (owner "sub8", watching its own job) is parked, an unrelated root job
+// finishes and is claimed promptly by JobReporter (no root starvation), whereas
+// a job inside sub8's audience is never stolen by JobReporter during sub8's
+// wait/settle window and is claimed by sub8 instead.
 func TestHubSpecNoScopedStealReporterBlocked(t *testing.T) {
-	speccov.SatisfiesLeanClaim(t, "HU-NO-SCOPED-STEAL:47c35379f8cf")
+	speccov.SatisfiesLeanClaim(t, "HU-NO-SCOPED-STEAL:7b1adc423e75")
 	mgr := jobs.NewManager()
 	sent := make(chan []jobs.Job, 8)
 	rep := jobs.NewJobReporter(mgr, func(js []jobs.Job) { sent <- js })
 	defer rep.Dispose()
 
-	// A scoped waiter parked on an unrelated job: its audience excludes out1.
-	resCh := make(chan jobs.WaitOutcome, 1)
+	// Keep one unrelated job running so sub8's wait enters its full settle window
+	// after its watched job ends, giving JobReporter a chance to race.
+	_ = mgr.Add(jobs.JobSpec{IDPrefix: "keep", Command: "sleep 60", ParentID: "sub9"}, time.Now())
+	watched := mgr.Add(jobs.JobSpec{IDPrefix: "watched", Command: "true", ParentID: "sub8"}, time.Now())
+
+	type waitRes struct {
+		outcome jobs.WaitOutcome
+		ended   []jobs.Job
+	}
+	resCh := make(chan waitRes, 1)
 	go func() {
-		o, _ := mgr.WaitAndTakeUnreportedScoped(context.Background(), 10*time.Second, jobs.ReportedWait, "sub8", jobs.JobScope{"unrelated": true})
-		resCh <- o
+		o, ended := mgr.WaitAndTakeUnreportedScoped(context.Background(), 10*time.Second, jobs.ReportedWait, "sub8", jobs.JobScope{watched.Job.ID: true})
+		resCh <- waitRes{outcome: o, ended: ended}
 	}()
 	waitForWaiters(t, mgr)
 
-	out := mgr.Add(jobs.JobSpec{IDPrefix: "out", Command: "true", ParentID: "sub9"}, time.Now())
+	// 1. An unrelated root job finishes while sub8 is parked: JobReporter must
+	// claim it promptly so the idle root wakes without waiting for sub8.
+	rootJob := mgr.Add(jobs.JobSpec{IDPrefix: "root", Command: "true"}, time.Now())
 	exit := 0
-	out.End(jobs.StatusDone, &exit, "done")
-
-	// Two settle windows (JobSettleWindow is 1.5s): the reporter fires at least
-	// twice and must be blocked both times by the parked scoped waiter (F5).
-	deadline := time.Now().Add(2*jobs.JobSettleWindow + time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case js := <-sent:
-			t.Fatalf("JobReporter claimed %+v while a scoped waiter was parked (scoped steal)", js)
-		default:
+	rootJob.End(jobs.StatusDone, &exit, "done")
+	select {
+	case js := <-sent:
+		if len(js) != 1 || js[0].ID != rootJob.Job.ID || js[0].ReportedBy != jobs.ReportedMessage {
+			t.Fatalf("root job reporter claim = %+v, want only %q claimed by message", js, rootJob.Job.ID)
 		}
-		if !mgr.HasUnreported() {
-			t.Fatal("report vanished while the reporter was blocked: expected the entry to survive (noScopedSteal_entry_survives)")
-		}
-		time.Sleep(50 * time.Millisecond)
+	case <-time.After(2*jobs.JobSettleWindow + time.Second):
+		t.Fatal("root job report held back by unrelated scoped waiter")
 	}
 
-	// The scoped waiter leaves; the next reporter pass may now claim.
-	mgr.WakeAgent("sub8")
-	if o := <-resCh; o != jobs.OutcomeWoken {
-		t.Fatalf("scoped waiter outcome after targeted wake = %q, want woken", o)
+	// 2. Now sub8's watched job finishes: sub8's waiter must claim it without
+	// JobReporter stealing it during the settle window.
+	watched.End(jobs.StatusDone, &exit, "watched-done")
+	select {
+	case res := <-resCh:
+		if res.outcome != jobs.OutcomeEnded || len(res.ended) != 1 || res.ended[0].ID != watched.Job.ID {
+			t.Fatalf("sub8 waiter got (%q, %+v), want only %q", res.outcome, res.ended, watched.Job.ID)
+		}
+	case <-time.After(2*jobs.JobSettleWindow + time.Second):
+		t.Fatal("sub8 waiter did not claim its watched job")
 	}
 	select {
 	case js := <-sent:
-		if len(js) != 1 || js[0].ID != out.Job.ID || js[0].ReportedBy != jobs.ReportedMessage {
-			t.Fatalf("post-unpark reporter claim = %+v, want exactly %q claimed by message", js, out.Job.ID)
-		}
-	case <-time.After(2*jobs.JobSettleWindow + time.Second):
-		t.Fatal("reporter never claimed the report after the scoped waiter left")
+		t.Fatalf("JobReporter stole sub8's job %+v while its scoped waiter was parked (scoped steal)", js)
+	case <-time.After(jobs.JobSettleWindow + 200*time.Millisecond):
 	}
 }

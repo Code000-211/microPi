@@ -1,47 +1,9 @@
 package ai
 
 import (
-	"bytes"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
-	"github.com/MichaelKinsy/PiG/internal/pioracle"
 )
-
-// TestImageCatalogPin binds the image catalog to @earendil-works/pi-ai's IMAGE_MODELS at the pinned version.
-func TestImageCatalogPin(t *testing.T) {
-	published := loadOracleCatalog(t)
-	if got, want := len(GeneratedImageModels), len(published["image"]); got != want {
-		t.Fatalf("image catalog size = %d, want the oracle Pi %s image-catalog count %d", got, UpstreamVersionString(), want)
-	}
-	model, ok := GetImageModel("openrouter", "microsoft/mai-image-2.5-pro")
-	if !ok {
-		t.Fatal("0.83.0 image model microsoft/mai-image-2.5-pro missing")
-	}
-	if model.Name != "Microsoft AI: MAI-Image-2.5 Pro" || model.Cost.Input != 5 {
-		t.Fatalf("image model = %+v", model)
-	}
-	if _, ok := GetImageModel("openrouter", "meta/muse-image"); !ok {
-		t.Fatal("0.86.1 image model meta/muse-image missing")
-	}
-	// 0.87.1 added inclusionai/ming-image-0.1-design; the pin 1.2.0+b06c1f2c providers/data/openrouter.json (frozen in
-	// automation/pin/frozen) no longer lists it.
-	if _, ok := GetImageModel("openrouter", "inclusionai/ming-image-0.1-design"); ok {
-		t.Fatal("1.2.0+b06c1f2c image catalog still has inclusionai/ming-image-0.1-design")
-	}
-}
-
-func TestRegistryHasModels(t *testing.T) {
-	want := len(loadOracleCatalog(t)["chat"]) // Count of the oracle Pi's @earendil-works/pi-ai MODELS export.
-	if got := len(GeneratedModels); got != want {
-		t.Fatalf("catalog size = %d want %d", got, want)
-	}
-}
 
 func TestGeneratedInputLimitsAreNotAliasedByToModel(t *testing.T) {
 	opus, ok := LookupModelExact("anthropic/claude-opus-5-5")
@@ -57,24 +19,9 @@ func TestGeneratedInputLimitsAreNotAliasedByToModel(t *testing.T) {
 	}
 }
 
-// Pi's getBuiltinProviders and builtinModels include the published radius
+// µPi's getBuiltinProviders and builtinModels include the radius
 // catalog (RADIUS_MODELS); pi-messages is an implemented runtime API.
 func TestRuntimeDiscoveryIncludesRadiusCatalog(t *testing.T) {
-	generatedRadius := 0
-	for _, model := range GeneratedModels {
-		if model.API == APIPiMessages {
-			generatedRadius++
-		}
-	}
-	publishedRadius := 0
-	for _, model := range loadOracleCatalog(t)["chat"] {
-		if model["api"] == "pi-messages" {
-			publishedRadius++
-		}
-	}
-	if generatedRadius != publishedRadius || publishedRadius == 0 {
-		t.Fatalf("generated pi-messages models = %d, want the oracle Pi %s count %d", generatedRadius, UpstreamVersionString(), publishedRadius)
-	}
 	if providers := ListProviders(); !slices.Contains(providers, "radius") {
 		t.Fatalf("ListProviders() omits radius: %v", providers)
 	}
@@ -82,8 +29,8 @@ func TestRuntimeDiscoveryIncludesRadiusCatalog(t *testing.T) {
 		t.Fatalf("ListRuntimeProviders() omits radius: %v", runtimeProviders)
 	}
 	models := ListModels("radius")
-	if len(models) != generatedRadius {
-		t.Fatalf("ListModels(radius) = %d models, want %d", len(models), generatedRadius)
+	if len(models) == 0 {
+		t.Fatal("ListModels(radius) has no models")
 	}
 	for _, model := range models {
 		if model.API != APIPiMessages {
@@ -254,160 +201,6 @@ func TestGeneratedCatalogOmitsRealtimeAndImageModelsAsChatModels(t *testing.T) {
 			t.Errorf("LookupModel(%q) = %s/%s, want no chat model", spec, m.Provider, m.ID)
 		}
 	}
-}
-
-// TestCodegenByteIdentical re-runs the catalog generator against temp paths and
-// checks the chat, image and classifier outputs match the committed files
-// byte-for-byte. It reads the same source as `make model-catalogs`: the
-// published pi-ai barrel when installed, otherwise the pinned upstream mirror.
-func TestCodegenByteIdentical(t *testing.T) {
-	repoRoot, err := findRepoRoot()
-	if err != nil {
-		t.Skip("can't find repo root:", err)
-	}
-	src := resolveModelSource(repoRoot)
-	if src == "" {
-		pioracle.Missing(t, "a model source (the published pi-ai or the upstream mirror)", nil)
-	}
-	dir := t.TempDir()
-	outputs := map[string]string{
-		"ai/models_generated.go":            filepath.Join(dir, "models_generated.go"),
-		"ai/image_models_generated.go":      filepath.Join(dir, "image_models_generated.go"),
-		"ai/classifier_models_generated.go": filepath.Join(dir, "classifier_models_generated.go"),
-		"ai/providers_generated.go":         filepath.Join(dir, "providers_generated.go"),
-	}
-	cmd := exec.Command("go", "run", "./cmd/gen-models", "-src", src, "-out", outputs["ai/models_generated.go"], "-image-out", outputs["ai/image_models_generated.go"], "-classifier-out", outputs["ai/classifier_models_generated.go"], "-provider-out", outputs["ai/providers_generated.go"])
-	cmd.Dir = repoRoot
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gen-models failed: %v\n%s", err, out)
-	}
-	for committedPath, regeneratedPath := range outputs {
-		committed, err := os.ReadFile(filepath.Join(repoRoot, committedPath))
-		if err != nil {
-			t.Fatal(err)
-		}
-		regenerated, err := os.ReadFile(regeneratedPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(normalizeSourceComment(committed), normalizeSourceComment(regenerated)) {
-			t.Errorf("%s drift\ncommitted=%d bytes regenerated=%d bytes: re-run `go generate ./ai/...`", committedPath, len(committed), len(regenerated))
-		}
-	}
-	// The record chunks are compared inflated: a gzip stream's bytes depend on the compressor's version, its content does not.
-	regeneratedChunks, err := os.ReadDir(filepath.Join(dir, "catalog_records"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	committedChunks, err := catalogRecordFiles.ReadDir("catalog_records")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(regeneratedChunks) != len(committedChunks) {
-		t.Fatalf("catalog_records drift: %d chunks committed, %d regenerated", len(committedChunks), len(regeneratedChunks))
-	}
-	for _, entry := range regeneratedChunks {
-		regenerated, err := os.ReadFile(filepath.Join(dir, "catalog_records", entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		committed, err := catalogRecordFiles.ReadFile("catalog_records/" + entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err1 := inflateCatalogChunk(regenerated)
-		got, err2 := inflateCatalogChunk(committed)
-		if err1 != nil || err2 != nil || !bytes.Equal(got, want) {
-			t.Errorf("catalog_records/%s drift: re-run `go generate ./ai/...`", entry.Name())
-		}
-	}
-}
-
-// sourceCommentRE matches the generated header's `// Source: models.generated.<ext>`
-// line. cmd/gen-models embeds basename(src), which keeps the file extension:
-// `go generate` (doc.go) feeds the published package's compiled models.generated.js,
-// while a mirror-only checkout feeds the mirror's models.generated.ts. The extension
-// is metadata, not model data; the catalogs must still match byte-for-byte.
-// Normalizing only this line keeps the comparison a true drift check on model data
-// while tolerating the two equivalent upstream sources' differing extensions.
-var sourceCommentRE = regexp.MustCompile(`(?m)^// Source: models\.generated\.(?:ts|js)$`)
-
-// normalizeSourceComment leaves the `// Upstream: @earendil-works/pi-ai <version>` line in place. Both sources emit it from
-// the pi-ai manifest one directory above the source (dist/../package.json or the mirror's src/../package.json), so the
-// comparison also proves the committed header names the release the catalog was generated from.
-func normalizeSourceComment(b []byte) []byte {
-	return sourceCommentRE.ReplaceAll(b, []byte("// Source: models.generated"))
-}
-
-func findRepoRoot() (string, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", os.ErrNotExist
-		}
-		dir = parent
-	}
-}
-
-// resolveModelSource returns the path to the parity-authoritative model
-// file. Prefers the installed pi binary's bundled model file (what
-// `make parity` compares against) over the git-tag mirror, since npm
-// publishes can include model spec updates after the tag is cut.
-func resolveModelSource(repoRoot string) string {
-	published := filepath.Join(repoRoot, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "@earendil-works", "pi-ai", "dist", "models.generated.js")
-	if _, err := os.Stat(published); err == nil {
-		return published
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return resolveGitTagSource(repoRoot)
-	}
-	ver := upstreamPackageVersion()
-	for _, pkg := range []string{
-		"npm-earendil-works-pi-coding-agent",
-		"npm-mariozechner-pi-coding-agent",
-	} {
-		for _, sub := range []string{
-			"@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai",
-			"@mariozechner/pi-coding-agent/node_modules/@mariozechner/pi-ai",
-		} {
-			p := filepath.Join(home, ".local", "share", "mise", "installs",
-				pkg, ver, "lib", "node_modules", filepath.FromSlash(sub),
-				"dist", "models.generated.js")
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
-	}
-	return resolveGitTagSource(repoRoot)
-}
-
-func resolveGitTagSource(repoRoot string) string {
-	p := filepath.Join(repoRoot, ".upstream", "v"+UpstreamVersionString(), "packages", "ai", "src", "models.generated.ts")
-	if _, err := os.Stat(p); err == nil {
-		return p
-	}
-	return ""
-}
-
-// UpstreamVersionString returns the shared upstream version without importing
-// coding, which would create a cycle.
-func UpstreamVersionString() string {
-	return pigversion.UpstreamVersion
-}
-
-// upstreamPackageVersion is the version the pinned Pi build's package.json files report: UpstreamVersionString for a release
-// tag, without the +<commit> of a commit pin.
-func upstreamPackageVersion() string {
-	return pigversion.UpstreamPackageVersion
 }
 
 // providers/all.ts:99 getBuiltinModelDataGeneratedAt: the generation time of the built-in catalogs, absent when the manifest carries none. The caller gets a copy, so changing it does not change the catalog's time.

@@ -377,7 +377,7 @@ func TestOpenProcessKillsTheProgramAndWhatItStartedOnClose(t *testing.T) {
 // Pi 032656b6c packages/env/test/process.test.ts:249 "kills what the program started when it exits"
 // mutation-checked: skipping the group kill after the program exited (programGroup.end in program.waitAndEnd) leaves the server running and fails it.
 func TestOpenProcessKillsWhatTheProgramStartedWhenItExits(t *testing.T) {
-	eachDaemonWith(t, skipWithoutPinnedProcessEnding, func(t *testing.T) {
+	eachDaemonWith(t, nil, func(t *testing.T) {
 		connection, cwd := processConnection(t)
 		stdout := newCollector()
 		program := openProcess(t, connection, ProcessOptions{

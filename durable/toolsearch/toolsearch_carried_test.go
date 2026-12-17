@@ -3,6 +3,7 @@ package toolsearch
 // pi: packages/durable/src/tool-search/tool-search.ts
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -106,4 +107,13 @@ func TestToolSearchMatchesPiTheLatestCarriedRanking(t *testing.T) {
 	if loaded < 100 || several < 50 {
 		t.Errorf("the goldens reach %d loads and %d with an order to check", loaded, several)
 	}
+}
+
+type oracleAPI struct {
+	durable.ToolExecutionApi
+	deferred []*durable.ToolRegistration
+}
+
+func (api oracleAPI) Agent(context.Context) (durable.Agent, error) {
+	return durable.Agent{Deferred: api.deferred}, nil
 }

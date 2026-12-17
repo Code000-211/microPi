@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -524,8 +525,14 @@ func TestAuditTier3_GoalAutoCompactionReinjectsCriteria(t *testing.T) {
 		"retry": map[string]any{"enabled": false},
 	})
 
-	// Write a large file (~45KB) so reading it pushes projected tokens well past 24k.
-	env.WriteFile("bulk.txt", strings.Repeat("GOAL_COMPACTION_BULK_LINE_0123456789ABCD\n", 1100))
+	// µPi (dc21161bf read dedup): repeated reads of ONE file return a dedup stub,
+	// keeping projected context under the 24k threshold so auto-compaction never
+	// fires. One distinct ~45KB file per read keeps every tool result a full payload
+	// and pushes the projected total well past 24k.
+	const goalBulkLine = "GOAL_COMPACTION_BULK_LINE_0123456789ABCD\n"
+	for i := 0; i < 3; i++ {
+		env.WriteFile(fmt.Sprintf("bulk_%d.txt", i), strings.Repeat(goalBulkLine, 1100))
+	}
 
 	var sawCompaction atomic.Bool
 	var postCompactFullReq atomic.Value
@@ -540,9 +547,9 @@ func TestAuditTier3_GoalAutoCompactionReinjectsCriteria(t *testing.T) {
 			},
 			"verify_commands": []string{"echo UNIQUE_VERIFY_CMD_999"},
 		}),
-		auditToolTurn("rb1", "read", map[string]any{"path": "bulk.txt"}),
-		auditToolTurn("rb2", "read", map[string]any{"path": "bulk.txt"}),
-		auditToolTurn("rb3", "read", map[string]any{"path": "bulk.txt"}),
+		auditToolTurn("rb1", "read", map[string]any{"path": "bulk_0.txt"}),
+		auditToolTurn("rb2", "read", map[string]any{"path": "bulk_1.txt"}),
+		auditToolTurn("rb3", "read", map[string]any{"path": "bulk_2.txt"}),
 		// End Round 1 without calling goal_complete so /goal emits a continuation turn.
 		auditTextTurn("Finished round 1 investigation."),
 		// Round 2 continuation completes the goal.

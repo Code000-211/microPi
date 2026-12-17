@@ -39,35 +39,6 @@ var markdownCoreSurvivorDocs = []string{
 	"|   |   | b |\n|--:|---|------------|\n| a\\|b |   | 1234567890123456789012345678901234567 |   |\n| [l](http://u.v) |  | long cell with many words in it |\n| 日本語 | a\\|b | $x$ |\n",
 }
 
-// A quote that holds only a definition and ends in a line of spaces renders no rows of its own, at every width including the ones narrower than a border.
-func TestMarkdownCoreQuoteOfDefinitionMatchesPi(t *testing.T) {
-	var probes []markdownContractProbe
-	for _, doc := range []string{"> [r]: u\n  ", "> [r]: u\n ", "> [r]: u\n\n  "} {
-		for _, pad := range []int{0, 1} {
-			probes = append(probes, markdownContractProbe{Text: doc, PaddingX: pad, PaddingY: pad, Theme: "tagged", Ops: markdownContractRenderOps(0, 1, 2, 3, 4, 5, 6, 8, 20, 80)})
-		}
-	}
-	if failures := compareMarkdownContract(t, probes); failures > 0 {
-		t.Errorf("%d of %d probes differ from Pi", failures, len(probes))
-	}
-}
-
-func TestMarkdownCoreSurvivorDocsMatchPi(t *testing.T) {
-	widths := make([]int, 0, 91)
-	for w := 0; w <= 90; w++ {
-		widths = append(widths, w)
-	}
-	var probes []markdownContractProbe
-	for _, doc := range markdownCoreSurvivorDocs {
-		for _, pad := range []int{0, 1} {
-			probes = append(probes, markdownContractProbe{Text: doc, PaddingX: pad, PaddingY: pad, Theme: "tagged", Ops: markdownContractRenderOps(widths...)})
-		}
-	}
-	if failures := compareMarkdownContract(t, probes); failures > 0 {
-		t.Errorf("%d of %d probes differ from Pi", failures, len(probes))
-	}
-}
-
 // TestMarkdownRandomOperationsEqualAFreshRender drives one component through a random sequence of the operations a caller has (a longer text, a replaced text, a
 // render at another width, invalidate, a change of the active theme, a render after the text is finished) and requires every render to equal the render of a
 // component built for the same text, width, constructor arguments and theme. This is the invariant of the cache, the block reuse and the resume points that

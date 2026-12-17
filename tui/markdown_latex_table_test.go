@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -86,35 +84,4 @@ func TestMarkdownContainsTableStart(t *testing.T) {
 			t.Errorf("containsTableStart(%q) = %v, want %v", tc.source, got, tc.want)
 		}
 	}
-}
-
-// TestMarkdownUnclosedDisplayMathBeforeTablesMatchesPi renders the eight Pi cases and their neighbours (the `\[`
-// pending bracket now needs a non-empty body, a table inside a closed block, the guards behind a list or quote) in the
-// live Pi so Pi decides.
-func TestMarkdownUnclosedDisplayMathBeforeTablesMatchesPi(t *testing.T) {
-	if _, err := os.Stat(filepath.Join("..", "extensions", "sdk-ts", "node_modules")); err != nil {
-		t.Skip("the Pi oracle is not installed (make parity-deps)")
-	}
-	table, j := markdownLatexTable, markdownLatexTableJoin
-	join := func(lines []string) string { return strings.Join(lines, "\n") }
-	docs := []string{
-		join(j([]string{"Intro", "", "$$", ""}, table, []string{"", "After"})),
-		join(j([]string{"$$", "x = 1", ""}, table)),
-		join(j([]string{"Intro", "", "$$", "x = 1", ""}, table, []string{"", "$$", "y^2", "$$"})),
-		join([]string{"$$", "", "| A |", ":---:", "| 1 |"}),
-		join(j([]string{"\\\\[", "x^2", ""}, table)),
-		join(j([]string{"\\\\[", "x = 1", ""}, table, []string{"", "\\\\[", "y^2", "\\\\]"})),
-		join([]string{"$$", "x^2", "", "Value", "| --- |", "1"}),
-		join(j([]string{"$$", "a", "+ b", "$$", ""}, table)),
-		// Neighbours: one-column and aligned delimiters, a thematic break and a setext underline are not tables.
-		join(j([]string{"\\[", "x^2", ""}, table)),
-		join(j([]string{"\\[", "x = 1", ""}, table, []string{"", "\\[", "y^2", "\\]"})),
-		"\\[", "\\[\n", "\\[ ", "\\[\n\nx", "\\[x", "$$\nx", "$$\nx^2\n---\n", "$$\nValue\n---\n$$", "\\[\nValue\n---\n\\]",
-		"$$\nx^2\n\nA\n---\n\n1", "$$\nx^2\n\n| A |\n| - |\n| 1 |\n$$", "\\[\nx\n\n| A |\n| :-: |\n| 1 |\n\\]",
-		"$$\nx^2\n\n| A | B |\n|---|---|\n| 1 | 2 |\n$$\n\nafter", "$$ x $$\n\n| A |\n|---|\n| 1 |",
-		"- item\n\n  $$\n  x\n\n  | A |\n  |---|\n  | 1 |", "> $$\n> x\n>\n> | A |\n> |---|\n> | 1 |",
-		"$$\nx\n | A |\n | --- |\n | 1 |", "$$\nx\n\n    | A |\n    | --- |", "$$\nx\n\n| A |\n|---\n| 1 |", "$$\nx\n\n|A\n-|-\n1", "$$\nx\n\nA | B\n- | -\n1 | 2",
-		"$$\nstream\n\n| A | B |\n|---|", "$$\nstream\n\n| A | B |\n", "$$\nstream\n\n| A | B |",
-	}
-	compareMarkdownWithPi(t, docs)
 }

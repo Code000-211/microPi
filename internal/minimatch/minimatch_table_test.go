@@ -3,7 +3,7 @@ package minimatch
 import "testing"
 
 // Hermetic guard for the port: every row is minimatch(name, pattern, {nocase, dot}) as minimatch 11.0.3 answered when the rows were generated
-// (the installed Pi's node_modules/minimatch, 137 patterns by three option sets). TestMatchAgainstNodeMinimatch recompares with the live package.
+// (the installed Pi's node_modules/minimatch, 137 patterns by three option sets); the rows are committed, so the guard needs no live package.
 var matchTable = []struct {
 	name, pattern string
 	nocase, dot   bool

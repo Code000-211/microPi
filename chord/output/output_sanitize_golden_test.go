@@ -13,8 +13,7 @@ import (
 // 6d4b7443, run under Node) returned for the inputs of testdata/sanitize_escape_golden.mjs: the three upstream cases,
 // truncated and unterminated sequences, and seeded random strings over ESC, the bracket and string-introducer bytes,
 // BEL, `\`, controls and non-ASCII text. The file is a static record of Pi's answers, regenerated with
-// `node testdata/sanitize_escape_golden.mjs <Pi tree at 6d4b7443> > testdata/sanitize_escape_golden.json` (the live
-// oracle of output_pi_oracle_test.go needs the upstream mirror).
+// `node testdata/sanitize_escape_golden.mjs <Pi tree at 6d4b7443> > testdata/sanitize_escape_golden.json`.
 func TestSanitizeOutputEscapeSequencesMatchPi(t *testing.T) {
 	raw, err := os.ReadFile("testdata/sanitize_escape_golden.json")
 	if err != nil {

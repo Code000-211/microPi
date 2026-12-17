@@ -1,7 +1,7 @@
 // Type-check the upstream examples against the candidate API: the examples run unmodified (CONTRACT section 6), so every
-// export they use must have pi-durable's declaration. The reference is the FOLLOW pin's source mirror (`.upstream/current`, which
-// `make upstream-mirror` materializes and `make durable-core-host-check` runs first: packages/durable/src and test/examples at the Pi the facade's types come from), not the
-// corpus pin's checkout (durable/contract/PIN), which is older. The temporary tree is the reference's `packages/durable` with the
+// export they use must have pi-durable's declaration. The reference is the FOLLOW pin's source, which `make durable-contract-setup`
+// checks out (durable/contract/.cache/pi-main, durable/contract/PIN; its main commit is the FOLLOW pin, the one
+// internal/coding/pigversion pins — the old source mirror `.upstream/current` was retired with the parity machinery). The temporary tree is the reference's `packages/durable` with the
 // candidate's index.ts and storage modules over it; `@earendil-works/pi-durable` (the facade's type source) maps to the
 // reference's own index, so both sides of every type are one declaration tree.
 //
@@ -14,14 +14,14 @@ import { fileURLToPath } from "node:url"
 
 const cf = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const repo = resolve(cf, "..", "..", "..", "..")
-const pi = resolve(process.env.DURABLE_EXAMPLES_PI_SOURCE ?? join(repo, ".upstream", "current"))
+const pi = resolve(process.env.DURABLE_EXAMPLES_PI_SOURCE ?? join(repo, "durable", "contract", ".cache", "pi-main"))
 const durable = join(pi, "packages", "durable")
-if (!existsSync(join(durable, "src", "index.ts"))) { console.error(`reference checkout not found at ${pi}; run make upstream-mirror or set DURABLE_EXAMPLES_PI_SOURCE`); process.exit(2) }
+if (!existsSync(join(durable, "src", "index.ts"))) { console.error(`reference checkout not found at ${pi}; run make durable-contract-setup or set DURABLE_EXAMPLES_PI_SOURCE`); process.exit(2) }
 
 const work = mkdtempSync(join(tmpdir(), "durable-examples-types-"))
 cpSync(join(durable, "src"), join(work, "src"), { recursive: true })
 cpSync(join(durable, "test", "examples"), join(work, "test", "examples"), { recursive: true })
-// The mirror is read-only (mirror-upstream.sh chmod -R u-w) and cpSync keeps its modes; the temporary tree is ours to rewrite.
+// cpSync keeps the checkout's modes; the temporary tree is ours to rewrite.
 execFileSync("chmod", ["-R", "u+w", work])
 renameSync(join(work, "src", "index.ts"), join(work, "src", "ref-index.ts"))
 const marks = { "@@FACADE@@": join(cf, "src", "facade"), "@@HOST@@": join(cf, "src") }

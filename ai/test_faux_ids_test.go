@@ -3,20 +3,10 @@ package ai
 import (
 	"context"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 )
-
-func TestTestFauxParityOracleToolCallIDs(t *testing.T) {
-	// Exercise Pi's actual extension with the installed pinned pi-ai event stream, not a source-text approximation of the counter.
-	cmd := exec.CommandContext(t.Context(), "node", "--test", filepath.Join("..", "test/parity", "testdata", "test-faux-provider.test.mjs"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("parity oracle ID contract: %v\n%s", err, output)
-	}
-}
 
 // The parity backend must allocate IDs per call, not per response. Real Pi providers preserve each server-issued ID (and fauxToolCall generates one when omitted).
 func TestTestFauxToolCallIDs(t *testing.T) {

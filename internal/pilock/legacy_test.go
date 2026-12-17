@@ -157,9 +157,9 @@ func TestLegacyUpgradePreservesOtherPaths(t *testing.T) {
 			}
 			lease, err := AcquireSync(path)
 			if kind == "symlink-directory" && runtime.GOOS == "windows" {
-				// Pi's protocol, not the legacy path: proper-lockfile 4.1.2 acquireLock stats the lock path with fs.stat, which follows the link (lib/lockfile.js:56), finds the target stale (lib/lockfile.js:67-69,84-86), and removes the link itself with rmdir (lib/lockfile.js:71-79, removeLock at 88-96). On Windows that removes the directory link, and the retried mkdir takes the lock (lib/lockfile.js:78). The oracle row is TestProperLockfileOnLinkLockPathUpstream/stale-directory/{sync,async}, which runs Pi's pinned proper-lockfile on a directory link to a stale target. The target stays. Unix rmdir(2) of the link fails with ENOTDIR, so the link is kept below.
+				// Pi's protocol, not the legacy path: acquireLock stats the lock path with fs.stat, which follows the link (lib/lockfile.js:56), finds the target stale (lib/lockfile.js:67-69,84-86), and removes the link itself with rmdir (lib/lockfile.js:71-79, removeLock at 88-96). On Windows that removes the directory link, and the retried mkdir takes the lock (lib/lockfile.js:78). The target stays. Unix rmdir(2) of the link fails with ENOTDIR, so the link is kept below.
 				if err != nil {
-					t.Fatalf("stale directory link: %v, want proper-lockfile's takeover", err)
+					t.Fatalf("stale directory link: %v, want the takeover", err)
 				}
 				if err := lease.Release(); err != nil {
 					t.Fatal(err)
@@ -183,7 +183,7 @@ func TestLegacyUpgradePreservesOtherPaths(t *testing.T) {
 	}
 }
 
-// A regular file with content at the lock path is never a PiG legacy sidecar (D73 covers only an empty one), so it follows proper-lockfile 4.1.2: mkdir reports EEXIST, fs.stat reads the file (lib/lockfile.js:56), and a fresh file is ELOCKED (lib/lockfile.js:67-69). A stale file goes to removeLock's rmdir (lib/lockfile.js:71-79,88-96): libuv on Windows reports rmdir of a file as ENOENT (src/win/fs.c fs__unlink_rmdir), which proper-lockfile ignores before the repeated mkdir reports EEXIST, so the result is ELOCKED again; Unix rmdir(2) fails with ENOTDIR, which is thrown. The file is never removed. Each row runs Pi's pinned proper-lockfile on the file first, then PiG on the same path.
+// A regular file with content at the lock path is never a PiG legacy sidecar (D73 covers only an empty one), so it follows Pi's lock protocol: mkdir reports EEXIST, fs.stat reads the file (lib/lockfile.js:56), and a fresh file is ELOCKED (lib/lockfile.js:67-69). A stale file goes to removeLock's rmdir (lib/lockfile.js:71-79,88-96): libuv on Windows reports rmdir of a file as ENOENT (src/win/fs.c fs__unlink_rmdir), which the protocol ignores before the repeated mkdir reports EEXIST, so the result is ELOCKED again; Unix rmdir(2) fails with ENOTDIR, which is thrown. The file is never removed.
 func TestAcquireOnNonEmptyFileFollowsProperLockfileUpstream(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		for i, api := range []string{"sync", "async"} {
@@ -207,15 +207,6 @@ func TestAcquireOnNonEmptyFileFollowsProperLockfileUpstream(t *testing.T) {
 				if stale && runtime.GOOS != "windows" {
 					want = "ENOTDIR"
 				}
-				pi := runProperLockfile(t, path, api)
-				message, ok := strings.CutPrefix(pi, "code="+want+" message=")
-				if !ok {
-					t.Fatalf("proper-lockfile %s on a %s non-empty file: %q, want %s", api, name, pi, want)
-				}
-				if data, err := os.ReadFile(path + ".lock"); err != nil || string(data) != "keep" {
-					t.Fatalf("proper-lockfile changed the file: %q, %v", data, err)
-				}
-
 				lock, err := linkAcquirers[i].run(path)
 				if lock != nil {
 					_ = lock.Release()
@@ -230,9 +221,6 @@ func TestAcquireOnNonEmptyFileFollowsProperLockfileUpstream(t *testing.T) {
 					if !errors.Is(err, syscall.ENOTDIR) || errors.Is(err, ErrLocked) {
 						t.Fatalf("err = %v, want rmdir's ENOTDIR", err)
 					}
-				}
-				if err.Error() != message {
-					t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), message)
 				}
 				if data, err := os.ReadFile(path + ".lock"); err != nil || string(data) != "keep" {
 					t.Fatalf("PiG changed the file: %q, %v", data, err)

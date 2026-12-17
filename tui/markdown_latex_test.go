@@ -9,7 +9,9 @@ import (
 )
 
 // markdownLatexGolden is one line of testdata/markdown-latex-golden.jsonl,
-// captured from pi's own Markdown component by test/parity/testdata/markdown-latex-pi.mjs.
+// captured from pi's own Markdown component by
+// test/parity/testdata/markdown-latex-pi.mjs (retired with the parity
+// apparatus on 2026-12-17).
 type markdownLatexGolden struct {
 	Input string   `json:"input"`
 	Lines []string `json:"lines"`

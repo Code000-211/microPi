@@ -296,6 +296,7 @@
         "powershell",
         "project_search",
         "read",
+        "wait",
         "write"
       ]
     },
@@ -313,6 +314,7 @@
         "/fork",
         "/hotkeys",
         "/import",
+        "/jobs",
         "/login",
         "/logout",
         "/model",
@@ -321,6 +323,7 @@
         "/piglet",
         "/quit",
         "/reload",
+        "/remote",
         "/resume",
         "/scoped-models",
         "/session",

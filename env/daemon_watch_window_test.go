@@ -3,13 +3,12 @@
 package env
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/env/daemon"
+	"github.com/MichaelKinsy/PiG/internal/jsstring"
 )
 
 // TestWatchWindowHoldsTheSetOfPathsOfAChange: how a change's paths are split into events depends on where a poll falls among its
@@ -114,54 +113,50 @@ func TestInJavaScriptOrderIsUTF16CodeUnitOrder(t *testing.T) {
 	}
 }
 
-// TestDaemonWatchReportsAHalfWrittenFileTwiceLikePisDaemon makes the poll that falls between the creation of a file and the write of
-// its content, which a stalled test leaves to chance, happen on purpose: the content is written only after the daemon reported the
-// empty file, so no timing is involved. Both daemons report the path again after the write, and the window the watch test compares
-// holds it once.
-func TestDaemonWatchReportsAHalfWrittenFileTwiceLikePisDaemon(t *testing.T) {
-	request := object("op", "watch", "targets", []any{object("path", "{ROOT}/watched")}, "mode", "polling", "pollIntervalMs", 40)
-	const want = "reported again after the write: true\nwindow: [\"{ROOT}/watched/half\"]\n"
-	pi, pig := runOnBoth(t, watchTree, func(d *wireDaemon, root string) string {
-		id := d.start(withRoot(request, root).(daemon.Object), nil)
-		if ready := d.next(); ready.Kind != daemon.FrameEvent || ready.JSON.(daemon.Object)["kind"] != "ready" {
-			t.Fatalf("the watch did not start: %+v", ready)
-		}
-		file := filepath.Join(root, "watched", "half")
-		sentinel := filepath.Join(root, "watched", "zz-sentinel")
-		window := newWatchWindow(sentinel, map[string]bool{file: true}, map[string]bool{})
-		named := 0
-		// take adds the next change event to the window and reports whether it held the sentinel.
-		take := func() bool {
-			frame := d.next()
-			if frame.ID != id || frame.Kind != daemon.FrameEvent || frame.JSON.(daemon.Object)["kind"] != "change" {
-				t.Fatalf("unexpected frame %+v", frame)
-			}
-			var batch []string
-			for _, path := range frame.JSON.(daemon.Object)["paths"].([]any) {
-				batch = append(batch, path.(string))
-			}
-			if slices.Contains(batch, file) {
-				named++
-			}
-			return window.add(batch)
-		}
-		mustDo(os.WriteFile(file, nil, 0o644))
-		for named == 0 {
-			take()
-		}
-		// One write without truncating, so a scan cannot see the file between two operations again.
-		handle, err := os.OpenFile(file, os.O_WRONLY, 0)
-		mustDo(err)
-		_, err = handle.WriteString("content")
-		mustDo(err)
-		mustDo(handle.Close())
-		mustDo(os.WriteFile(sentinel, nil, 0o644))
-		for !take() {
-		}
-		return fmt.Sprintf("reported again after the write: %v\nwindow: %q\n", named >= 2, window.paths(root))
-	})
-	compareWire(t, "half written file", pi, pig)
-	if pig != want {
-		t.Fatalf("both daemons reported %q, want %q", pig, want)
-	}
+type watchWindow struct {
+	sentinel string
+	// touched is what the change made differ, and reported is every path an earlier window of this watch reported.
+	touched, reported map[string]bool
+	seen              map[string]bool
 }
+
+func newWatchWindow(sentinel string, touched, reported map[string]bool) *watchWindow {
+	return &watchWindow{sentinel: sentinel, touched: touched, reported: reported, seen: map[string]bool{}}
+}
+
+// add takes the paths of one change event and reports whether the window's sentinel was among them.
+func (w *watchWindow) add(batch []string) (ended bool) {
+	for _, name := range batch {
+		switch {
+		case name == w.sentinel:
+			ended = true
+		case oldSentinel.MatchString(name), w.reported[name] && !w.touched[name]:
+		default:
+			w.seen[name] = true
+			w.reported[name] = true
+		}
+	}
+	return ended
+}
+
+// paths is the window's set of paths, root replaced by {ROOT}, sorted.
+func (w *watchWindow) paths(root string) []string {
+	names := make([]string, 0, len(w.seen))
+	for name := range w.seen {
+		names = append(names, strings.ReplaceAll(name, root, "{ROOT}"))
+	}
+	slices.SortFunc(names, compareUTF16)
+	return names
+}
+
+// compareUTF16 orders strings by UTF-16 code unit, as JavaScript's default sort does.
+func compareUTF16(a, b string) int {
+	return slices.Compare(jsstring.ToUTF16(a), jsstring.ToUTF16(b))
+}
+
+// inJavaScriptOrder reports whether paths are in the order Pi's daemon sorts the paths of one event.
+func inJavaScriptOrder(paths []string) bool {
+	return slices.IsSortedFunc(paths, compareUTF16)
+}
+
+var oldSentinel = regexp.MustCompile(`/watched/zz-sentinel-\d+$`)

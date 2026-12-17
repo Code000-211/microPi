@@ -433,3 +433,10 @@ func TestRadiusOAuthBrowserLoginReleasesTheLoopbackPortBeforeReturning(t *testin
 		_ = listener.Close()
 	}
 }
+
+// canceledContext is a context that is already aborted.
+func canceledContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}

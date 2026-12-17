@@ -1,34 +1,8 @@
 ;;;; SPDX-License-Identifier: MIT
-;;;; The event stream (against the vectors of Pi's own pi-ai) and the model calls against the fake host.
+;;;; The event stream and the model calls against the fake host.
 (in-package #:pig-tests)
 
 ;;; ---------------------------------------------------------------- the event stream
-
-(defun mt-message (kind timestamp preset)
-  (let ((message (pig:obj "role" "assistant" "content" (vector) "stopReason" (if (equal kind "error") "error" "stop"))))
-    (cond ((equal timestamp "now") (setf (gethash "timestamp" message) (pig::ms-unix-ms)))
-          ((equal timestamp "old") (setf (gethash "timestamp" message) 1)))
-    (when (integerp preset) (setf (gethash "durationMs" message) preset))
-    message))
-
-(deftest event-stream-times-its-final-message-as-pi-does
-  (let ((cases (pig:jget (pig:from-json (read-text-file (repo-path "test/parity/sdk-vectors/pi-ai/createAssistantMessageEventStream.json"))) "cases")))
-    (check (plusp (length cases)))
-    (loop for case across cases
-          do (let* ((scenario (aref (pig:jget case "args") 0)) (answer (pig:jget case "result"))
-                    (kind (pig:jget scenario "kind")) (timestamp (pig:jget scenario "timestamp")) (preset (pig:jget scenario "preset"))
-                    (stream (pig:create-assistant-message-event-stream))
-                    (final (mt-message kind timestamp preset)) (later (mt-message kind "now" nil)))
-               (cond ((equal kind "done") (pig:model-stream-push stream (pig:obj "type" "done" "reason" "stop" "message" final)))
-                     ((equal kind "error") (pig:model-stream-push stream (pig:obj "type" "error" "reason" "error" "error" final)))
-                     ((equal kind "end") (pig:model-stream-end stream final))
-                     (t (pig:model-stream-push stream (pig:obj "type" "done" "reason" "stop" "message" final))
-                        (pig:model-stream-end stream later)))
-               (let ((value (pig:jget final "durationMs")))
-                 (check-equal (pig:jget answer "present") (if value t :false) (pig:jget case "name"))
-                 (check-equal (pig:jget answer "kept") (if (and (integerp preset) (eql value preset)) t :false) (pig:jget case "name"))
-                 (check-equal (pig:jget answer "laterTimed") (if (pig:jget later "durationMs") t :false) (pig:jget case "name"))
-                 (when value (check (and (integerp value) (>= value 0)) (pig:jget case "name"))))))))
 
 (deftest an-event-stream-the-sdk-makes-for-a-host-operation-is-not-timed
   (let ((stream (pig:make-model-event-stream))

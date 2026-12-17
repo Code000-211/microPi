@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -117,16 +116,6 @@ func streamingWriteCall(t testing.TB, size int) (arguments ai.JsonObject, text s
 		t.Fatal(err)
 	}
 	return arguments, `{"path":"/src/file.ts","content":` + string(encoded) + `}`
-}
-
-// piCodingAgentPackage is Pi 0.87.1's pinned pi-coding-agent package.
-func piCodingAgentPackage(t *testing.T) string {
-	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", "..", "..", "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root
 }
 
 func mustTools(t *testing.T, raw string) []ai.ToolSchema {

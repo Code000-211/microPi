@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"fmt"
+	"github.com/MichaelKinsy/PiG/durable/core/jv"
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/durable/core/session"
@@ -181,4 +182,12 @@ func TestLoopHostJobNotGrantedTakesNothing(t *testing.T) {
 	if fmt.Sprint(order) != "[b]" || !loop.Idle() {
 		t.Fatalf("order %v idle %v", order, loop.Idle())
 	}
+}
+
+func obj(kv ...any) *jv.Object {
+	o := jv.NewObject()
+	for i := 0; i+1 < len(kv); i += 2 {
+		o.Set(kv[i].(string), kv[i+1])
+	}
+	return o
 }

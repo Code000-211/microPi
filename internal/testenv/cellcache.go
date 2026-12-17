@@ -3,6 +3,7 @@
 package testenv
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -27,6 +28,8 @@ const (
 	// cellCacheUsed is the file every process using a directory holds a shared lock on for its lifetime, and whose modification time says when one last
 	// started on it.
 	cellCacheUsed = ".used"
+	// cellCacheLockRetry is how often a claim rechecks a pruner's exclusive lock while it waits, the interval pigsdklock waits on its SDK locks at.
+	cellCacheLockRetry = 50 * time.Millisecond
 )
 
 // cellCacheClaims holds the locks of the directories this process uses until it exits (the kernel releases a lock with its process, so a killed process
@@ -111,7 +114,8 @@ func SharedCellCacheDir(pkg string, roots ...string) (string, error) {
 }
 
 // claimCellCache creates dir and takes a shared lock on its .used file for the life of the process. A pruner that holds the file exclusively is removing the
-// directory, so the claim waits for it and, once the directory is gone or replaced, starts again on the new one.
+// directory, so the claim waits for it and, once the directory is gone or replaced, starts again on the new one. The wait is bounded by
+// cellCacheLockTimeout: a pruner that wedged mid-removal fails this claim instead of hanging every later test of the checkout.
 func claimCellCache(dir string) error {
 	used := filepath.Join(dir, cellCacheUsed)
 	for range 8 {
@@ -119,9 +123,16 @@ func claimCellCache(dir string) error {
 			return fmt.Errorf("create the shared cell cache: %w", err)
 		}
 		lock := flock.New(used)
-		if err := lock.RLock(); err != nil {
+		// µPi: a bounded wait. TryRLockContext reports a lock or an error, never neither, so a nil error means the shared lock is held.
+		lockCtx, cancel := context.WithTimeout(context.Background(), cellCacheLockTimeout())
+		_, err := lock.TryRLockContext(lockCtx, cellCacheLockRetry)
+		cancel()
+		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue // a pruner moved the directory away between the MkdirAll and the open
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("claim the shared cell cache %s: its %s lock stayed held for %s", dir, cellCacheUsed, cellCacheLockTimeout())
 			}
 			return fmt.Errorf("claim the shared cell cache: %w", err)
 		}
@@ -138,6 +149,17 @@ func claimCellCache(dir string) error {
 		_ = lock.Close() // the lock is on a file a pruner has removed
 	}
 	return fmt.Errorf("claim the shared cell cache %s: it was removed under the claim eight times", dir)
+}
+
+// cellCacheLockTimeout bounds how long a claim waits for a pruner's exclusive lock on a directory's .used file. The default follows pigsdklock's own SDK
+// lock ceiling; PIG_TEST_CELL_CACHE_LOCK_TIMEOUT (a duration such as 30s or 10m) overrides it, which is how a test shortens the wait.
+func cellCacheLockTimeout() time.Duration {
+	if value := os.Getenv("PIG_TEST_CELL_CACHE_LOCK_TIMEOUT"); value != "" {
+		if duration, err := time.ParseDuration(value); err == nil && duration > 0 {
+			return duration
+		}
+	}
+	return 10 * time.Minute
 }
 
 // cellCacheName reports whether name is <pkg>-<16 hex digits>-<16 hex digits> and returns the first group, the checkout.

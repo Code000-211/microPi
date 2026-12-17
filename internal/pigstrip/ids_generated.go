@@ -13,6 +13,7 @@ var knownIDs = map[string][]string{
 		"powershell",
 		"project_search",
 		"read",
+		"wait",
 		"write",
 	},
 	ListCommands: {
@@ -27,6 +28,7 @@ var knownIDs = map[string][]string{
 		"/fork",
 		"/hotkeys",
 		"/import",
+		"/jobs",
 		"/login",
 		"/logout",
 		"/model",
@@ -35,6 +37,7 @@ var knownIDs = map[string][]string{
 		"/piglet",
 		"/quit",
 		"/reload",
+		"/remote",
 		"/resume",
 		"/scoped-models",
 		"/session",

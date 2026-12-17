@@ -3,10 +3,8 @@ package codemode
 // pi: packages/durable/src/codemode/codemode.ts
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/MichaelKinsy/PiG/durable"
 	"github.com/MichaelKinsy/PiG/durable/harness"
-	"github.com/MichaelKinsy/PiG/internal/pioracle"
 )
 
 // codemode.ts builds the namespaces of the start data from the extensions' declared namespaces: every tool of an extension
@@ -79,37 +76,6 @@ func TestResumeAtTheDeadlineEndsTheCallAndOneMillisecondBeforeDoesNot(t *testing
 			}
 			mustClose(t, opened)
 		})
-	}
-}
-
-// A script's text is cut to a preview in UTF-16 units. A cut inside a surrogate pair leaves a lone surrogate. This pins what
-// each side does with it today, so the difference stays visible until it is decided: Pi's JSON holds the escape `\ud83d`,
-// PiG's string holds the unit as three bytes that encoding/json writes as three U+FFFD characters.
-func TestACutInsideASurrogatePairIsAJSONEscapeInPiAndThreeReplacementCharactersInPiG(t *testing.T) {
-	text := strings.Repeat("😀", 6)
-	const max = 4
-	input, err := json.Marshal([]helperOp{{Op: "cut", Text: text, Max: max}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "--disable-warning=ExperimentalWarning", "testdata/codemode_helpers_oracle.mjs", pioracle.Packages(t))
-	cmd.Env = append(cmd.Environ(), "PI_INTEROP_DIR="+pioracle.Project(t))
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	if want := `[{"ok":"\ud83d..."}]`; string(output) != want {
-		t.Errorf("Pi's JSON = %s, want %s", output, want)
-	}
-	marshaled, err := json.Marshal(cut(text, max))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "\"\uFFFD\uFFFD\uFFFD...\""; string(marshaled) != want {
-		t.Errorf("PiG's JSON = %s, want %s", marshaled, want)
 	}
 }
 

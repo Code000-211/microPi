@@ -1166,24 +1166,34 @@ func TestAuditTier1_DeepLineBasedVerdictAndGrillMeExitTransition(t *testing.T) {
 }
 
 // TestAuditTier1_CLIBrandingHelpAndDocs030Sync guards F32/F33:
-// `upi --version` reports 0.3.0, `upi --help` documents `--remote` and µPi env
-// vars, and README.md + docs/index.html are synced to 0.3.0 features.
+// `upi --version` reports the version pinned in the repo VERSION file, `upi --help`
+// documents `--remote` and µPi env vars, and README.md + docs/index.html document
+// the µPi feature set. Guards against version-string drift: the version assertion
+// reads VERSION instead of hardcoding a release, so it stays correct across bumps.
 func TestAuditTier1_CLIBrandingHelpAndDocs030Sync(t *testing.T) {
 	env := auditNewEnv(t)
 
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repoRoot: %v", err)
+	}
+	versionBytes, err := os.ReadFile(filepath.Join(repoRoot, "VERSION"))
+	if err != nil {
+		t.Fatalf("read VERSION: %v", err)
+	}
+	wantVersion := strings.TrimSpace(string(versionBytes))
+	if wantVersion == "" {
+		t.Fatalf("VERSION file is empty")
+	}
+
 	verRes := env.RunUPI("--version")
 	assertExitZero(t, verRes)
-	assertContains(t, verRes.Stdout, "0.3.0", "upi --version")
+	assertContains(t, verRes.Stdout, wantVersion, "upi --version reports VERSION file version")
 
 	helpRes := env.RunUPI("--help")
 	assertExitZero(t, helpRes)
 	for _, want := range []string{"--remote", "PI_REMOTE", "PI_CHECKS", "MICROPI_CODING_AGENT_DIR"} {
 		assertContains(t, helpRes.Stdout, want, "upi --help")
-	}
-
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repoRoot: %v", err)
 	}
 
 	readmeBytes, err := os.ReadFile(filepath.Join(repoRoot, "README.md"))
@@ -1192,8 +1202,8 @@ func TestAuditTier1_CLIBrandingHelpAndDocs030Sync(t *testing.T) {
 	}
 	readme := string(readmeBytes)
 	readmeLower := strings.ToLower(readme)
-	for _, want := range []string{"0.3.0", "subagent", "/plan", "/goal", "/teamwork", "/deep", "/grill-me", "/remote"} {
-		assertContains(t, readmeLower, want, "README.md 0.3.0 sync")
+	for _, want := range []string{"subagent", "/plan", "/goal", "/teamwork", "/deep", "/grill-me", "/remote"} {
+		assertContains(t, readmeLower, want, "README.md feature sync")
 	}
 	if !strings.Contains(readme, "maxContextTokens") && !strings.Contains(readmeLower, "compaction limit") {
 		t.Fatalf("README.md should document compaction limit / maxContextTokens")
@@ -1205,8 +1215,8 @@ func TestAuditTier1_CLIBrandingHelpAndDocs030Sync(t *testing.T) {
 	}
 	html := string(htmlBytes)
 	htmlLower := strings.ToLower(html)
-	for _, want := range []string{"0.3.0", "subagent", "/plan", "/goal", "/teamwork", "/deep", "/grill-me", "/remote"} {
-		assertContains(t, htmlLower, want, "docs/index.html 0.3.0 sync")
+	for _, want := range []string{"subagent", "/plan", "/goal", "/teamwork", "/deep", "/grill-me", "/remote"} {
+		assertContains(t, htmlLower, want, "docs/index.html feature sync")
 	}
 	if !strings.Contains(html, "maxContextTokens") && !strings.Contains(htmlLower, "compaction limit") {
 		t.Fatalf("docs/index.html should document compaction limit / maxContextTokens")

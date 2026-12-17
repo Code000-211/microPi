@@ -1,80 +1,13 @@
 package ai
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/testenv"
 )
-
-type sdkURLCase struct {
-	API     string `json:"api"`
-	BaseURL string `json:"baseURL"`
-}
-
-type sdkURLResult struct {
-	URL   *string `json:"url"`
-	Creds bool    `json:"creds"`
-	Error *string `json:"error"`
-}
-
-func sdkURLCases(apis ...string) []sdkURLCase {
-	random := rand.New(rand.NewSource(20261101))
-	pick := func(options ...string) string { return options[random.Intn(len(options))] }
-	var cases []sdkURLCase
-	for _, api := range apis {
-		for range 1500 {
-			scheme := pick("https://", "https://", "http://", "HTTPS://", "https:/", "https:", "ftp://", "ws://", "file:///", "")
-			authority := pick("", "", "", "u@", "u:p@", "u:p%40q@", ":p@", ":@", "@") +
-				pick("api.test", "H.TEST", "h.test:443", "h.test:8080", "h.test:00443", "%65xample.test", "127.0.0.1", "[::1]:8443", "h.test.", "xn--nxasmq6b.test", "a b.test", "")
-			if scheme == "" && strings.Contains(authority, ":") {
-				// "host:port/path" is a URL with a scheme named host and an opaque path; fetch rejects the scheme, which the oracle does not model.
-				continue
-			}
-			base := scheme + authority + pick("", "/", "/v1", "/v1/", "//v1///", "/a/../v1", "/a/./v1", "/a b/v1", "/v1/%2e%2e/x", "/%7Euser/v1", "/v1%2Fx", "/a%zz", "/é", "\\v1", "/v1\\x") +
-				pick("", "", "", "", "?", "?a=1", "?a=1&b=2", "?a=b%20c", "?a=b+c", "?a=1&a=2", "?a=~x", "?alt=sse&x=%20", "?alt=x&alt=sse", "?x=1&alt=sse", "?7=x&b=y&3=z", "?x[]=1", "?é=ü", "?a", "?=v", "?&&a=1&&", "?a=%zz", "?q=1#f", "?s=!*'();:@,$/?") +
-				pick("", "", "", "", "#", "#frag", "#a/b")
-			cases = append(cases, sdkURLCase{API: api, BaseURL: base})
-		}
-		if api != "openrouter-images" {
-			// With no base URL the openai SDK requests api.openai.com; an image model always carries its catalog base URL, and Pig does not send an OpenRouter key to another host.
-			cases = append(cases, sdkURLCase{API: api, BaseURL: ""})
-		}
-		cases = append(cases, sdkURLCase{API: api, BaseURL: "not a url"}, sdkURLCase{API: api, BaseURL: "https://api.openai.com/v1"})
-	}
-	return cases
-}
-
-func runSDKURLOracle(t *testing.T, cases []sdkURLCase) []sdkURLResult {
-	t.Helper()
-	payload, err := json.Marshal(cases)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := testenv.ModuleRoot(t)
-	cmd := exec.CommandContext(t.Context(), "node", "--disable-warning=ExperimentalWarning", filepath.Join(root, "ai", "testdata", "sdk_url_oracle.mjs"))
-	cmd.Stdin = bytes.NewReader(payload)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi SDK oracle (npm ci --ignore-scripts in ai/testdata/sdk first): %v\n%.2000s", err, &stderr)
-	}
-	var results []sdkURLResult
-	if err := json.Unmarshal(output, &results); err != nil {
-		t.Fatal(err)
-	}
-	return results
-}
 
 // streamErrorText is the message a provider reports for a request that fails before or during the request: the error Stream returns, or the error message of the stream's result.
 func streamErrorText(stream *AssistantMessageEventStream, err error) string {
@@ -126,58 +59,6 @@ func sdkAPIRequest(t *testing.T, api, baseURL string, fetch *http.Client) string
 	}
 	t.Fatalf("unknown api %s", api)
 	return ""
-}
-
-// TestSDKProvidersRequestURLMatchesSDK compares the URL the openai and @anthropic-ai/sdk clients (pinned by Pi) build for a base URL, and what fetch does with it, with the URL Pig's openai-completions, openai-responses, openrouter-images and anthropic-messages providers request.
-func TestSDKProvidersRequestURLMatchesSDK(t *testing.T) {
-	apis := []string{"openai-completions", "openai-responses", "openrouter-images", "anthropic-messages", "google-generative-ai", "pi-messages"}
-	cases := sdkURLCases(apis...)
-	results := runSDKURLOracle(t, cases)
-	differing, urls, refused, invalid := 0, 0, 0, 0
-	for i, c := range cases {
-		want := results[i]
-		var seen string
-		message := sdkAPIRequest(t, c.API, c.BaseURL, recordingFetch(&seen))
-		var problem string
-		switch {
-		case want.Error != nil:
-			invalid++
-			if seen != "" || message != *want.Error {
-				problem = "want error " + *want.Error
-			}
-		case want.URL == nil:
-			problem = "oracle gave neither"
-		default:
-			urls++
-			if seen != *want.URL {
-				problem = "want URL " + *want.URL
-			}
-		}
-		if problem == "" && want.Creds {
-			refused++
-			// Without a custom fetch, global fetch refuses the URL; the SDK reports its connection error.
-			wantMessage := "Connection error."
-			if c.API == "pi-messages" {
-				wantMessage = "Request cannot be constructed from a URL that includes credentials: " + *want.URL
-			}
-			if got := sdkAPIRequest(t, c.API, c.BaseURL, nil); got != wantMessage {
-				problem = "want global fetch to refuse credentials with " + wantMessage + ", got " + got
-			}
-		}
-		if problem != "" {
-			differing++
-			if differing <= 12 {
-				t.Errorf("%s %q: %s\n  got URL %q, error %q", c.API, c.BaseURL, problem, seen, message)
-			}
-		}
-	}
-	t.Logf("%d cases, %d URLs, %d refused for credentials, %d invalid, %d differing", len(cases), urls, refused, invalid, differing)
-	if differing > 0 {
-		t.Fatalf("%d cases differ from the SDK", differing)
-	}
-	if urls < 1000 || refused < 100 || invalid < 100 {
-		t.Fatalf("probe too narrow: %d URLs, %d refused, %d invalid", urls, refused, invalid)
-	}
 }
 
 // TestSDKProvidersRefuseCredentialsLikeFetch: global fetch refuses a URL with a username or password before it connects, so the server sees no request, and a custom fetch receives the URL as written.

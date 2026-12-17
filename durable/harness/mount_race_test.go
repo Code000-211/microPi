@@ -24,6 +24,14 @@ func mountRaceMissingTask(name string) stepTask {
 	})
 }
 
+var graphProbeTask = durable.DefineTask(durable.TaskDefinition[durable.JsonValue, durable.JsonValue, durable.JsonValue, struct{}]{
+	Name:    "probe",
+	Version: 1,
+	Initial: func(input durable.JsonValue) durable.JsonValue {
+		return map[string]any{"phase": "start", "input": input}
+	},
+})
+
 // drainTaskGraphMount waits for scheduler background refreshes (registry -> notifyBlockedLocked -> refreshBlocked),
 // queued ReadOnLine jobs, and watch deliveries to settle.
 func drainTaskGraphMount(harness Harness) {

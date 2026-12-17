@@ -5,23 +5,21 @@ Resources. Bare Stock PiG does not import or activate them.
 
 `pig-bolt/` is the experimental Piglet that compiles a session's TypeScript extensions with the Pi-Bolt compiler (not an official Pi-Bolt project); see its README. Its one-file `pig-aot.yaml` is a Piglet named `pig-aot` that extends it: `pig --piglet piglets/pig-bolt/pig-aot.yaml` and `pig piglet build` of that path work. It does not make the bare name `pig-aot` resolve.
 
-`porter/pig-porter.yaml` is the authored Piglet for local Pi-to-PiG parity
-work. It is a focused workbench for interactive family loops and bounded
-headless tasks.
+`porter/pig-porter.yaml` was the authored Piglet for local Pi-to-PiG parity
+work: a focused workbench for interactive family loops and bounded headless
+tasks. µPi retired the parity apparatus on 2026-12-17 (upstream divergence
+made the fidelity contract moot) and removed the porter workbench, its
+closure engine and its ledgers with it; the sections below are kept as a
+record of what it was, and its commands no longer run.
 
 ## Interactive use
 
-Build the current Pig binary, then start the Piglet from the same project cwd
-you want Pig to use. From this repository root:
-
-```bash
-make porter
-```
-
-The Piglet selects a thin `pig-porter` extension that calls the same Go
-closure engine as the direct process adapter. The extension exposes the
-`pig_porter` tool and `/pig-porter` command. The procedure lives in
-`porter/skills/pig-porter/SKILL.md`.
+The porter runner started the Piglet from the repository root, in the project
+cwd you wanted Pig to use; it selected a thin `pig-porter` extension that calls
+the same Go closure engine as the direct process adapter. The extension exposes
+the `pig_porter` tool and `/pig-porter` command. The procedure lives in
+`porter/skills/pig-porter/SKILL.md`. The runner target and its commands were
+removed with the parity apparatus, so the steps of this section no longer run.
 
 ```text
 /skill:pig-porter inventory project-trust
@@ -29,31 +27,17 @@ closure engine as the direct process adapter. The extension exposes the
 
 A Session transcript remains Piglet-independent. To continue an existing
 conversation under the porter Piglet, exit Pig and resume it through the same
-runner:
-
-```bash
-# Run this from the same cwd where the conversation was created.
-make porter PORTER_ARGS=--continue
-# or select a transcript explicitly:
-make porter PORTER_ARGS=--resume
-```
-
-Then invoke `/skill:pig-porter` with the bounded family or audit task.
+runner from the cwd where the conversation was created; the runner's
+`PORTER_ARGS` continued or resumed such a transcript. Then invoke
+`/skill:pig-porter` with the bounded family or audit task.
 
 ## Headless use
 
-Use the same runner and skill expansion rather than a second automation path:
-
-```bash
-make porter-task TASK="verify model"
-```
-
-The deterministic engine contract is also callable without a session:
-
-```bash
-printf '%s\n' '{"operation":"status","root":".","database":"tmp/closure/graph.db"}' \
-  | go run ./test/parity/cmd/porter
-```
+The headless runner used the same runner and skill expansion rather than a
+second automation path, and named one mode and scope per task (for example an
+`inventory model` task). The deterministic engine contract was also callable
+without a session, as a JSON operation over the closure graph database. Both
+were removed with the parity apparatus.
 
 The same contract covers correspondence inventory and planning, read-only work
 packets and prompts, validated bundle submission, evidence-request and
@@ -95,12 +79,7 @@ workflow authority.
 
 ## Local acceptance
 
-```bash
-make porter-smoke
-PIG_PORTER_HEADLESS_TASK="inventory model" make porter-smoke
-```
-
-Local acceptance validates Piglet loading, the file-backed Skill, the exact Pi
-oracle and mirror, deterministic inventory and mapping checks, mapping
+The porter smoke target validated Piglet loading, the file-backed Skill, the
+exact Pi oracle and mirror, deterministic inventory and mapping checks, mapping
 isolation, extension loading, and headless Skill activation through the faux
-provider.
+provider. It was removed with the parity apparatus.

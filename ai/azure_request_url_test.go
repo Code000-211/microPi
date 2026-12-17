@@ -202,51 +202,51 @@ func TestAzureResponsesRequestURL(t *testing.T) {
 
 	// Caller path through NewAzureOpenAIResponsesProvider.Stream (no Node required).
 	callerCases := []struct {
-		row  azureURLOracleRow
+		row  azureURLCallerCase
 		want string
 	}{
 		{
-			row:  azureURLOracleRow{Name: "classic_env", EnvBaseURL: "https://res.openai.azure.com/openai/responses?api-version=2025-04-01-preview", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "classic_env", EnvBaseURL: "https://res.openai.azure.com/openai/responses?api-version=2025-04-01-preview", APIVersion: "v1"},
 			want: "https://res.openai.azure.com/openai/responses/responses?api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "classic_model", ModelBaseURL: "https://res.openai.azure.com/openai/responses?api-version=2025-04-01-preview", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "classic_model", ModelBaseURL: "https://res.openai.azure.com/openai/responses?api-version=2025-04-01-preview", APIVersion: "v1"},
 			want: "https://res.openai.azure.com/openai/responses/responses?api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "nonazure_responses_q_foo", EnvBaseURL: "https://gw.example/openai/v1/responses?foo=1", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "nonazure_responses_q_foo", EnvBaseURL: "https://gw.example/openai/v1/responses?foo=1", APIVersion: "v1"},
 			want: "https://gw.example/openai/v1/responses/responses?foo=1&api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "deployments_q_apiver", EnvBaseURL: "https://res.openai.azure.com/openai/deployments/d?api-version=2024-10-21", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "deployments_q_apiver", EnvBaseURL: "https://res.openai.azure.com/openai/deployments/d?api-version=2024-10-21", APIVersion: "v1"},
 			want: "https://res.openai.azure.com/openai/deployments/d/responses?api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "apiver_with_space", EnvBaseURL: "https://res.openai.azure.com/openai/v1", APIVersion: "2025 04"},
+			row:  azureURLCallerCase{Name: "apiver_with_space", EnvBaseURL: "https://res.openai.azure.com/openai/v1", APIVersion: "2025 04"},
 			want: "https://res.openai.azure.com/openai/v1/responses?api-version=2025%2004",
 		},
 		{
-			row:  azureURLOracleRow{Name: "apiver_with_plus", EnvBaseURL: "https://res.openai.azure.com/openai/v1", APIVersion: "2025+04"},
+			row:  azureURLCallerCase{Name: "apiver_with_plus", EnvBaseURL: "https://res.openai.azure.com/openai/v1", APIVersion: "2025+04"},
 			want: "https://res.openai.azure.com/openai/v1/responses?api-version=2025%2B04",
 		},
 		{
-			row:  azureURLOracleRow{Name: "double_trailing_slash_nonazure", EnvBaseURL: "https://gw.example/openai/v1//", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "double_trailing_slash_nonazure", EnvBaseURL: "https://gw.example/openai/v1//", APIVersion: "v1"},
 			want: "https://gw.example/openai/v1/responses?api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "uppercase_host_nonazure", EnvBaseURL: "https://GW.EXAMPLE/openai/v1", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "uppercase_host_nonazure", EnvBaseURL: "https://GW.EXAMPLE/openai/v1", APIVersion: "v1"},
 			want: "https://gw.example/openai/v1/responses?api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "default_port_443_nonazure", EnvBaseURL: "https://gw.example:443/openai/v1", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "default_port_443_nonazure", EnvBaseURL: "https://gw.example:443/openai/v1", APIVersion: "v1"},
 			want: "https://gw.example/openai/v1/responses?api-version=v1",
 		},
 		{
-			row:  azureURLOracleRow{Name: "fragment_nonazure", EnvBaseURL: "https://gw.example/openai/v1#x", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "fragment_nonazure", EnvBaseURL: "https://gw.example/openai/v1#x", APIVersion: "v1"},
 			want: "https://gw.example/openai/v1?api-version=v1#x/responses",
 		},
 		{
-			row:  azureURLOracleRow{Name: "query_and_fragment_nonazure", EnvBaseURL: "https://gw.example/openai/v1?a=1#x", APIVersion: "v1"},
+			row:  azureURLCallerCase{Name: "query_and_fragment_nonazure", EnvBaseURL: "https://gw.example/openai/v1?a=1#x", APIVersion: "v1"},
 			want: "https://gw.example/openai/v1/responses?a=1&api-version=v1",
 		},
 	}
@@ -337,4 +337,35 @@ func TestOpenAIBuildURLRepeatedBaseParamsAndAnthropicIsolation(t *testing.T) {
 	if gotAnthropic != wantAnthropic {
 		t.Fatalf("sdkBuildURL(anthropic) = %q, want %q", gotAnthropic, wantAnthropic)
 	}
+}
+
+// azureURLCallerCase is one endpoint-resolution case for the provider's caller path.
+type azureURLCallerCase struct {
+	Name         string
+	EnvBaseURL   string
+	ModelBaseURL string
+	APIVersion   string
+}
+
+// azureGoRequestURL runs the caller path: it sets the Azure endpoint environment variables the provider resolves from, requests through a recording fetch, and returns the requested URL and the stream's error message.
+func azureGoRequestURL(t *testing.T, row azureURLCallerCase) (string, string) {
+	t.Helper()
+	// Clear every Azure endpoint env var explicitly so the developer's shell cannot leak a real endpoint.
+	t.Setenv("AZURE_OPENAI_BASE_URL", row.EnvBaseURL)
+	t.Setenv("AZURE_OPENAI_RESOURCE_NAME", "")
+	t.Setenv("AZURE_OPENAI_API_VERSION", row.APIVersion)
+	t.Setenv("AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "")
+	t.Setenv("AZURE_OPENAI_API_KEY", "")
+
+	user := NormalizeContext(Context{Messages: []Message{UserMessage{Content: UserContentBlocks{TextContent{Text: "hi"}}}}})
+	var seen string
+	provider := NewAzureOpenAIResponsesProvider(AzureOpenAIResponsesConfig{
+		APIKey:     "k",
+		Model:      "m",
+		ProviderID: "azure-openai-responses",
+		BaseURL:    row.ModelBaseURL,
+	})
+	stream, err := provider.Stream(t.Context(), user, StreamOptions{Fetch: recordingFetch(&seen)})
+	msg := streamErrorText(stream, err)
+	return seen, msg
 }

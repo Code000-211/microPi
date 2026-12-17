@@ -1,10 +1,13 @@
 // Runs a Session scenario against the pinned Pi's pi-durable and prints, per step, the storage commit and the
 // publication, as JSON. The Go test runs the same scenario through durable/core/session and compares.
 //   node --conditions=source testdata/oracle.mjs scenarios/<name>.json
-// PIDURABLE_SRC selects another pi-durable source tree (default: the pinned mirror, .upstream/current; `make
-// upstream-mirror parity-deps` provides it and the dependencies its imports resolve to).
+// PIDURABLE_SRC names the pi-durable source tree to run (the mirror .upstream/current was retired with the
+// parity machinery; a checkout of the pin provides it and the dependencies its imports resolve to).
 import fs from "node:fs";
-const D = process.env.PIDURABLE_SRC ?? new URL("../../../../.upstream/current/packages/durable/src", import.meta.url).pathname;
+if (!process.env.PIDURABLE_SRC) {
+	throw new Error("PIDURABLE_SRC must name the pi-durable source tree of a checkout of the pin; the mirror .upstream/current was retired with the parity machinery");
+}
+const D = process.env.PIDURABLE_SRC;
 const { createSession } = await import(D + "/session/session.ts");
 const { MemoryStorage } = await import(D + "/storage/memory.ts");
 const { defineDoc, defineDocFamily } = await import(D + "/documents.ts");

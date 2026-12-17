@@ -378,10 +378,12 @@ and the Lean doc comments was updated and re-verified against the merged tree
 
 Status: Phase 1 (Lean) — `formal/Autoresearch/{Model,Invariants,Proofs,Explore,Compose}.lean`,
 `lake build` green, zero `sorry`, bounded explorer exit 0. The Go column names the
-PLANNED functions of plan slices B1–B4 (files not yet written; the OMP contract of
+functions of plan slices B1–B4 (the OMP contract of
 record is the A0 anchor table, source `can1357/oh-my-pi`
-`packages/coding-agent/src/autoresearch/`). The tests column is EMPTY — Phase 2
-pending — so every row is **GAP** by construction until B1–B5 land.
+`packages/coding-agent/src/autoresearch/`). B1 (state + commands,
+`coding/workflows/autoresearch.go`) and B2 (experiment tools,
+`coding/workflows/autoresearch_tools.go`) have landed and their rows cite the
+real Go files and tests; the B3/B4 rows remain planned paths and **GAP**.
 `AR-SWARM-COMPOSE` (plan slice A5, `formal/Autoresearch/Compose.lean`) is merged
 to main; its theorems are covered in §10.4 (model-level; Go wiring deferred).
 
@@ -396,23 +398,26 @@ lake env lean Autoresearch/Explore.lean   # bounded search, exit 0
 ### 10.1 Targets ↔ Lean ↔ Go ↔ tests
 
 Coverage classes per §1: (T) proof + Go test, (P) proof + code reading,
-(GAP) no Go test yet. Go mechanism anchors are planned paths from the A0 anchor
-table (`internal/codingagent/autoresearch*.go`, `autoresearch_guards.go`).
+(GAP) no Go test yet. Go mechanism anchors are the merged files
+`coding/workflows/autoresearch.go` (guards/effects, B1) and
+`coding/workflows/autoresearch_tools.go` (tools, B2); B3/B4 rows keep their
+planned paths. The A0 anchor table records the OMP contract of record.
 
-| Property (spec id) | Lean theorem(s) | Go mechanism (planned, B1–B4) | Go test | Coverage |
+| Property (spec id) | Lean theorem(s) | Go mechanism (B1–B4) | Go test | Coverage |
 |---|---|---|---|---|
-| At most one Pending run (AR-ONE-PENDING; D1 hardening, BugLedger (k)) | `AR_ONE_PENDING` (Proofs.lean:186; reachability via `onePending_reachable` :180; single-step `atMostOnePending_of_step` Invariants.lean:616) | B2 `runExperimentTool` refuses a second start while a run is Pending (`autoresearch_tools.go`); B4 guard map (`autoresearch_guards.go`) — planned | — | **GAP** (Phase 2 pending) |
-| Run-id uniqueness (iter-2 hardening) | `noDupRunIds_of_step` (Invariants.lean:735); faithfulness: OMP ids are DB autoincrement PKs (storage.ts), never reused | B2 unique/auto run ids (`autoresearch_tools.go`) — planned | — | **GAP**; faithful to OMP (no legitimate sequence blocked, §10.2-2) |
-| Logged is terminal (AR-LOG-ONCE) | `AR_LOG_ONCE` (Proofs.lean:208; single-step `logged_stage_of_step` Invariants.lean:846) | B2 `logExperimentTool` finalizes once (`autoresearch_tools.go`) — planned | — | **GAP** |
-| keep requires a clean run (AR-KEEP-CLEAN; D3 hardening, BugLedger (m)) | `AR_KEEP_CLEAN` (Proofs.lean:362; `keepRunsClean` :228; extraction `logExperimentGuard_keep_clean` Invariants.lean:501) | B2 keep-gate in `logExperimentTool` (`autoresearch_tools.go`) — planned | — | **GAP** |
-| Iteration cap — LOG-GATE FORM ONLY (AR-CAP-BOUNDED) | `AR_CAP_BOUNDED` (Proofs.lean:417), `AR_CAP_BOUNDED_INITIAL` (:423); `logGateHolds` (:392); extraction `logExperimentGuard_cap` (Invariants.lean:533); guard `logExperimentGuard` (Model.lean:445, segment-scoped) | B3 cap check in `onAutoresearchBeforeSettle` fed by the `logExperimentTool` counter (`autoresearch.go`) — planned | — | **GAP**; log-gate form only — §10.2-1 (per-segment bound unprovable via cap re-supply; predicate is guard-local) |
+| At most one Pending run (AR-ONE-PENDING; D1 hardening, BugLedger (k)) | `AR_ONE_PENDING` (Proofs.lean:186; reachability via `onePending_reachable` :180; single-step `atMostOnePending_of_step` Invariants.lean:616) | B2 `runExperimentExecute` refuses a second start while a run is Pending (`autoresearch_tools.go`; guard `runExperimentGuard`, `autoresearch.go`); B4 guard map — planned | `TestAutoresearchGuardFixtures/double-pending block (AR-ONE-PENDING, dpS*)`; `TestAutoresearchRunExperimentTool/double-pending block (D1)` | **T** (guard + tool level) |
+| Run-id uniqueness (iter-2 hardening) | `noDupRunIds_of_step` (Invariants.lean:735); faithfulness: OMP ids are DB autoincrement PKs (storage.ts), never reused | B2 auto id allocation + duplicate rejection in `runExperimentExecute` (`autoresearch_tools.go`); guard `runExperimentGuard` (`autoresearch.go`) | `TestAutoresearchGuardFixtures/duplicate run-id (iter-2 hardening, dupS*)`; `TestAutoresearchRunExperimentTool/duplicate run id blocked` + `/auto ids advance past completed runs` | **T**; faithful to OMP except the caller-settable `run_id` param (§10.2-2, §10.2-20) — no legitimate sequence blocked |
+| METRIC parse (no AR id; feeds AR-KEEP-CLEAN/AR-BEST-METRIC; note 1, §10.2-8) | no AR-* invariant of its own: the model records parsedMetric presence/value only (Model.lean note 1) | B2 `parseAutoresearchMetrics`/`autoresearchMetricInt` (`autoresearch_tools.go`) | `TestAutoresearchMetricParser` (grammar, Int proxy, denied keys, repeat last-wins, missing-line → keep-gate block) | **T** |
+| Logged is terminal (AR-LOG-ONCE) | `AR_LOG_ONCE` (Proofs.lean:208; single-step `logged_stage_of_step` Invariants.lean:846) | B2 `logExperimentExecute` finalizes once; stage conjunct in `autoresearchLogBlockReason` (`autoresearch_tools.go`) | `TestAutoresearchEffectTraces/happy path` (Logged stage asserted); terminal re-log itself untested | **P** + scoped **GAP** (re-log of a Logged run has no direct test) |
+| keep requires a clean run (AR-KEEP-CLEAN; D3 hardening, BugLedger (m)) | `AR_KEEP_CLEAN` (Proofs.lean:362; `keepRunsClean` :228; extraction `logExperimentGuard_keep_clean` Invariants.lean:501) | B2 keep-gate in `logExperimentExecute`/`autoresearchLogBlockReason` (`autoresearch_tools.go`); guard `logExperimentGuard` (`autoresearch.go`) | `TestAutoresearchGuardFixtures/keep-gate (AR-KEEP-CLEAN, keepS*)`; `TestAutoresearchLogExperimentTool` (dirty keep blocked; exitCode conjunct isolated (M2); no-metric keep blocked) | **T** |
+| Iteration cap — LOG-GATE FORM ONLY (AR-CAP-BOUNDED) | `AR_CAP_BOUNDED` (Proofs.lean:417), `AR_CAP_BOUNDED_INITIAL` (:423); `logGateHolds` (:392); extraction `logExperimentGuard_cap` (Invariants.lean:533); guard `logExperimentGuard` (Model.lean:445, segment-scoped) | B2 log-gate in `logExperimentGuard` + `autoresearchLogBlockReason` (`autoresearch.go`, `autoresearch_tools.go`); B3 settle-hook cap check — planned | `TestAutoresearchGuardFixtures/cap block (AR-CAP-BOUNDED, capS*)`; `TestAutoresearchLogExperimentTool/cap block auto-offs the mode and clears activeMode (M8)` + `/cap block before logging (autoresearch-cap-block)` | **T** for the log-gate form; §10.2-1 wording carries (per-segment bound unprovable via cap re-supply; predicate is guard-local) |
 | Resume only when armed (AR-RESUME-ARMED) | `AR_RESUME_ARMED` (Proofs.lean:452; single-step `armedResume_of_step` Invariants.lean:1356) | B3 arming flags in `onAutoresearchBeforeSettle` (`autoresearch.go`) — planned | — | **GAP** |
 | Nudge budget (AR-NUDGE-BOUNDED; µPi addition) | `AR_NUDGE_BOUNDED` (Proofs.lean:505; single-step `nudgeCount_le_of_step` Invariants.lean:1266) | B3 nudge counter (`autoresearch.go`) — planned; mirrors `maxSwarmSettleNudges` (swarm.go L79, value 3) | — | **GAP**; OMP has no nudge budget (§10.2-15) |
-| Baseline single writer (AR-BASELINE-STABLE) | `AR_BASELINE_STABLE` (Proofs.lean:533; single-step `baseline_of_step` Invariants.lean:1410) | B2 segment bump in `initExperimentTool` (`autoresearch_tools.go`) — planned | — | **GAP** |
+| Baseline single writer (AR-BASELINE-STABLE) | `AR_BASELINE_STABLE` (Proofs.lean:533; single-step `baseline_of_step` Invariants.lean:1410) | B2 segment bump in `initExperimentTool`/`newSegmentEffect` (`autoresearch_tools.go`) | `TestAutoresearchEffectTraces/new segment is the only baseline writer`; `TestAutoresearchInitExperimentTool/new_segment without an open session does not bump` | **T** |
 | Mode exclusivity, start direction (AR-MODE-EXCLUSIVITY) | `AR_MODE_EXCLUSIVITY_START` (Proofs.lean:571), `AR_MODE_EXCLUSIVITY` (:581); `startAutoresearchGuard_facts` (Invariants.lean:1444), `noOtherMode_of_step` (:1472) | B1 start guard refuses while teamwork/swarm active (`autoresearch.go`) — planned; HARDENING vs `deactivateOtherModes` teardown (§10.2-11) | — | **GAP** + **H**; one-way only (§10.2-12) |
 | Branch-scoped clear (AR-BRANCH-SCOPED-CLEAR; D2 hardening, BugLedger (l)) | `AR_BRANCH_SCOPED_CLEAR` (Proofs.lean:619, over `ClearScopedTo` :611; single-step `clear_preserves_other_sessions` Invariants.lean:1223, `hasOpenSessionOn_clear_ne` :1202) | B1 `clearAutoresearch` resolves by current branch (`autoresearch.go`) — planned | — | **GAP** |
 | Best metric = direction-aware fold over kept runs (AR-BEST-METRIC) | `AR_BEST_METRIC` (Proofs.lean:848; derived best, no state field) | B2 best/baseline computation (`autoresearch_metrics.go`) — planned | — | **GAP** |
-| Notes update (update_notes tool; no AR id — prompt content elided, §10.2-18) | no AR-* invariant (notes carry no state-invariant content): `updateNotesGuard` (Model.lean:457), `updateNotesEffect` (:537); demo happyS6→happyS7; incidentally covered by the single-step families (`segmentLoggedCount_of_step_ne_log`, Invariants.lean:1862) | B2 `updateNotesTool` (`autoresearch_tools.go`) — planned | — | **GAP** |
+| Notes update (update_notes tool; no AR id — prompt content elided, §10.2-18) | no AR-* invariant (notes carry no state-invariant content): `updateNotesGuard` (Model.lean:457), `updateNotesEffect` (:537); demo happyS6→happyS7; incidentally covered by the single-step families (`segmentLoggedCount_of_step_ne_log`, Invariants.lean:1862) | B2 `updateNotesTool`/`updateNotesExecute` + `appendAutoresearchIdea` (`autoresearch_tools.go`) | `TestAutoresearchUpdateNotesTool` (body replace, append_idea, param error, mode-off guard); `TestAutoresearchAppendIdea` | **T** |
 | Explicit off `/autoresearch off` (Stop 3; no AR id) | no AR-* invariant: `stopAutoresearchGuard` (Model.lean:465), `stopAutoresearchEffect` (:547) — session record + run ledger survive for re-entry; the disarm is covered by `armedResume_of_step` (Invariants.lean:1356) | B1 `/autoresearch off` command route (`autoresearch.go`) — planned | — | **GAP** |
 | Resume pause on pending user input (Stop 1, index.ts:254-257; no AR id) | `continueLoopGuard` requires `!pendingInput` (Model.lean:461-463); pendingInput is environment-set (note 7, §10.2-10); the pause blocks resume without leaving the mode (note 9) | B3 resume gate in `onAutoresearchBeforeSettle` (`autoresearch.go`) — planned | — | **GAP** |
 | Budget exhaustion (BudgetExhausted; µPi addition, note 12) | no AR-* invariant: `budgetExhaustedGuard` (Model.lean:472), `budgetExhaustedEffect` (:564) record the flag permanently; `continueLoopGuard` requires `!budgetExhausted` (:461-463); one-way stop (§10.2-13) | B3/B4 budget stop (`autoresearch.go`, `autoresearch_guards.go`) — planned; opaque external stop, no OMP counterpart | — | **GAP**; µPi addition — mapped like the nudge row (§10.2-15) |
@@ -430,7 +435,8 @@ effects :480-564, `stepCase` :571, `step` :602. Trace relation `StepStar`
 Cross-checked against Model.lean notes 1–15 (Model.lean:57-162); the note number
 is given for each item. Iter-2 hardenings (A1 recovery) are 2–4; the D1/D2/D3
 hardenings (notes 3/4/6) are 5–7, completing the notes 1–15 coverage; item 19 is
-the Compose.lean header doc-drift (A5-owned; fixed in A6).
+the Compose.lean header doc-drift (A5-owned; fixed in A6); items 20–21 are B2
+tool-surface divergences registered at the M-B2 iter-2 gate.
 
 1. CAP BOUND IS LOG-GATE FORM ONLY (note 5). The unconditional claim "logged runs
    per segment <= maxIterations" is UNPROVABLE: the cap re-supply rule (OMP keeps
@@ -539,6 +545,43 @@ the Compose.lean header doc-drift (A5-owned; fixed in A6).
     header was fixed in A6: it now cites the real names (the A6 header rewrite
     also shifted every theorem line in the file by +1; the §10.4 anchors and
     the real-name lines above reflect the post-A6 numbering).
+20. CALLER-SETTABLE `run_id` PARAM (tool-surface deviation; B2, M-B2 iter-2).
+    OMP's `run_experiment` schema takes only `timeout_seconds`
+    (run-experiment.ts:35-37; A0 anchor table) and its run ids are DB
+    autoincrement PKs (storage.ts; item 2). µPi adds an optional caller-settable
+    `run_id` param: (a) it makes the model's duplicate-id conjunct
+    (`runExperimentGuard`: `findRun s runId = none`) reachable from the tool
+    surface and directly testable, and (b) with the param omitted the auto ids
+    (`run-N`, first free number) keep the never-reuse property. Deviation from
+    OMP autoincrement: ids are caller-chosen strings, not DB-generated
+    integers. The theorems are unaffected: a colliding id is rejected by the
+    same guard conjunct that blocks OMP-impossible duplicates, so `setRun`'s
+    all-rows rewrite still never fires, and the AR-CAP-BOUNDED (log-gate) /
+    AR-KEEP-CLEAN counts are over logged runs per segment regardless of id
+    shape. Registered test:
+    `TestAutoresearchRunExperimentTool/duplicate run id blocked`.
+21. PER-RUN TIMEOUT SEMANTICS AND EXIT-CODE SENTINELS (tool-surface deviation;
+    B2, M-B2 iter-2; extends item 18's per-run-timeout elision — the timeout
+    bounds one run, not the loop, so no model invariant depends on it).
+    (a) `timeout_seconds <= 0` means truly unbounded in µPi; OMP falls back to
+    ~2_147_000_000 ms (~24.8 days) (run-experiment.ts:117-121; A0 anchor table
+    "≤0 ≈ unbounded"). Values above ~4.6e9 seconds are rejected: the cap is
+    `maxAutoresearchTimeoutSeconds` = MaxInt64/2 ns (MaxInt64 ns ≈ 9.2e9
+    seconds), and the 2x margin absorbs float rounding at the boundary of the
+    seconds-to-nanoseconds conversion; a wrapped duration would fire the
+    deadline instantly and record a spurious 124. Positive sub-cap timeouts
+    are effectively unbounded on practical timescales — a run is aborted only
+    via the tool context's cancellation, and a re-init abandons a pending row.
+    (b) Exit codes: OMP records `killed=true` with `exitCode null`; the Go
+    model's `Run.exitCode : Option Nat` (note 1) stores an int, so killed runs
+    record non-negative sentinels inside the domain — 124 for the timeout kill
+    (shell convention), 128+signum for a signal kill (os/exec's -1 is outside
+    the domain; mapped in `autoresearch_exit_*.go`), and 255 as the documented
+    unknown-signal sentinel on platforms without POSIX signals. Registered
+    tests:
+    `TestAutoresearchRunExperimentTool/timeout kills the harness and records 124`,
+    `/signal-killed harness maps into the non-negative exit domain`,
+    `/out-of-range timeout is rejected, not wrapped`.
 
 A0 anchor-table quirks (unreachable `onActiveBranch` guard, OMP_AUTORESEARCH_DB_DIR
 divergence, stale `baseline_warning`, duplicated branch readers): recorded in the

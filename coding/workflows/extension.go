@@ -199,6 +199,12 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(boardPostRootTool(pi))
 		pi.RegisterTool(boardReadRootTool(pi))
 		pi.RegisterTool(bashChainRootTool(pi))
+		// µPi autoresearch experiment tools (B2, OMP init/run/log/update_notes
+		// mirror); activated only while the autoresearch mode is active.
+		pi.RegisterTool(initExperimentTool(pi))
+		pi.RegisterTool(runExperimentTool(pi))
+		pi.RegisterTool(logExperimentTool(pi))
+		pi.RegisterTool(updateNotesTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)

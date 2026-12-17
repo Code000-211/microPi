@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Prepare toolchains and pinned Pi oracle
+      - name: Prepare toolchains
         shell: bash
         run: |
           set -euo pipefail
@@ -63,7 +63,6 @@ jobs:
           export PATH="$PWD/automation/ci/npm-toolchain/node_modules/.bin:$PATH"
           test "$(npm --version)" = "$NPM_VERSION"
           test "$(go env GOVERSION)" = "go$(tr -d '\r\n' < .go-version)"
-          make upstream-mirror
       - name: Test summary aggregation
         run: python3 -m unittest discover -s automation/ci -p test_summarize_live_tests.py
       - name: Run live-tagged tests

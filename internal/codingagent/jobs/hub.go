@@ -10,14 +10,6 @@ import (
 // RootAgentID identifies the top-level parent session in hub mailbox routing.
 const RootAgentID = "root"
 
-func (m *Manager) copyWaitersLocked() []*waiterEntry {
-	waiters := make([]*waiterEntry, 0, len(m.waiters))
-	for w := range m.waiters {
-		waiters = append(waiters, w)
-	}
-	return waiters
-}
-
 func notifyWaiters(waiters []*waiterEntry, outcome WaitOutcome) {
 	for _, w := range waiters {
 		ch := w.endCh
@@ -96,7 +88,9 @@ func (m *Manager) notifyParent(id, summary string) {
 	target.ReportedBy = ""
 	lis := m.copyListenersLocked()
 	snap := *target
-	waiters := m.copyWaitersLocked()
+	// µPi: 'Hardened wait' D4: the parent report is an event on this job; only waiters whose
+	// audience includes it are signaled.
+	waiters := m.waitersForJobLocked(target)
 	m.mu.Unlock()
 
 	for _, fn := range lis {
@@ -155,7 +149,9 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 			sender.LastMessage = body
 			sender.ReportedBy = ""
 			snap = *sender
-			waiters = m.copyWaitersLocked()
+			// µPi: 'Hardened wait' D4: the message is an event on the sender's job; only waiters
+			// whose audience includes it are signaled (hub-wide legacy waiters still see it).
+			waiters = m.waitersForJobLocked(sender)
 		}
 		lis := m.copyListenersLocked()
 		m.mu.Unlock()
@@ -192,8 +188,18 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 	}
 	m.appendMessageLocked(msg)
 	target.LastMessage = body
+	// µPi: 'Hardened wait' D6/Bug B: record the message as a claimable addressed entry on the
+	// recipient's job and collect the recipient session's waiters. Inbox delivery below is
+	// unchanged; the wake is additive.
+	target.PendingAddressed = append(target.PendingAddressed, msg)
 	snap := *target
 	lis := m.copyListenersLocked()
+	var waiters []*waiterEntry
+	for w := range m.waiters {
+		if w.owner == to {
+			waiters = append(waiters, w)
+		}
+	}
 	m.mu.Unlock()
 
 	if err := spec.Deliver(msg); err != nil {
@@ -203,6 +209,9 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 	for _, fn := range lis {
 		fn(Event{Type: "message", Job: snap, Message: &msgCopy})
 	}
+	// µPi: 'Hardened wait' Bug B: a message addressed to an agent wakes that agent's parked
+	// waits and no one else's; the recipient claims the entry on its next scoped take.
+	notifyWaiters(waiters, OutcomeWoken)
 	return msg, nil
 }
 

@@ -2670,6 +2670,7 @@ func (s *Session) QueueSteer(text string, images []ai.ImageContent) {
 	s.queueMu.Unlock()
 	s.emitQueueUpdate()
 	s.agent.Steer(s.QueuedUserMessage(text, images))
+	s.wakeScopedWaiters()
 }
 
 // QueueFollowUp admits already-processed input after the active turn. Modes that own input dispatch use this boundary to avoid running handlers twice.
@@ -2679,6 +2680,17 @@ func (s *Session) QueueFollowUp(text string, images []ai.ImageContent) {
 	s.queueMu.Unlock()
 	s.emitQueueUpdate()
 	s.agent.FollowUp(s.QueuedUserMessage(text, images))
+	s.wakeScopedWaiters()
+}
+
+// wakeScopedWaiters wakes the background hub waits owned by this session ('Hardened wait' Bug A/D4):
+// user input admitted at this boundary interrupts this session's parked waits and no other
+// session's. Waking a waiter that already returned is a no-op, so the extra wake from
+// Session.Steer/FollowUp/Prompt is idempotent.
+func (s *Session) wakeScopedWaiters() {
+	if s.backgroundJobs != nil {
+		s.backgroundJobs.WakeAgent(s.hubAgentID)
+	}
 }
 
 // QueuedUserMessage is the user message QueueSteer and QueueFollowUp admit. A message with images is marked, and its images are

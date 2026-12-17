@@ -823,6 +823,7 @@ func (m *InteractiveMode) queuedUserMessage(text string, images []ai.ImageConten
 func (m *InteractiveMode) steerMessageWithImages(text string, images []ai.ImageContent) {
 	msg := m.queuedUserMessage(text, images)
 	m.agent.Steer(msg)
+	m.wakeUserInput()
 	m.updatePendingMessagesDisplay()
 }
 
@@ -832,7 +833,22 @@ func (m *InteractiveMode) steerMessageWithImages(text string, images []ai.ImageC
 func (m *InteractiveMode) followUpMessageWithImages(text string, images []ai.ImageContent) {
 	msg := m.queuedUserMessage(text, images)
 	m.agent.FollowUp(msg)
+	m.wakeUserInput()
 	m.updatePendingMessagesDisplay()
+}
+
+// wakeUserInput wakes the hub waits owned by the session this mode hosts ('Hardened wait' Bug A/D4):
+// interactive user input steers or follows up while a run streams, and a parked wait must end so the
+// model sees the message. Interactive mode only hosts the root session (hub agent ID ""), so the
+// wake targets it; subagent sessions are headless and are woken through jobs.Manager.WakeAgent from
+// the hub message path instead. Waking a waiter that already returned is a no-op, so the extra
+// wake at Session.Steer/FollowUp/Prompt is idempotent. This boundary runs on the owner loop and is
+// only reached for user input queued onto an active run; it does not re-route through Session.Steer,
+// so input handlers do not run twice.
+func (m *InteractiveMode) wakeUserInput() {
+	if m.opts.BackgroundJobs != nil {
+		m.opts.BackgroundJobs.WakeAgent("")
+	}
 }
 
 // updatePendingMessagesDisplay populates the persistent pending-messages

@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,7 +55,7 @@ func markBeingRemoved(t *testing.T, dir string) func() {
 	return finish
 }
 
-// proper-lockfile 4.1.2 lib/lockfile.js:56-69 stats the held directory after mkdir reports EEXIST. When the holder's removal is in flight, Node's fs.stat still reads the directory (libuv src/win/fs.c fs__stat_impl_from_path falls back to the parent directory entry on ERROR_ACCESS_DENIED), so proper-lockfile reports ELOCKED and Pi's auth-storage.ts retry loops wait for the removal to finish. PiG reports the same contention and acquires on the next attempt.
+// The protocol (lib/lockfile.js:56-69) stats the held directory after mkdir reports EEXIST. When the holder's removal is in flight, Node's fs.stat still reads the directory (libuv src/win/fs.c fs__stat_impl_from_path falls back to the parent directory entry on ERROR_ACCESS_DENIED), so it reports ELOCKED and Pi's auth-storage.ts retry loops wait for the removal to finish. PiG reports the same contention and acquires on the next attempt.
 func TestAcquireTreatsLockBeingRemovedAtStatAsHeld(t *testing.T) {
 	for _, a := range acquirers {
 		t.Run(a.name, func(t *testing.T) {
@@ -98,7 +97,7 @@ func TestAcquireTreatsLockBeingRemovedAtStatAsHeld(t *testing.T) {
 // epermAttempts is how many attempts each auth loop makes while every one fails with EPERM on Windows: acquireLockSyncWithRetry's ten, and acquireLockAsync's first attempt plus MAX_EPERM_RETRIES (auth-storage.ts:81-95,137-142).
 var epermAttempts = map[string]int{"sync": SyncAttempts, "async": 1 + maxEPERMRetries}
 
-// When the removal is in flight at mkdir itself, Node's fs.mkdir fails with EPERM (libuv maps ERROR_ACCESS_DENIED to UV_EPERM) and proper-lockfile passes it through (lib/lockfile.js:47-48). Since Pi 1.2.0 (#10801) the auth loops retry EPERM on Windows (auth-storage.ts:24-29): the synchronous loop within its ten attempts, the cancellable one at most MAX_EPERM_RETRIES times. A removal that never finishes therefore surfaces the same EPERM after that many attempts. The settings and trust loop (AcquireSync; settings-manager.ts:195-215, trust-manager.ts:137-164) still throws it after one.
+// When the removal is in flight at mkdir itself, Node's fs.mkdir fails with EPERM (libuv maps ERROR_ACCESS_DENIED to UV_EPERM) and the protocol passes it through (lib/lockfile.js:47-48). Since Pi 1.2.0 (#10801) the auth loops retry EPERM on Windows (auth-storage.ts:24-29): the synchronous loop within its ten attempts, the cancellable one at most MAX_EPERM_RETRIES times. A removal that never finishes therefore surfaces the same EPERM after that many attempts. The settings and trust loop (AcquireSync; settings-manager.ts:195-215, trust-manager.ts:137-164) still throws it after one.
 func TestAcquireRetriesLockBeingRemovedAtMkdirThenSurfacesIt(t *testing.T) {
 	rows := append([]acquirer{{"settings", AcquireSync}}, acquirers...)
 	wantCalls := map[string]int{"settings": 1, "sync": epermAttempts["sync"], "async": epermAttempts["async"]}
@@ -120,7 +119,7 @@ func TestAcquireRetriesLockBeingRemovedAtMkdirThenSurfacesIt(t *testing.T) {
 				t.Fatalf("err = %v, want ERROR_ACCESS_DENIED and not ErrLocked", err)
 			}
 			if want := "EPERM: operation not permitted, mkdir '" + path + ".lock'"; err.Error() != want {
-				t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), want)
+				t.Fatalf("message = %q, want %q", err.Error(), want)
 			}
 			if got := calls.Load(); int(got) != wantCalls[a.name] {
 				t.Fatalf("mkdir calls = %d, want %d", got, wantCalls[a.name])
@@ -163,7 +162,7 @@ func TestAuthAcquireWaitsOutLockBeingRemovedAtMkdir(t *testing.T) {
 	}
 }
 
-// The MCP OAuth refresh lock and the other locks that pass proper-lockfile a retries option retry every failed attempt (TestAcquireWithOptionsRetriesEveryAttemptErrorUpstream), so a mkdir that a real delete-pending lock directory refuses waits for the removal to finish and then takes the lock.
+// The MCP OAuth refresh lock and the other locks that pass a retries option retry every failed attempt (TestAcquireWithOptionsRetriesEveryAttemptErrorUpstream), so a mkdir that a real delete-pending lock directory refuses waits for the removal to finish and then takes the lock.
 func TestAcquireWithOptionsWaitsOutLockBeingRemovedAtMkdir(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp-auth-refresh")
 	if err := os.Mkdir(path+".lock", 0o777); err != nil {
@@ -220,17 +219,17 @@ func makeHeldLockPath(t *testing.T, lockPath, kind string) {
 	}
 }
 
-// lockfileAttempts are one proper-lockfile call each, lockSync and lock, as the oracle runs them.
+// lockfileAttempts are one acquisition attempt each, the synchronous and the cancellable one.
 var lockfileAttempts = []acquirer{
 	{"sync", func(path string) (*Lock, error) { return acquire(path, SyncStale) }},
 	{"async", func(path string) (*Lock, error) { return tryAcquire(context.Background(), path, asyncStale) }},
 }
 
-// Two entries read from the parent directory still fail the attempt, as in Pi (see TestProperLockfileOnLockBeingRemovedUpstream):
-//   - A stale directory: proper-lockfile removes it (lib/lockfile.js:71-79) and its rmdir fails with EPERM because the name is delete-pending. PiG's syscall.Rmdir fails with ERROR_ACCESS_DENIED.
+// Two entries read from the parent directory still fail the attempt, as in Pi:
+//   - A stale directory: the protocol removes it (lib/lockfile.js:71-79) and its rmdir fails with EPERM because the name is delete-pending. PiG's syscall.Rmdir fails with ERROR_ACCESS_DENIED.
 //   - A directory link: fs.stat follows links, and libuv's fs__stat_directory keeps the original ERROR_ACCESS_DENIED (EPERM) for a reparse point when it does not lstat (src/win/fs.c).
 //
-// Neither is contention: one proper-lockfile call rejects with that EPERM after one mkdir.
+// Neither is contention: one acquisition attempt rejects with that EPERM after one mkdir.
 func TestAcquireSurfacesLockBeingRemovedAtStatThatIsStaleOrALink(t *testing.T) {
 	for _, kind := range []string{"stale", "link"} {
 		for _, a := range lockfileAttempts {
@@ -260,7 +259,7 @@ func TestAcquireSurfacesLockBeingRemovedAtStatThatIsStaleOrALink(t *testing.T) {
 				}
 				call := map[string]string{"stale": "rmdir", "link": "stat"}[kind]
 				if want := "EPERM: operation not permitted, " + call + " '" + path + ".lock'"; err.Error() != want {
-					t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), want)
+					t.Fatalf("message = %q, want %q", err.Error(), want)
 				}
 				if got := calls.Load(); got != 1 {
 					t.Fatalf("mkdir calls = %d, want 1", got)
@@ -307,94 +306,7 @@ func TestAuthAcquireRetriesLockBeingRemovedAtStatThatIsStaleOrALink(t *testing.T
 	}
 }
 
-// The oracle for the tests above: Pi's pinned proper-lockfile on this Windows file system, with the holder's removal in flight at mkdir or at the stat that follows EEXIST.
-func TestProperLockfileOnLockBeingRemovedUpstream(t *testing.T) {
-	module, err := filepath.Abs(filepath.Join("..", "..", "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "proper-lockfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The injected fs pauses after mkdir reports EEXIST so the test can start the removal before proper-lockfile stats the directory.
-	const script = `
-const fs = require('fs');
-const path = require('path');
-const [module, file, api, markers] = process.argv.slice(1);
-const lockfile = require(module);
-const pause = (err) => {
-  if (!markers || !err || err.code !== 'EEXIST') return;
-  fs.writeFileSync(path.join(markers, 'eexist'), '');
-  const sleeper = new Int32Array(new SharedArrayBuffer(4));
-  while (!fs.existsSync(path.join(markers, 'removing'))) Atomics.wait(sleeper, 0, 0, 1);
-};
-const hooked = { ...fs,
-  mkdir(p, callback) { fs.mkdir(p, (err) => { pause(err); callback(err); }); },
-  mkdirSync(p) { try { return fs.mkdirSync(p); } catch (err) { pause(err); throw err; } },
-};
-const report = (err) => console.log(err ? 'code=' + err.code + (err.code === 'ELOCKED' ? '' : ' message=' + err.message) : 'acquired');
-if (api === 'sync') {
-  try { lockfile.lockSync(file, { realpath: false, fs: hooked }); report(); } catch (err) { report(err); }
-} else {
-  lockfile.lock(file, { realpath: false, fs: hooked }).then(() => report(), report);
-}
-`
-	// want is the report; %s stands for the lock path in Node's fs error message.
-	for _, test := range []struct {
-		step, kind string
-		want       string
-	}{
-		{"mkdir", "fresh", "code=EPERM message=EPERM: operation not permitted, mkdir '%s'"},
-		{"stat", "fresh", "code=ELOCKED"},
-		{"stat", "stale", "code=EPERM message=EPERM: operation not permitted, rmdir '%s'"},
-		{"stat", "link", "code=EPERM message=EPERM: operation not permitted, stat '%s'"},
-	} {
-		for _, api := range []string{"sync", "async"} {
-			t.Run(test.step+"/"+test.kind+"/"+api, func(t *testing.T) {
-				root := t.TempDir()
-				path := filepath.Join(root, "auth.json")
-				makeHeldLockPath(t, path+".lock", test.kind)
-				markers := ""
-				if test.step == "mkdir" {
-					markBeingRemoved(t, path+".lock")
-				} else {
-					markers = filepath.Join(root, "markers")
-					if err := os.Mkdir(markers, 0o777); err != nil {
-						t.Fatal(err)
-					}
-				}
-				cmd := exec.CommandContext(t.Context(), "node", "-e", script, module, path, api, markers)
-				var out strings.Builder
-				cmd.Stdout, cmd.Stderr = &out, &out
-				if err := cmd.Start(); err != nil {
-					t.Fatal(err)
-				}
-				if markers != "" {
-					deadline := time.Now().Add(30 * time.Second)
-					for {
-						if _, err := os.Stat(filepath.Join(markers, "eexist")); err == nil {
-							break
-						}
-						if time.Now().After(deadline) {
-							t.Fatal("proper-lockfile did not reach mkdir EEXIST")
-						}
-						time.Sleep(time.Millisecond)
-					}
-					markBeingRemoved(t, path+".lock")
-					if err := os.WriteFile(filepath.Join(markers, "removing"), nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := cmd.Wait(); err != nil {
-					t.Fatalf("node: %v\n%s", err, out.String())
-				}
-				want := strings.ReplaceAll(test.want, "%s", path+".lock")
-				if got := strings.TrimSpace(out.String()); got != want {
-					t.Fatalf("proper-lockfile %s with the removal of a %s lock path in flight at %s: %q, want %q", api, test.kind, test.step, got, want)
-				}
-			})
-		}
-	}
-}
-
-// A link whose target directory is being removed: fs.stat follows the link, the target is delete-pending, and libuv's fs__stat_directory reads the link's own entry, a reparse point, so it keeps ERROR_ACCESS_DENIED (src/win/fs.c fs__stat_impl_from_path; the do_lstat=0 branch of fs__stat_directory). proper-lockfile passes the stat error through (lib/lockfile.js:56-65) as EPERM, and PiG surfaces ERROR_ACCESS_DENIED.
+// A link whose target directory is being removed: fs.stat follows the link, the target is delete-pending, and libuv's fs__stat_directory reads the link's own entry, a reparse point, so it keeps ERROR_ACCESS_DENIED (src/win/fs.c fs__stat_impl_from_path; the do_lstat=0 branch of fs__stat_directory). The protocol passes the stat error through (lib/lockfile.js:56-65) as EPERM, and PiG surfaces ERROR_ACCESS_DENIED.
 func TestAcquireSurfacesLinkToDirectoryBeingRemovedUpstream(t *testing.T) {
 	for _, api := range []string{"sync", "async"} {
 		t.Run(api, func(t *testing.T) {
@@ -403,9 +315,6 @@ func TestAcquireSurfacesLinkToDirectoryBeingRemovedUpstream(t *testing.T) {
 			target := linkLockPath(t, path, "fresh-directory")
 			markBeingRemoved(t, target)
 			message := "EPERM: operation not permitted, stat '" + path + ".lock'"
-			if got := runProperLockfile(t, path, api); got != "code=EPERM message="+message {
-				t.Fatalf("proper-lockfile %s: %q, want EPERM with %q", api, got, message)
-			}
 			run := AcquireSync
 			if api == "async" {
 				run = func(path string) (*Lock, error) { return Acquire(t.Context(), path) }
@@ -419,89 +328,20 @@ func TestAcquireSurfacesLinkToDirectoryBeingRemovedUpstream(t *testing.T) {
 				t.Fatalf("err = %v, want ERROR_ACCESS_DENIED and not ErrLocked", err)
 			}
 			if err.Error() != message {
-				t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), message)
+				t.Fatalf("message = %q, want %q", err.Error(), message)
 			}
 		})
 	}
 }
 
-// runProperLockfileAfterMkdir runs proper-lockfile's lockSync or lock on file with an fs whose mkdir, once it has created the lock directory, calls whileMade in this process before proper-lockfile continues. It returns "acquired" or the rejection's "code=<code> message=<message>".
-func runProperLockfileAfterMkdir(t *testing.T, file, api string, whileMade func(lock string)) string {
-	t.Helper()
-	const script = `
-const fs = require('fs');
-const path = require('path');
-const [module, file, api, markers] = process.argv.slice(1);
-const lockfile = require(module);
-const sleeper = new Int32Array(new SharedArrayBuffer(4));
-const handshake = (lock) => {
-  fs.writeFileSync(path.join(markers, 'made.tmp'), lock); fs.renameSync(path.join(markers, 'made.tmp'), path.join(markers, 'made'));
-  while (!fs.existsSync(path.join(markers, 'go'))) Atomics.wait(sleeper, 0, 0, 1);
-};
-const custom = {
-  ...fs,
-  mkdirSync: (lock, ...rest) => { const made = fs.mkdirSync(lock, ...rest); handshake(lock); return made; },
-  mkdir: (lock, ...rest) => {
-    const callback = rest.pop();
-    fs.mkdir(lock, ...rest, (err) => { if (!err) handshake(lock); callback(err); });
-  },
-};
-const report = (err) => console.log(err ? 'code=' + err.code + ' message=' + err.message : 'acquired');
-if (api === 'sync') {
-  try { lockfile.lockSync(file, { realpath: false, fs: custom })(); report(); } catch (err) { report(err); }
-} else {
-  lockfile.lock(file, { realpath: false, fs: custom }).then((release) => release().then(() => report()), report);
-}
-`
-	markers := filepath.Join(t.TempDir(), "markers")
-	if err := os.Mkdir(markers, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "-e", script, properLockfileModule(t), file, api, markers)
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if lock, err := os.ReadFile(filepath.Join(markers, "made")); err == nil {
-			whileMade(string(lock))
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			t.Fatalf("proper-lockfile did not create its lock: %s", out.String())
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := os.WriteFile(filepath.Join(markers, "go"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("node: %v\n%s", err, out.String())
-	}
-	return strings.TrimSpace(out.String())
-}
-
-// When the mtime probe fails right after mkdir, proper-lockfile removes the new directory with rmdir, ignores that rmdir's result, and rejects with the probe's error (lib/lockfile.js:29-43, lib/mtime-precision.js). A directory that another process starts removing then makes both the utime and the rmdir fail with EPERM. Pi reports only the utime error; so does PiG. Each row runs Pi's pinned proper-lockfile on the same state first.
+// When the mtime probe fails right after mkdir, the protocol removes the new directory with rmdir, ignores that rmdir's result, and rejects with the probe's error (lib/lockfile.js:29-43, lib/mtime-precision.js). A directory that another process starts removing then makes both the utime and the rmdir fail with EPERM. Pi reports only the utime error; so does PiG.
 func TestAcquireIgnoresRmdirAfterFailedProbeUpstream(t *testing.T) {
 	for i, api := range []string{"sync", "async"} {
 		t.Run(api, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "auth.json")
 			createLockTarget(t, path)
-			var finish func()
-			pi := runProperLockfileAfterMkdir(t, path, api, func(lock string) { finish = markBeingRemoved(t, lock) })
-			message, ok := strings.CutPrefix(pi, "code=EPERM message=")
-			if !ok {
-				t.Fatalf("proper-lockfile %s with its new lock being removed: %q, want the EPERM utime error", api, pi)
-			}
-			finish()
-			if _, err := os.Lstat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("lock directory after Pi's run: %v", err)
-			}
+			message := "EPERM: operation not permitted, utime '" + path + ".lock'"
 
-			// Pi ran in a fresh process, whose fs has not probed the mtime precision yet.
 			freshMtimeProbe(t)
 			stubMkdir(t, func(_ int, real func() error) error {
 				if err := real(); err != nil {
@@ -519,7 +359,7 @@ func TestAcquireIgnoresRmdirAfterFailedProbeUpstream(t *testing.T) {
 				t.Fatalf("err = %v, want the utime's ERROR_ACCESS_DENIED", err)
 			}
 			if err.Error() != message {
-				t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), message)
+				t.Fatalf("message = %q, want %q", err.Error(), message)
 			}
 		})
 	}
@@ -532,13 +372,7 @@ func TestAcquireAbortedAfterAcquisitionReturnsAFailedReleaseUpstream(t *testing.
 	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var finish func()
-	pi := runPiAcquireThenAbort(t, path, func(lock string) { finish = markBeingRemoved(t, lock) })
-	message, ok := strings.CutPrefix(pi, "Error: ")
-	if !ok || !strings.HasPrefix(message, "EPERM: operation not permitted, rmdir ") {
-		t.Fatalf("Pi withLockAsync aborted after acquisition with a failing release: %q, want the EPERM rmdir error", pi)
-	}
-	finish()
+	message := "EPERM: operation not permitted, rmdir '" + path + ".lock'"
 	for _, acquire := range []struct {
 		name string
 		run  func(context.Context, string) (*Lock, error)
@@ -560,90 +394,19 @@ func TestAcquireAbortedAfterAcquisitionReturnsAFailedReleaseUpstream(t *testing.
 				t.Fatalf("err = %v, want the release's ERROR_ACCESS_DENIED alone", err)
 			}
 			if err.Error() != message {
-				t.Fatalf("message = %q, want Pi's %q", err.Error(), message)
+				t.Fatalf("message = %q, want the rmdir's %q", err.Error(), message)
 			}
 			finish()
 		})
 	}
 }
 
-// runProperLockfileTwiceAfterMkdir runs two proper-lockfile lock calls on file in one Node process, sharing one fs as every lock call shares graceful-fs. The second call's mkdir hands the new lock directory to whileMade before proper-lockfile continues. It returns what each call did: "acquired" or "released: <code>" when its release rejects, or "code=<code> message=<message>".
-func runProperLockfileTwiceAfterMkdir(t *testing.T, file string, whileMade func(lock string)) string {
-	t.Helper()
-	const script = `
-const fs = require('fs');
-const path = require('path');
-const [module, file, markers] = process.argv.slice(1);
-const lockfile = require(module);
-const sleeper = new Int32Array(new SharedArrayBuffer(4));
-let second = false;
-const custom = {
-  ...fs,
-  mkdir: (lock, ...rest) => {
-    const callback = rest.pop();
-    fs.mkdir(lock, ...rest, (err) => {
-      if (!err && second) {
-        fs.writeFileSync(path.join(markers, 'made.tmp'), lock); fs.renameSync(path.join(markers, 'made.tmp'), path.join(markers, 'made'));
-        while (!fs.existsSync(path.join(markers, 'go'))) Atomics.wait(sleeper, 0, 0, 1);
-      }
-      callback(err);
-    });
-  },
-};
-const attempt = () => lockfile.lock(file, { realpath: false, fs: custom }).then(
-  (release) => release().then(() => 'acquired', (err) => 'acquired, release ' + err.code),
-  (err) => 'code=' + err.code + ' message=' + err.message);
-(async () => {
-  const first = await attempt();
-  second = true;
-  console.log(JSON.stringify([first, await attempt()]));
-})();
-`
-	markers := filepath.Join(t.TempDir(), "markers")
-	if err := os.Mkdir(markers, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "-e", script, properLockfileModule(t), file, markers)
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if lock, err := os.ReadFile(filepath.Join(markers, "made")); err == nil {
-			whileMade(string(lock))
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			t.Fatalf("proper-lockfile did not create its second lock: %s", out.String())
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := os.WriteFile(filepath.Join(markers, "go"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("node: %v\n%s", err, out.String())
-	}
-	return strings.TrimSpace(out.String())
-}
-
-// proper-lockfile caches the mtime precision on the fs object after its first successful probe (lib/mtime-precision.js:6-17), and every lock call shares graceful-fs, so later acquisitions in the process only stat their new directory. A directory that another process starts removing right after mkdir then still stats (libuv reads its parent entry), so the lock is taken, and its release fails with EPERM. PiG's cancellable acquisitions share one probe the same way. lockSync builds a new fs for each call (lib/adapter.js:5-25,63-68), so AcquireSync always probes (TestAcquireIgnoresRmdirAfterFailedProbeUpstream/sync).
+// The protocol caches the mtime precision on the fs object after its first successful probe (lib/mtime-precision.js:6-17), and every lock call shares graceful-fs, so later acquisitions in the process only stat their new directory. A directory that another process starts removing right after mkdir then still stats (libuv reads its parent entry), so the lock is taken, and its release fails with EPERM. PiG's cancellable acquisitions share one probe the same way. lockSync builds a new fs for each call (lib/adapter.js:5-25,63-68), so AcquireSync always probes (TestAcquireIgnoresRmdirAfterFailedProbeUpstream/sync).
 func TestAcquireAfterTheFirstProbeOnlyStatsUpstream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	createLockTarget(t, path)
-	var finish func()
-	pi := runProperLockfileTwiceAfterMkdir(t, path, func(lock string) { finish = markBeingRemoved(t, lock) })
-	if pi != `["acquired","acquired, release EPERM"]` {
-		t.Fatalf("proper-lockfile's second lock with its new directory being removed: %s, want it acquired and its release EPERM", pi)
-	}
-	finish()
-	if _, err := os.Lstat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("lock directory after Pi's run: %v", err)
-	}
 
+	// The first acquisition probes the mtime precision, as a new process's first lock call does; the second only stats.
 	freshMtimeProbe(t)
 	first, err := Acquire(t.Context(), path)
 	if err != nil {

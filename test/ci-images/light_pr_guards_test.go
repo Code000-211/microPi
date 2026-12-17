@@ -75,65 +75,6 @@ func TestLightPRChangedRunAlwaysIncludesTreeWideGuardPackages(t *testing.T) {
 	}
 }
 
-// TestPortmapShardsAreQueueOnlyAndPromoteOnPortmapEdits verifies that all 12 portmap shards stay in
-// tier queue (off ordinary light PR runs) and that editing docs/parity/PORT_MAP.md or
-// test/parity/cmd/portmapcheck/** promotes the PR via classify-changes.sh.
-func TestPortmapShardsAreQueueOnlyAndPromoteOnPortmapEdits(t *testing.T) {
-	light := planWith(t, "pull_request", "label", "false")
-	if light.Full || !light.FullRequired {
-		t.Fatalf("label mode light plan: full=%v full-required=%v, want false/true", light.Full, light.FullRequired)
-	}
-	lightShards := light.shards("linux")
-	for _, row := range tierRows(t) {
-		if row.job == "linux" && strings.HasPrefix(row.shard, "portmap-") {
-			if row.tier != "queue" {
-				t.Errorf("ci-tiers.txt: %s has tier %q, want queue", row.shard, row.tier)
-			}
-			if slices.Contains(lightShards, row.shard) {
-				t.Errorf("light PR plan unexpectedly includes %s", row.shard)
-			}
-		}
-	}
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not on PATH")
-	}
-	repo := t.TempDir()
-	runGitIn(t, repo, "init", "-q")
-	write := func(rel, content string) {
-		full := filepath.Join(repo, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("README.md", "base\n")
-	runGitIn(t, repo, "add", "-A")
-	runGitIn(t, repo, "commit", "-q", "-m", "base")
-	base := runGitIn(t, repo, "rev-parse", "HEAD")
-
-	script := filepath.Join(repoRoot(t), "automation", "ci", "classify-changes.sh")
-	for _, path := range []string{"docs/parity/PORT_MAP.md", "test/parity/cmd/portmapcheck/main.go"} {
-		t.Run(path, func(t *testing.T) {
-			runGitIn(t, repo, "checkout", "-q", "--detach", base)
-			write(path, "changed\n")
-			runGitIn(t, repo, "add", "-A")
-			runGitIn(t, repo, "commit", "-q", "-m", path)
-			head := runGitIn(t, repo, "rev-parse", "HEAD")
-			cmd := testenv.ScriptCommand(t, script, "pull_request", base, head)
-			cmd.Dir = repo
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("classify-changes.sh: %v\n%s", err, out)
-			}
-			if !strings.Contains(string(out), "os-specific=true") {
-				t.Errorf("editing %s did not promote to full run:\n%s", path, out)
-			}
-		})
-	}
-}
-
 // TestNightlyWindowsConcurrencyStressJobWired checks that nightly.yml defines the dedicated
 // windows-concurrency-stress job on windows-latest and invokes automation/ci/windows-concurrency-stress.sh.
 func TestNightlyWindowsConcurrencyStressJobWired(t *testing.T) {

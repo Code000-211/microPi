@@ -3,64 +3,12 @@ package harness
 // pi: packages/durable/src/harness/tool.ts (checkKey), packages/durable/src/harness/scheduler.ts (ownedTasks)
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/durable"
-	"github.com/MichaelKinsy/PiG/internal/pioracle"
-	"github.com/MichaelKinsy/PiG/internal/testenv"
 )
-
-// A nested call key's error quotes the key as JSON.stringify does (tool.ts checkKey): a lone surrogate is its escape, and <, & and > stay.
-func TestANestedKeyErrorQuotesTheKeyAsPiDoes(t *testing.T) {
-	keys := []struct{ pi, key string }{
-		{`"x/\ud800"`, "x/\xed\xa0\x80"},
-		{`"x/<&>"`, "x/<&>"},
-		{`"a\u2028b/"`, "a\u2028b/"},
-		{`"\udc00/\ud800"`, "\xed\xb0\x80/\xed\xa0\x80"},
-		{`"7"`, "7"},
-	}
-	// The oracle's stdin is JSON.parse'd, so a lone surrogate reaches it as its escape: send the keys as text.
-	var payload bytes.Buffer
-	payload.WriteByte('[')
-	for index, k := range keys {
-		if index > 0 {
-			payload.WriteByte(',')
-		}
-		payload.WriteString(`{"op":"checkKey","key":` + k.pi + `}`)
-	}
-	payload.WriteByte(']')
-	cmd := exec.CommandContext(t.Context(), testenv.RequireQualifiedNode(t), "--disable-warning=ExperimentalWarning", "testdata/tool_oracle.mjs", pioracle.Packages(t))
-	cmd.Env = append(cmd.Environ(), "PI_INTEROP_DIR="+pioracle.Project(t))
-	cmd.Stdin = &payload
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var pi []struct {
-		Err *string `json:"err"`
-	}
-	if err := json.Unmarshal(output, &pi); err != nil || len(pi) != len(keys) {
-		t.Fatalf("oracle output %s: %v", output, err)
-	}
-	for index, k := range keys {
-		got := checkNestedKey(k.key)
-		switch {
-		case pi[index].Err == nil && got != nil:
-			t.Errorf("key %s: error %q, Pi accepts it", k.pi, got)
-		case pi[index].Err != nil && got == nil:
-			t.Errorf("key %s accepted, Pi says %q", k.pi, *pi[index].Err)
-		case pi[index].Err != nil && got.Error() != *pi[index].Err:
-			t.Errorf("key %s:\n got %s\nwant %s (Pi)", k.pi, got, *pi[index].Err)
-		}
-	}
-}
 
 type surrogateInput struct {
 	Name string `json:"name"`

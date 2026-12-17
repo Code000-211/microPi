@@ -605,7 +605,7 @@ func connectNodeClient(t *testing.T, node, script, sockPath, mode string) float6
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	cmd := exec.Command(node, script, address, mode)
+	cmd := exec.CommandContext(t.Context(), node, script, address, mode)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

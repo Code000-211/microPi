@@ -64,7 +64,7 @@ export default () => {
 };`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", registerLoaderURL(t, root), "--input-type=module", "--eval", script, root, entry, heavy)
+	cmd := exec.CommandContext(t.Context(), "node", "--import", registerLoaderURL(t, root), "--input-type=module", "--eval", script, root, entry, heavy)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("cold module boundary: %v\n%s", err, output)
 	}

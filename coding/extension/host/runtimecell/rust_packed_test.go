@@ -193,7 +193,7 @@ func TestBuildRustPackedCellReportsHowAKilledCargoEnded(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	root := writeRustFactoryCrate(t, "killed_a", "killed-ext", "k")
-	_, err := runtimecell.BuildRustPackedCell(context.Background(), t.TempDir(), "cell:rust-killed", []runtimecell.RustExtension{{Name: "killed-ext", Root: root, Package: "killed_a", Factory: "new_extension", Hash: "hk"}})
+	_, err := runtimecell.BuildRustPackedCell(testbudget.DeadlineContext(t), t.TempDir(), "cell:rust-killed", []runtimecell.RustExtension{{Name: "killed-ext", Root: root, Package: "killed_a", Factory: "new_extension", Hash: "hk"}})
 	if err == nil {
 		t.Fatal("a cargo that exits 101 built a cell")
 	}

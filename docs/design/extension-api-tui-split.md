@@ -42,7 +42,7 @@ Because the aliases in (1) can stay for one release (`type Component = interface
 
 ## Risks
 
-- Reach: 1230 files import `coding/extension`; most use only tools and events, but each alias change is checked by the compiler everywhere. The interface ledger (`test/parity/interfaces`) and PORT_MAP entries for the moved symbols must be regenerated and reviewed.
+- Reach: 1230 files import `coding/extension`; most use only tools and events, but each alias change is checked by the compiler everywhere. The interface ledger (`test/parity/interfaces`) and PORT_MAP entries for the moved symbols must be regenerated and reviewed (both were retired with the parity machinery; this step applied while they existed).
 - Parity: the types mirror upstream `types.ts`; the move must not change observable behavior of `ctx.ui.custom`, `setHeader`, `setFooter`, `setEditorComponent`. The existing oracle tests must pass unchanged, with no new divergences.
 - Cycles: `exttui` imports `tui`; `tui` must not import `coding/extension`. Today it does not (the `go list` result above), but `internal/codingagent` code that mixes both needs checking.
 - Hidden edges: dependencies of `coding/extension` other than `tui` (the `agent` and `ai` packages) should be checked with `go list -deps` after each step, because a leaf import of `tui/internal/hljs` through another path would keep the dictionaries linked. The test `coding/mcpext/headless_deps_test.go` should then be tightened to forbid `tui` for all of `coding/mcpext`.

@@ -35,28 +35,24 @@ func unmakeableAuthDirectories(t *testing.T) map[string]string {
 func TestNewAuthStorageOpensWhereTheDirectoryCannotBeMadeAndTheFirstWriteReports(t *testing.T) {
 	for name, path := range unmakeableAuthDirectories(t) {
 		t.Run(name, func(t *testing.T) {
-			want := runPiLockedStore(t, "auth-async", path)
-			if want == "ok" {
-				t.Fatalf("Pi's store wrote under %s", path)
-			}
 			store, err := NewAuthStorage(path)
 			if err != nil || store == nil {
-				t.Fatalf("NewAuthStorage(%s) = %v, %v; Pi's AuthStorage.create does not throw", path, store, err)
+				t.Fatalf("NewAuthStorage(%s) = %v, %v; the constructor does not throw", path, store, err)
 			}
 			if credential, err := store.Read(context.Background(), "openai"); err != nil || credential != nil {
-				t.Fatalf("Read = %v, %v; Pi's read resolves undefined", credential, err)
+				t.Fatalf("Read = %v, %v; a store with no snapshot resolves undefined", credential, err)
 			}
 			if infos, err := store.List(context.Background()); err != nil || len(infos) != 0 {
-				t.Fatalf("List = %v, %v; Pi's list resolves []", infos, err)
+				t.Fatalf("List = %v, %v; a store with no snapshot resolves []", infos, err)
 			}
 			_, err = store.Modify(t.Context(), "openai", func(*Credential) (*Credential, error) {
 				return &Credential{Type: CredentialAPIKey, Key: "k"}, nil
 			})
-			if err == nil || err.Error() != want {
-				t.Fatalf("Modify error = %v, want Pi's %q", err, want)
+			if err == nil {
+				t.Fatalf("Modify under %s: want the mkdir error", path)
 			}
-			if err := store.Delete(t.Context(), "openai"); err == nil || err.Error() != want {
-				t.Fatalf("Delete error = %v, want Pi's %q", err, want)
+			if err := store.Delete(t.Context(), "openai"); err == nil {
+				t.Fatalf("Delete under %s: want the mkdir error", path)
 			}
 		})
 	}

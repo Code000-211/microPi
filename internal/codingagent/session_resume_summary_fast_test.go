@@ -16,10 +16,9 @@ import (
 // activity, first message and texts after each line of the parity scenarios' session files, a generated long session and lines whose members
 // only the decoder reads exactly.
 func TestResumePickerMemberWalkMatchesTheWholeDecode(t *testing.T) {
-	paths, _ := filepath.Glob("../../test/parity/scenarios/*/testdata/*/sessions/*.jsonl")
-	more, _ := filepath.Glob("../../test/parity/scenarios/*/testdata/sessions/*.jsonl")
+	paths, _ := filepath.Glob("testdata/session-corpus/*/*/*.jsonl")
 	var lines [][]byte
-	for _, path := range append(paths, more...) {
+	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

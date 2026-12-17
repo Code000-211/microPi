@@ -544,3 +544,6 @@ func TestWaitCycles(t *testing.T) {
 		}
 	})
 }
+
+func get(o *jv.Object, k string) any     { v, _ := o.Get(k); return v }
+func gstr(o *jv.Object, k string) string { s, _ := get(o, k).(string); return s }

@@ -224,4 +224,4 @@ Inside a handler, use the bus of the handler's context (`ctx`). Use the bus of t
 
 ## Differences from Pi
 
-Pi runs every extension in one Node process, so every listener receives the emitter's object. PiG runs extensions in several processes. Between Node extensions PiG keeps Pi's behavior except for the scheduling limits of [D83](https://github.com/MichaelKinsy/PiG/blob/main/docs/parity/DIVERGENCES.md), for example the order of independent timers in two processes. Go, Rust, Python and Lisp extensions do not exist in Pi; their payloads cross by value (D83).
+Pi runs every extension in one Node process, so every listener receives the emitter's object. PiG runs extensions in several processes. Between Node extensions PiG keeps Pi's behavior except for the scheduling limits of D83, for example the order of independent timers in two processes. Go, Rust, Python and Lisp extensions do not exist in Pi; their payloads cross by value (D83).

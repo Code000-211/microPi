@@ -90,7 +90,7 @@ func settleWaitExtensions(t *testing.T) map[string]string {
 	}
 }
 
-// Pi's interactive mode awaits an agent_settled handler and a command in its run's own continuation (agent-session.ts:1094-1105, interactive-mode.ts onSubmit), while its UI keeps reading keys and painting: text typed meanwhile appears in the editor. The handler and the command wait on a plain TCP read in every SDK, which the host can tell from a handler that computes only by its age. Pig's UI must not wait for either.
+// Pi's interactive mode awaits an agent_settled handler and a command in its run's own continuation, while its UI keeps reading keys and painting: text typed meanwhile appears in the editor. The handler and the command wait on a plain TCP read in every SDK, which the host can tell from a handler that computes only by its age. Pig's UI must not wait for either.
 func TestInteractiveEditorStaysLiveWhileSettleHandlerOrCommandWaits(t *testing.T) {
 	extensions := settleWaitExtensions(t)
 	for _, trigger := range []struct{ name, input string }{{"settled", "hello"}, {"command", "/hold"}} {
@@ -101,18 +101,11 @@ func TestInteractiveEditorStaysLiveWhileSettleHandlerOrCommandWaits(t *testing.T
 			cfg.args = append(cfg.args, "-e", extensions[sdk])
 			configs = append(configs, cfg)
 		}
-		pi := deterministicUpstreamConfig(t)
-		pi.name = "pi"
-		pi.args = append(pi.args, "-e", extensions["node"])
-		for _, cfg := range append([]systemConfig{pi}, configs...) {
+		for _, cfg := range configs {
 			t.Run(trigger.name+"/"+cfg.name, func(t *testing.T) {
 				peer := newSettleWaitPeer(t)
 				cfg.env = append(cfg.env, "RPC_SETTLE_ADDR="+peer.ln.Addr().String())
-				ready := interactiveReadyMarker
-				if cfg.name == "pi" {
-					ready = "Press ctrl+o to show full startup help"
-				}
-				session, cleanup := launchSystemWithReady(t, cfg, 60*time.Second, ready)
+				session, cleanup := launchSystemWithReady(t, cfg, 60*time.Second, interactiveReadyMarker)
 				defer cleanup()
 				time.Sleep(800 * time.Millisecond)
 				if err := tmuxCommand("send-keys", "-t", session, "-l", trigger.input).Run(); err != nil {

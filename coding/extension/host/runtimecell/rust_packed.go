@@ -523,7 +523,9 @@ func sanitizeRustIdent(value string) string {
 
 // CurrentRustPackedCellEntry returns the valid cache entry selected by the same
 // normalization and hash inputs as BuildRustPackedCell, without building it.
-func CurrentRustPackedCellEntry(cacheRoot, key string, extensions []RustExtension) (string, bool, error) {
+// µPi: ctx bounds the SDK-lock wait; a wedged holder must not block this lookup
+// past the caller's deadline.
+func CurrentRustPackedCellEntry(ctx context.Context, cacheRoot, key string, extensions []RustExtension) (string, bool, error) {
 	normalized, err := normalizeRustExtensions(extensions, true)
 	if err != nil {
 		return "", false, err
@@ -533,12 +535,12 @@ func CurrentRustPackedCellEntry(cacheRoot, key string, extensions []RustExtensio
 		lockCandidates = append(lockCandidates, RustSDKPathOverride(extension.Root))
 	}
 	lockCandidates = append(lockCandidates, stagedSDKRoots("rust")...)
-	return pigsdklock.WithBuildEntryCandidates(context.Background(), lockCandidates, func() (string, bool, error) {
+	return pigsdklock.WithBuildEntryCandidates(ctx, lockCandidates, func() (string, bool, error) {
 		sdkRoot, err := findRustSDKRoot(normalized)
 		if err != nil {
 			return "", false, err
 		}
-		return pigsdklock.WithBuildEntryForRoot(context.Background(), sdkRoot, func() (string, bool, error) {
+		return pigsdklock.WithBuildEntryForRoot(ctx, sdkRoot, func() (string, bool, error) {
 			hash := rustPackedCellHash(cacheRoot, key, normalized, sdkRoot)
 			if after, ok := strings.CutPrefix(hash, "error:"); ok {
 				return "", false, fmt.Errorf("hash Rust packed cell: %s", after)

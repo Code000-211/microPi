@@ -1,24 +1,27 @@
 // Runs Pi's packages/codemode/src/cloudflare.ts at the pin and records what it does, for cloudflare_test.go.
 //
-// Regenerate from the repository root, with the Pi mirror installed (make upstream-mirror):
-//   PI_UPSTREAM=.upstream/current node codemode/cloudflare/testdata/oracle.mjs > codemode/cloudflare/testdata/pi-golden.json
+// Regenerate from the repository root, against a checkout of the pin (the source mirror .upstream/current was
+// retired with the parity machinery):
+//   PI_UPSTREAM=<pi-checkout> node codemode/cloudflare/testdata/oracle.mjs > codemode/cloudflare/testdata/pi-golden.json
 //
 // cloudflare.ts imports `cloudflare:workers` and `quickjs-wasi/quickjs.wasm`, which exist only inside a Worker built by Wrangler:
 // hooks.mjs supplies the same two things the Workers runtime and Wrangler's CompiledWasm rule do. Everything else is Pi's source.
-import { readFileSync } from "node:fs";
 import { createRequire, register } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
-const upstream = resolve(process.env.PI_UPSTREAM ?? ".upstream/current");
+if (!process.env.PI_UPSTREAM) {
+	throw new Error("PI_UPSTREAM must name a checkout of the pin; the source mirror .upstream/current was retired with the parity machinery");
+}
+const upstream = resolve(process.env.PI_UPSTREAM);
 const src = `${upstream}/packages/codemode/src`;
 process.env.PI_QUICKJS_WASM = createRequire(`${src}/cloudflare.ts`).resolve("quickjs-wasi/quickjs.wasm");
 register("./hooks.mjs", import.meta.url);
 
 const cf = await import(pathToFileURL(`${src}/cloudflare.ts`).href);
-const pin = Object.fromEntries(
-	readFileSync(`${upstream}/../pin`, "utf8").split("\n").filter((line) => line.includes("=") && !line.startsWith("#")).map((line) => line.split("=")),
-);
+// The pin file `.upstream/pin` was retired with the parity machinery; the recorded pin is the pin's package
+// version (internal/coding/pigversion's UpstreamPackageVersion), overridable to regenerate from another pin.
+const pin = { version: process.env.PI_PACKAGE_VERSION ?? "1.6.0" };
 
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 

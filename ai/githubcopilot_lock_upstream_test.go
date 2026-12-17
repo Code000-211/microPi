@@ -5,16 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// Pi refreshes an expiring stored OAuth credential under the store's lock, with double-checked locking: resolveStoredOAuth reads the credential optimistically, then calls credentials.modify and checks again under the lock, refreshing only when the current credential still expires (resolve.ts:126-150). credentials.modify is FileAuthStorageBackend.withLockAsync, whose lock waits up to 30 seconds for another process's lock. So when another process holds the lock while it refreshes the same credential, Pi waits, finds the new credential and uses it without refreshing again. PiG's Copilot token manager does the same. Pi's own resolveProviderAuth runs on the same state first.
-func TestCopilotTokenRefreshWaitsForAnotherProcessUpstream(t *testing.T) {
+// Pi refreshes an expiring stored OAuth credential under the store's lock, with double-checked locking: resolveStoredOAuth reads the credential optimistically, then calls credentials.modify and checks again under the lock, refreshing only when the current credential still expires (resolve.ts:126-150). credentials.modify is FileAuthStorageBackend.withLockAsync, whose lock waits up to 30 seconds for another process's lock. So when another process holds the lock while it refreshes the same credential, Pi waits, finds the new credential and uses it without refreshing again. PiG's Copilot token manager does the same.
+func TestCopilotTokenRefreshWaitsForAnotherProcess(t *testing.T) {
 	expired := time.Now().Add(-10 * time.Minute).UnixMilli()
 	fresh := time.Now().Add(time.Hour).UnixMilli()
 	stored := fmt.Sprintf(`{"github-copilot":{"type":"oauth","access":"old-access","refresh":"ghu_old","expires":%d}}`, expired)
@@ -39,66 +37,6 @@ func TestCopilotTokenRefreshWaitsForAnotherProcessUpstream(t *testing.T) {
 		return released
 	}
 
-	piPath := filepath.Join(t.TempDir(), "auth.json")
-	if err := os.WriteFile(piPath, []byte(stored), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	markers := filepath.Join(t.TempDir(), "markers")
-	if err := os.Mkdir(markers, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	const script = `(async () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const [root, file, markers] = process.argv.slice(1);
-  const load = (rel) => import(require('node:url').pathToFileURL(path.join(root, rel)).href);
-  const { AuthStorage } = await load('dist/core/auth-storage.js');
-  const { resolveProviderAuth } = await load('node_modules/@earendil-works/pi-ai/dist/auth/resolve.js');
-  const credentials = AuthStorage.create(file);
-  fs.writeFileSync(path.join(markers, 'ready'), '');
-  const sleeper = new Int32Array(new SharedArrayBuffer(4));
-  while (!fs.existsSync(path.join(markers, 'go'))) Atomics.wait(sleeper, 0, 0, 1);
-  let refreshes = 0;
-  const provider = { id: 'github-copilot', auth: { oauth: {
-    name: 'GitHub Copilot',
-    login: async () => { throw new Error('unused'); },
-    refresh: async (c) => { refreshes++; return { ...c, access: 'refreshed-here', expires: Date.now() + 3600e3 }; },
-    toAuth: async (c) => ({ apiKey: c.access }),
-  } } };
-  try {
-    const result = await resolveProviderAuth(provider, credentials, { env: async () => undefined, fileExists: async () => false });
-    console.log(JSON.stringify({ apiKey: result && result.auth.apiKey, refreshes }));
-  } catch (err) {
-    console.log(JSON.stringify({ error: err.message, refreshes }));
-  }
-})()`
-	cmd := exec.CommandContext(t.Context(), "node", "-e", script, piCodingAgentPackage(t), piPath, markers)
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(markers, "ready")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			t.Fatalf("Pi did not open its store: %s", out.String())
-		}
-	}
-	released := holdAndRefresh(t, piPath)
-	if err := os.WriteFile(filepath.Join(markers, "go"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("node: %v\n%s", err, out.String())
-	}
-	<-released
-	if got := strings.TrimSpace(out.String()); got != `{"apiKey":"holder-access","refreshes":0}` {
-		t.Fatalf("Pi's refresh while another process refreshes under the lock: %s, want the other process's token and no refresh", got)
-	}
-
 	path := filepath.Join(t.TempDir(), "auth.json")
 	if err := os.WriteFile(path, []byte(stored), 0o600); err != nil {
 		t.Fatal(err)
@@ -114,7 +52,7 @@ func TestCopilotTokenRefreshWaitsForAnotherProcessUpstream(t *testing.T) {
 		return Credential{Type: CredentialOAuth, Access: "refreshed-here", Refresh: "ghu_old", Expires: fresh}, nil
 	}
 	t.Cleanup(func() { refreshCopilotCredential = previous })
-	released = holdAndRefresh(t, path)
+	released := holdAndRefresh(t, path)
 	token, err := (&copilotTokenManager{auth: auth}).getAccessToken(t.Context())
 	<-released
 	if err != nil || token != "holder-access" || refreshes.Load() != 0 {

@@ -20,7 +20,10 @@ func TestRPCWritesSessionStartEmissionsOnceInEverySDK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtures := filepath.Join(root, "test", "parity", "testdata", "writer-start")
+	fixtures, err := filepath.Abs(filepath.Join("testdata", "writer-start"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, sdk := range []string{"node", "go", "python", "rust", "lisp"} {
 		t.Run(sdk, func(t *testing.T) {
 			requireSDKFixtureToolchain(t, sdk)

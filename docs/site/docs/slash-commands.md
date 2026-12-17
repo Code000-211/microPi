@@ -48,7 +48,7 @@ PiG Standard and other Piglets can add commands through selected extension Resou
 
 ## Parity harness (only when `PIG_PARITY_HARNESS=1`)
 
-`/probe-*` family - internal scenarios used by `test/parity/scenarios/`. Not user-facing.
+`/probe-*` family - internal parity harness scenarios (`PIG_PARITY_HARNESS=1`). Not user-facing.
 
 ## Worked examples
 

@@ -20,9 +20,9 @@ import (
 )
 
 var (
-	resolveOnce     sync.Once
-	resolvedBinPath string
-	resolveErrMsg   string
+	resolveOnce       sync.Once
+	resolvedBinPath   string
+	resolveErrMsg     string
 	resolveShouldSkip bool
 )
 
@@ -978,6 +978,10 @@ func (e *TestEnv) InitGitRepo() {
 
 // ChildEnv returns a sanitized process environment for child processes.
 // Real provider API keys are stripped and replaced with dummy test values.
+// Terminal color variables are stripped so a developer shell exporting
+// NO_COLOR/FORCE_COLOR/CLICOLOR cannot leak into upi's inherited environment
+// and make color-behavior tests machine-dependent; tests that need one set it
+// explicitly via env.Env (appended after sanitization, so it always wins).
 func (e *TestEnv) ChildEnv() []string {
 	stripped := map[string]bool{
 		"OPENAI_API_KEY":     true,
@@ -991,6 +995,12 @@ func (e *TestEnv) ChildEnv() []string {
 		"DEEPSEEK_API_KEY":   true,
 		"CEREBRAS_API_KEY":   true,
 		"AZURE_OPENAI_KEY":   true,
+		// Color controls: strip inherited values so color tests are hermetic
+		// regardless of the shell that launched `go test`.
+		"NO_COLOR":       true,
+		"FORCE_COLOR":    true,
+		"CLICOLOR":       true,
+		"CLICOLOR_FORCE": true,
 	}
 
 	base := make([]string, 0, len(os.Environ())+16)

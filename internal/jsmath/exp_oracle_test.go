@@ -38,7 +38,7 @@ func TestExpMatchesNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "-e", `
+	cmd := exec.CommandContext(t.Context(), "node", "-e", `
 const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const b = new BigUint64Array(1), f = new Float64Array(b.buffer);
 process.stdout.write(JSON.stringify(input.map((h) => { b[0] = BigInt("0x" + h); f[0] = Math.exp(f[0]); return b[0].toString(16).padStart(16, "0"); })));

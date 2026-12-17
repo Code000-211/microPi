@@ -5,69 +5,39 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The targets that run the Pi comparator or the TypeScript inventories reach the installers of their tools through make's own
-// dependency graph, so a target that runs them cannot start before the pinned comparator and the locked compiler exist. The
-// graph is read from make (-qp), not from the text of the rules, so moving a rule between files or renaming a variable does
-// not break it.
-func TestComparatorTargetsDependOnTheirInstallers(t *testing.T) {
-	prerequisites, _ := makeDatabase(t)
-	reaches := func(from, want string) bool {
-		seen := map[string]bool{}
-		var walk func(string) bool
-		walk = func(target string) bool {
-			if target == want {
-				return true
-			}
-			if seen[target] {
-				return false
-			}
-			seen[target] = true
-			return slices.ContainsFunc(prerequisites[target], walk)
-		}
-		return walk(from)
-	}
-	for target, installers := range map[string][]string{
-		"test":                      {"parity-deps", "interface-deps"},
-		"upstream-mirror":           {"parity-deps"},
-		"test-sdk-ts":               {"parity-deps"},
-		"parity-bin":                {"parity-deps"},
-		"interface-inventory-drift": {"parity-deps", "interface-deps"},
-		"parity-deps":               {"interface-deps"},
+// The Pi parity machinery (parity-deps, interface-deps, the pin tooling, the divergence and port-map gates) was removed:
+// make must no longer define those targets, and the gate targets that used to depend on them must still exist and parse.
+func TestParityMachineryIsGone(t *testing.T) {
+	prerequisites, recipes := makeDatabase(t)
+	for _, target := range []string{
+		"parity", "parity-fast", "parity-live", "parity-perf", "parity-deps", "parity-bin",
+		"interface-deps", "pin-bump", "pin-sync", "pin-check", "pin-show", "upstream-mirror",
+		"divergences", "divergences-drift", "divergence-consistency", "divergence-quality", "divergence-guard",
+		"port-map-drift", "coverage-drift", "vendor-pi-dist", "model-catalogs", "journeys",
 	} {
+		if _, ok := prerequisites[target]; ok {
+			t.Errorf("make still defines the removed parity target %q", target)
+		}
+		if _, ok := recipes[target]; ok {
+			t.Errorf("make still has a recipe for the removed parity target %q", target)
+		}
+	}
+	for _, target := range []string{"test", "check", "check-core", "release-check", "test-sdk-ts", "examples-check"} {
 		if _, ok := prerequisites[target]; !ok {
 			t.Errorf("make has no target %q", target)
-			continue
-		}
-		for _, installer := range installers {
-			if !reaches(target, installer) {
-				t.Errorf("make %s does not depend, directly or through its prerequisites, on %s", target, installer)
-			}
 		}
 	}
-}
-
-// The installers of the comparator's and the inventories' npm packages install them through the content-checked locked
-// installer (automation/ci/npm-locked.py): a plain npm install resolves versions and tarballs outside the lockfile check.
-func TestInstallersUseTheLockedNpmInstaller(t *testing.T) {
-	_, recipes := makeDatabase(t)
-	plainNpm := regexp.MustCompile(`\bnpm\s+(?:install|i|ci|add|update)\b`)
-	for _, target := range []string{"interface-deps", "parity-deps"} {
-		recipe, ok := recipes[target]
-		if !ok {
-			t.Errorf("make has no recipe for %q", target)
-			continue
-		}
-		if !strings.Contains(recipe, "automation/ci/npm-locked.py") {
-			t.Errorf("make %s does not install through automation/ci/npm-locked.py:\n%s", target, recipe)
-		}
-		if line := plainNpm.FindString(recipe); line != "" {
-			t.Errorf("make %s runs %q outside the locked installer:\n%s", target, line, recipe)
+	for _, target := range []string{"test", "test-changed"} {
+		for _, prereq := range prerequisites[target] {
+			switch prereq {
+			case "parity-deps", "interface-deps", "durable-interop-deps":
+				t.Errorf("make %s still depends on the removed %q", target, prereq)
+			}
 		}
 	}
 }
@@ -116,15 +86,15 @@ func parseMakeDatabase(database string) (prerequisites map[string][]string, reci
 }
 
 func TestMakePrerequisitesSkipTargetSpecificVariables(t *testing.T) {
-	got, recipes := parseMakeDatabase("# Files\nparity-bin: parity-deps node-runtime\nparity-bin: TOOL := parity-deps\ndrift: LC_ALL := C\ndrift: parity-deps interface-deps\nX := 1\n\t@echo a: b\n")
-	if want := []string{"parity-deps", "node-runtime"}; !slices.Equal(got["parity-bin"], want) {
-		t.Errorf("parity-bin prerequisites = %q, want %q", got["parity-bin"], want)
+	got, recipes := parseMakeDatabase("# Files\nbuild-bin: node-runtime\nbuild-bin: TOOL := node-runtime\ndrift: LC_ALL := C\ndrift: node-runtime fixture-guard\nX := 1\n\t@echo a: b\n")
+	if want := []string{"node-runtime"}; !slices.Equal(got["build-bin"], want) {
+		t.Errorf("build-bin prerequisites = %q, want %q", got["build-bin"], want)
 	}
-	if want := []string{"parity-deps", "interface-deps"}; !slices.Equal(got["drift"], want) {
+	if want := []string{"node-runtime", "fixture-guard"}; !slices.Equal(got["drift"], want) {
 		t.Errorf("drift prerequisites = %q, want %q", got["drift"], want)
 	}
 	if len(got) != 2 {
-		t.Errorf("targets = %v, want parity-bin and drift", got)
+		t.Errorf("targets = %v, want build-bin and drift", got)
 	}
 	if want := "@echo a: b\n"; recipes["drift"] != want {
 		t.Errorf("drift recipe = %q, want %q", recipes["drift"], want)

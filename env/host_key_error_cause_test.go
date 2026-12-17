@@ -1,11 +1,8 @@
 package env
 
 import (
-	"encoding/json"
 	"errors"
 	"io/fs"
-	"os/exec"
-	"path/filepath"
 	"testing"
 )
 
@@ -68,58 +65,4 @@ type hostKeyErrorObservation struct {
 	BareHasCause     bool   `json:"bareHasCause"`
 	CauseIsTheOption bool   `json:"causeIsTheOption"`
 	CausedMessage    string `json:"causedMessage"`
-}
-
-// The Pi oracle for packages/env/src/ssh.ts:40 and :43: Pi's classes keep the ErrorOptions cause and leave it unset otherwise, and
-// the Go Cause field and Unwrap do the same.
-func TestHostKeyErrorCauseMatchesThePiOracle(t *testing.T) {
-	t.Parallel()
-	source, err := filepath.Abs("../.upstream/current/packages/env/src/ssh.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", hostKeyErrorOracle, source)
-	raw, err := cmd.Output()
-	if err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			t.Fatalf("Pi oracle: %v\n%s", err, exit.Stderr)
-		}
-		t.Fatalf("Pi oracle: %v", err)
-	}
-	var pi map[string]hostKeyErrorObservation
-	if err := json.Unmarshal(raw, &pi); err != nil {
-		t.Fatalf("Pi oracle output %q: %v", raw, err)
-	}
-	root := errors.New("root cause")
-	type goError interface {
-		error
-		Name() string
-	}
-	cases := map[string]struct{ bare, caused goError }{
-		"HostKeyUnknownError": {NewHostKeyUnknownError("bare message"), NewHostKeyUnknownError("caused message", ErrorOptions{Cause: root})},
-		"HostKeyChangedError": {NewHostKeyChangedError("bare message"), NewHostKeyChangedError("caused message", ErrorOptions{Cause: root})},
-	}
-	// causeField reads the Cause field, the `cause` property itself, besides the Unwrap chain.
-	causeField := func(e error) error {
-		if unknown, ok := errors.AsType[*HostKeyUnknownError](e); ok {
-			return unknown.Cause
-		}
-		if changed, ok := errors.AsType[*HostKeyChangedError](e); ok {
-			return changed.Cause
-		}
-		return nil
-	}
-	for name, c := range cases {
-		want, ok := pi[name]
-		if !ok {
-			t.Fatalf("Pi oracle reported no %s: %s", name, raw)
-		}
-		got := hostKeyErrorObservation{
-			Name: c.bare.Name(), Message: c.bare.Error(), BareHasCause: errors.Unwrap(c.bare) != nil,
-			CauseIsTheOption: errors.Is(errors.Unwrap(c.caused), root) && errors.Is(causeField(c.caused), root), CausedMessage: c.caused.Error(),
-		}
-		if got != want {
-			t.Errorf("%s cause: Go %+v, Pi %+v", name, got, want)
-		}
-	}
 }

@@ -122,6 +122,11 @@ func TestLocalModuleRequirementsHaveChecksums(t *testing.T) {
 		if filepath.Base(path) != "go.mod" {
 			continue
 		}
+		// git ls-files lists the index, so a file deleted from the working tree but not yet committed is
+		// still "tracked"; it is not a committed record to check.
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); err != nil {
+			continue
+		}
 		file := parseMod(t, filepath.Join(root, filepath.FromSlash(path)))
 		files[path] = file
 		if file.Module != nil {

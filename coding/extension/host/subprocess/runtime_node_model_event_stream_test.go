@@ -34,7 +34,7 @@ failed.fail(new Error("transport boom"), {api:"openai-responses", provider:"conf
 const error = await failed.result();
 if (error.role !== "assistant" || error.api !== "openai-responses" || error.provider !== "conformance" || error.model !== "transport-error" || error.stopReason !== "error" || error.errorMessage !== "transport boom" || !(error.timestamp > 0) || error.usage.totalTokens !== 0 || error.usage.cost.total !== 0) throw new Error(JSON.stringify(error));
 `, runtimeURL)
-	command := exec.Command(node, "--input-type=module", "--eval", script)
+	command := exec.CommandContext(t.Context(), node, "--input-type=module", "--eval", script)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("node model stream contract: %v\n%s", err, output)
 	}

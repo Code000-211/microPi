@@ -1,16 +1,12 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // handlerEffectKinds are the host calls testdata/rpc-handler-effects.mjs makes, in the order it makes them, as RPC mode writes them (rpc-mode.ts createExtensionUIContext).
@@ -57,29 +53,6 @@ func handlerEffectImplementations(t *testing.T) []handlerEffectImplementation {
 		}
 	}
 	return []handlerEffectImplementation{
-		{"pi", func(t *testing.T, busyMS int) *rpcProcess {
-			t.Helper()
-			root, err := filepath.Abs("../..")
-			if err != nil {
-				t.Fatal(err)
-			}
-			piRoot := filepath.Join(root, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent")
-			metadata, err := os.ReadFile(filepath.Join(piRoot, "package.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var pkg struct{ Version string }
-			if err := json.Unmarshal(metadata, &pkg); err != nil || pkg.Version != pigversion.UpstreamPackageVersion {
-				t.Fatalf("Pi version = %q, %v", pkg.Version, err)
-			}
-			node, err := exec.LookPath("node")
-			if err != nil {
-				t.Fatal(err)
-			}
-			home := t.TempDir()
-			env := []string{"HOME=" + home, agentDir(t, home, "PI_CODING_AGENT_DIR"), fmt.Sprintf("RPC_EFFECT_BUSY_MS=%d", busyMS)}
-			return startJSONLProcessAt(t, t.TempDir(), env, node, filepath.Join(piRoot, "dist", "cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "--model", "probe/r1", "-e", fixture)
-		}},
 		{"pig-node", pig(fixture)},
 		{"pig-node-packed", pig(fixture, sibling)},
 	}

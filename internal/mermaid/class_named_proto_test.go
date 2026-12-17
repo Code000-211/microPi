@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/pioracle"
 )
 
 // classNameDiagrams are diagrams that style a node through a class; NAME stands for the class's name.
@@ -36,27 +34,6 @@ func TestAClassNamedProtoStylesItsNodes(t *testing.T) {
 		}
 		if !slices.Equal(named, control) {
 			t.Errorf("%s: a class named __proto__ draws\n%q\nwant what a class named hot draws\n%q", diagram.name, named, control)
-		}
-	}
-}
-
-// The same diagrams against lovely-mermaid, the library Pi draws diagrams with. Its class table is a plain object: assigning the class named __proto__ makes the
-// class's properties the table's prototype, and the lookup of that name reads the prototype back, so Pi draws the style too.
-func TestAClassNamedProtoIsDrawnAsLovelyMermaidDrawsIt(t *testing.T) {
-	var sources []string
-	for _, diagram := range classNameDiagrams {
-		sources = append(sources, strings.ReplaceAll(diagram.source, "NAME", "__proto__"), strings.ReplaceAll(diagram.source, "NAME", "hot"))
-	}
-	var pi [][]string
-	pioracle.Run(t, `
-const { render, toAnsi } = await load("../lovely-mermaid/dist/index.js");
-emit(input.map((source) => toAnsi(render(source))));`, sources, &pi)
-	if len(pi) != len(sources) {
-		t.Fatalf("lovely-mermaid drew %d of %d diagrams", len(pi), len(sources))
-	}
-	for i, source := range sources {
-		if got := defaultAnsi(t, source); !slices.Equal(got, pi[i]) {
-			t.Errorf("%q:\n  PiG            %q\n  lovely-mermaid %q", source, got, pi[i])
 		}
 	}
 }

@@ -1,8 +1,8 @@
 # TypeScript-to-Go porting for Pig
 
-Pig ports the observable behavior of the exact Pi release pinned by `.upstream/pin`; it does not transliterate TypeScript syntax. Read the upstream implementation, its callers, tests, and published declarations before choosing a Go representation. If idiomatic Go and exact Pi behavior conflict, preserve behavior unless `docs/parity/DIVERGENCES.md` records an approved exception.
+Pig ports the observable behavior of the exact Pi release its `internal/coding/pigversion` pins (the pin file `.upstream/pin` was retired with the parity machinery); it does not transliterate TypeScript syntax. Read the upstream implementation, its callers, tests, and published declarations before choosing a Go representation. If idiomatic Go and exact Pi behavior conflict, preserve behavior unless the divergences ledger records an approved exception (`docs/parity/DIVERGENCES.md` was retired with the parity machinery).
 
-This guide complements the async-specific rules in [Extension authoring](extension-authoring.md) and the parity process in `AGENTS.md`.
+This guide complements the async-specific rules in [Extension authoring](extension-authoring.md).
 
 Apply [Faithful, general implementations](../AGENTS.md#faithful-general-implementations) when choosing shared paths, provider data, and test shapes.
 

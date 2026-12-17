@@ -9,6 +9,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The Rust and npm versions the CI images and the Rust SDK builds use. The preflight
+# pin-rust-ci rule binds RUST_VERSION to variables/versions.yaml; nightly.yml and
+# live-providers.yml read both entries from here.
+env:
+  RUST_VERSION: 1.97.1
+  NPM_VERSION: 12.1.0
+
 jobs:
   lint-and-vet:
     runs-on: ubuntu-24.04

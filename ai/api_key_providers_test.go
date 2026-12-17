@@ -3,9 +3,6 @@ package ai
 // pi: packages/ai/src/auth/oauth/github-copilot.ts
 
 import (
-	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -30,41 +27,6 @@ func TestAPIKeyProvidersStable(t *testing.T) {
 	got[0].ID = "mutated"
 	if APIKeyProviders()[0].ID == "mutated" {
 		t.Errorf("APIKeyProviders returned internal slice; callers can mutate registry")
-	}
-}
-
-// Pi's login list includes every provider with auth.apiKey (interactive-mode.ts:5648).
-// Derive the built-in identities and labels from the pinned provider definitions.
-func TestAPIKeyProvidersMatchPinnedProviderDefinitions(t *testing.T) {
-	paths, err := filepath.Glob("../.upstream/current/packages/ai/src/providers/*.ts")
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("upstream providers: %v", err)
-	}
-	identity := regexp.MustCompile(`id: "([^"]+)",\s+name: "([^"]+)"`)
-	want := map[string]string{"radius": "Radius"}
-	for _, path := range paths {
-		data := readPinnedMirror(t, filepath.ToSlash(path))
-		if !strings.Contains(string(data), "apiKey:") {
-			continue
-		}
-		if match := identity.FindSubmatch(data); match != nil {
-			want[string(match[1])] = string(match[2])
-		}
-	}
-	// A build with a pig_strip_<api> tag has no login for the provider it strips.
-	for _, id := range BuiltStrippedProviders() {
-		delete(want, id)
-	}
-	got := APIKeyProviders()
-	for id, name := range want {
-		if !slices.Contains(got, APIKeyProviderInfo{ID: id, Name: name}) {
-			t.Errorf("missing %s (%s)", id, name)
-		}
-	}
-	for _, provider := range got {
-		if want[provider.ID] != provider.Name {
-			t.Errorf("unexpected provider %+v", provider)
-		}
 	}
 }
 

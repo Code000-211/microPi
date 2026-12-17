@@ -35,7 +35,7 @@ func insertRowsOfPi(executor SqliteExecutor, insertText, table string, columns [
 		text := 0
 		for _, item := range row {
 			if value, ok := item.(string); ok {
-				text += utf16Length(jsView(value))
+				text += utf16Length(wellFormed(value, false))
 			}
 		}
 		if text > largeRowCharacters {
@@ -328,7 +328,7 @@ func TestValuesInsertsStoreTheRowsOfPiJsonEachInserts(t *testing.T) {
 					characters := 0
 					for _, value := range rows[row] {
 						if text, ok := value.(string); ok {
-							characters += utf16Length(jsView(text))
+							characters += utf16Length(wellFormed(text, false))
 						}
 					}
 					large = large || characters > largeRowCharacters

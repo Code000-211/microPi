@@ -1,19 +1,15 @@
 package tui
 
 import (
-	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
 )
 
@@ -61,45 +57,6 @@ func setOracleEnv(t *testing.T, name string, set bool, value string) {
 const altScreenOracleStopMarker = "\x1b[?25h<terminal.stop>"
 
 const altScreenOracleTerminalStart = "<terminal.start>"
-
-// The fixture is the pinned Pi's TuiAltScreen run over seeded component trees (flat and nested containers, kitty and iTerm2 image lines),
-// terminal sizes (including 1-row and 3-row terminals), and frame sequences with growth, shrink, in-place edits, resizes, forced renders, scrolling
-// (by lines, to the top and to the bottom), overlays and hardware-cursor toggles, cursor markers, and unclipped components
-// (testdata/alt-screen-oracle.mjs). It compares the bytes start() wrote and the bytes each step wrote; the components return the lines Pi's
-// components returned at that step's size. Scrolling the rows that moved (D205) writes other bytes than Pi, so it is off here.
-func TestAltScreenFramesMatchPiOracle(t *testing.T) {
-	t.Setenv("PIG_TUI_SCROLL_ROWS", "0")
-	// Pi's bytes are compared, so this is byte mode: the screen writer (D624) sends other bytes for the same screen. It sits under ProcessTerminal.write, which these renderers, writing to their own buffer, do not pass; the variable holds for one that does.
-	t.Setenv("PIG_TUI_SCREEN_WRITER", "pi")
-	checkAltScreenOracle(t, false)
-}
-
-// With the rows that moved scrolled (D205), a step writes other bytes than Pi's step wherever rows moved, and must show what
-// Pi's step shows: Pi's bytes and PiG's are each replayed on a terminal (rowsVT), whose rows must be equal after every step.
-func TestAltScreenScrolledFramesShowPisScreens(t *testing.T) {
-	checkAltScreenOracle(t, true)
-}
-
-// A terminal that D205 does not trust with scroll regions gets Pi's bytes: with scrolling left on (PIG_TUI_SCROLL_ROWS unset), every
-// step of every scenario of the pinned Pi's fixture writes exactly the bytes Pi's step wrote, as escaped_output_equal compares them.
-// PIG_TUI_SCROLL_ROWS=0 in a terminal that would scroll does the same.
-func TestAltScreenScrollFallsBackToPisBytes(t *testing.T) {
-	// Byte mode, as in TestAltScreenFramesMatchPiOracle: Pi's bytes are compared.
-	t.Setenv("PIG_TUI_SCREEN_WRITER", "pi")
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-	}{
-		{"TERM=dumb", map[string]string{"TERM": "dumb"}},
-		{"TERM unset", map[string]string{"TERM": ""}},
-		{"TERM=vt52", map[string]string{"TERM": "vt52"}},
-		{"TERM=unknown", map[string]string{"TERM": "unknown"}},
-		{"PIG_TUI_SCROLL_ROWS=0 in xterm", map[string]string{"PIG_TUI_SCROLL_ROWS": "0"}},
-		{"PIG_TUI_SCROLL_ROWS=0 with COLORTERM=truecolor", map[string]string{"PIG_TUI_SCROLL_ROWS": "0", "COLORTERM": "truecolor"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) { checkAltScreenOracleIn(t, false, tc.env, nil) })
-	}
-}
 
 // scrollRegionsUsableIn trusts the common terminals and multiplexers and no other.
 func TestScrollRegionsUsableIn(t *testing.T) {
@@ -421,49 +378,5 @@ func checkAltScreenOracleIn(t *testing.T, screens bool, env map[string]string, t
 		if scrolledSteps == 0 {
 			t.Error("no step scrolled rows, so no step was compared by what it shows")
 		}
-	}
-}
-
-// TestAltScreenFixtureIsCurrent reruns testdata/alt-screen-oracle.mjs against the installed Pi and requires the committed fixture to be
-// byte-identical, so the frames Pig is compared with are the pinned version's, not a stale capture.
-func TestAltScreenFixtureIsCurrent(t *testing.T) {
-	t.Parallel()
-	root, err := filepath.EvalSymlinks("../extensions/sdk-ts/node_modules/@earendil-works/pi-coding-agent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
-		Version string `json:"version"`
-	}
-	raw, err := os.ReadFile(filepath.Join(root, "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &manifest); err != nil || manifest.Version != pigversion.UpstreamPackageVersion {
-		t.Fatalf("installed Pi %q (%v), want %s", manifest.Version, err, pigversion.UpstreamPackageVersion)
-	}
-	dist, err := filepath.Abs(filepath.Join(root, "node_modules/@earendil-works/pi-tui/dist/index.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	generated, err := piOracleCommand(t, "testdata/alt-screen-oracle.mjs", dist).Output()
-	if err != nil {
-		t.Fatalf("generate fixture: %v", err)
-	}
-	file, err := os.Open("testdata/alt-screen-oracle.json.gz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
-	zr, err := gzip.NewReader(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	committed, err := io.ReadAll(zr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(generated, committed) {
-		t.Fatalf("testdata/alt-screen-oracle.json.gz is not the output of the installed Pi %s: regenerate it with make regenerate-alt-screen-oracle", pigversion.UpstreamVersion)
 	}
 }

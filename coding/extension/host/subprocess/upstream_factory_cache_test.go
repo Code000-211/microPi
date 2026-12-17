@@ -15,7 +15,10 @@ import (
 // The module/factory cache belongs to the Node loader; exercise its shipped SDK graph through an actual source extension, not a second Go implementation of module evaluation.
 func TestUpstreamExtensionFactoryCache(t *testing.T) {
 	nodeCellRequireNode(t)
-	entry := filepath.Join(findModuleRoot(t), "test/parity/scenarios/extensions-runtime/testdata/factory-cache/probe.mjs")
+	entry, err := filepath.Abs(filepath.Join("testdata", "factory-cache", "probe.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, mode             string
 		moduleLoads, factories int
@@ -71,7 +74,10 @@ func TestUpstreamExtensionFactoryCache(t *testing.T) {
 func BenchmarkFactoryCacheThroughNodeHost(b *testing.B) {
 	nodeCellRequireNode(b)
 	testenv.PathOf(b, "node")
-	entry := filepath.Join(findModuleRoot(b), "test/parity/scenarios/extensions-runtime/testdata/factory-cache/probe.mjs")
+	entry, err := filepath.Abs(filepath.Join("testdata", "factory-cache", "probe.mjs"))
+	if err != nil {
+		b.Fatal(err)
+	}
 	for _, mode := range []string{"same-cwd", "direct", "reload", "cross-cwd"} {
 		b.Run(mode, func(b *testing.B) {
 			root, cache := b.TempDir(), b.TempDir()

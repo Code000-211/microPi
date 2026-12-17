@@ -12,7 +12,7 @@
   "The repository root: this file is extensions/sdk-lisp/tests/harness.lisp.")
 
 (defun repo-path (relative)
-  "RELATIVE (a slash-separated string such as \"test/parity/sdk-vectors/pi-ai/x.json\") under the repository root."
+  "RELATIVE (a slash-separated string such as \"extensions/sdk-lisp/src/child-session.lisp\") under the repository root."
   (merge-pathnames relative *repo-root*))
 
 (defun read-text-file (path)

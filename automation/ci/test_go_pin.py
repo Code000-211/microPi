@@ -66,7 +66,7 @@ class GoPinSourceTests(unittest.TestCase):
     def test_pins_follow_go_version_file_not_agents_md(self):
         drift = [problem for problem in self.pins("1.0.0") if "from .go-version" in problem]
         self.assertTrue(any("go.mod toolchain" in problem for problem in drift), drift)
-        self.assertTrue(any("ci-parity Dockerfile ARG GO_VERSION" in problem for problem in drift), drift)
+        self.assertTrue(any("ci-go GO_IMAGE" in problem for problem in drift), drift)
         self.assertFalse(any("AGENTS.md" in problem for problem in self.pins(compliance.read(".go-version").strip())))
 
 

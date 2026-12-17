@@ -156,7 +156,7 @@ func runOracle(t testing.TB, script *commitScript, args ...string) (string, erro
 	registerURL := nodeurl.PathToFileURL(filepath.Join(root, "durable/contract/hooks/register.mjs"), runtime.GOOS == "windows")
 	argv := []string{"--no-warnings", "--import", registerURL,
 		filepath.Join(root, "durable/core/store/testdata/oracle.mjs"), args[0], scriptPath}
-	cmd := exec.Command("node", append(argv, args[1:]...)...)
+	cmd := exec.CommandContext(t.Context(), "node", append(argv, args[1:]...)...)
 	cmd.Env = append(os.Environ(), "CONTRACT_PI_SOURCE="+piSource(t), "CONTRACT_TRACE="+filepath.Join(dir, "trace.jsonl"), "ORACLE_DIR="+dir)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

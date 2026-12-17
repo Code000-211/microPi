@@ -15,7 +15,7 @@ func TestRPCSetModelAppliesAfterTheBatchesLaterCommands(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "agent"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	models, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/multi-model/agent/models.json")
+	models, err := os.ReadFile("testdata/multi-model-models.json")
 	if err != nil {
 		t.Fatal(err)
 	}

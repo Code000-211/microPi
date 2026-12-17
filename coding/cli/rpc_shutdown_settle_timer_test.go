@@ -24,7 +24,6 @@ func TestRPCInputEndSettleTailTimerWithAHangingShutdownComparedWithPi(t *testing
 		start func(t *testing.T) *rpcProcess
 		holds bool
 	}{
-		{"pi", func(t *testing.T) *rpcProcess { p, _ := startPiRPCShutdownFixture(t, block, timer); return p }, true},
 		{"pig-node", func(t *testing.T) *rpcProcess { p, _ := startRPCShutdownFixture(t, block, timer); return p }, true},
 		{"pig-go", func(t *testing.T) *rpcProcess {
 			return startRPCShutdownGoFixtureWith(t, block, "RPC_SHUTDOWN_GO_SETTLED_TIMER_MS=4000", "RPC_SHUTDOWN_GO_SETTLED_MARK="+filepath.Join(t.TempDir(), "mark"))

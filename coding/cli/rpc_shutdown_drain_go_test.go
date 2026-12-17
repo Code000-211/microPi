@@ -45,36 +45,6 @@ func TestRPCInputEndDrainExitCountsGoSDKCommandAwaitingDialogSuspended(t *testin
 	}
 }
 
-// Pi 0.87.1: a command awaiting pi.exec keeps the event loop alive through its child process, so the response is written before the loop drains, although a quit session_shutdown handler never settles. The Pi leg runs the TypeScript /exec row; the pig leg runs a Go SDK command that awaits ctx.Exec, which the drain checkpoint must not count suspended.
-func TestRPCInputEndDrainExitKeepsGoSDKCommandAwaitingExecComparedWithPi(t *testing.T) {
-	for _, leg := range []struct {
-		name    string
-		start   func(t *testing.T) *rpcProcess
-		command string
-	}{
-		{"pig", startRPCShutdownGoFixture, "/goexec"},
-		{"pi", func(t *testing.T) *rpcProcess {
-			p, _ := startPiRPCShutdownFixture(t, "RPC_SHUTDOWN_BLOCK_QUIT=1")
-			return p
-		}, "/exec"},
-	} {
-		t.Run(leg.name, func(t *testing.T) {
-			p := leg.start(t)
-			p.send(`{"id":"c","type":"prompt","message":"` + leg.command + `"}`)
-			p.closeInput()
-			out := drainRPCOutput(p)
-			status := waitForRPCTermination(t, p)
-			if !status.Exited() || status.ExitStatus() != 0 {
-				t.Fatalf("wait status = %v, want exit 0", status)
-			}
-			want := []rpcRecord{handledPromptResponse("c")}
-			if !reflect.DeepEqual(out, want) {
-				t.Fatalf("stdout = %v, want the command response", out)
-			}
-		})
-	}
-}
-
 // A runtime with no microtask continuation reports no window, so its settle-tail handler holds stdin while it runs. Once input ended the host counts it as waiting, as FlushCommands counts such a runtime's commands, so stdin's end starts shutdown rather than waiting forever for a handler Pi has no counterpart of. The handler waits until the shutdown cancels it.
 func TestRPCInputEndDuringGoSDKSettleTailHandlerShutsDown(t *testing.T) {
 	p := startRPCShutdownGoFixtureWith(t, "RPC_SHUTDOWN_GO_SETTLED_BLOCK=1")

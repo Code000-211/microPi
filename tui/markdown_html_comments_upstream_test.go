@@ -92,52 +92,6 @@ func markdownHTMLCommentDocs() []string {
 	}
 }
 
-// TestMarkdownHTMLCommentsMatchPiMain compares the rows of every document with Pi's markdown.ts with 54280c4ff applied to the pinned
-// dist, at several widths and paddings with every style call tagged.
-// Pi source: packages/tui/src/components/markdown.ts
-func TestMarkdownHTMLCommentsMatchPiMain(t *testing.T) {
-	compareMarkdownWithPi(t, markdownHTMLCommentDocs())
-}
-
-// TestMarkdownHTMLCommentsStreamLikeAFreshRender (tagged theme: every render starts at the top; the resumed path is TestMarkdownHTMLCommentsResumedRenderEqualsAFreshRender) renders every prefix of every document through one component that is given each
-// longer text in turn, as the interactive mode streams an answer, and requires the rows of a fresh component and of Pi (with
-// 54280c4ff) for the same text: a comment whose removal depends on what follows it, an unclosed one and one that a later chunk
-// closes must not leave a stale or missing row behind.
-func TestMarkdownHTMLCommentsStreamLikeAFreshRender(t *testing.T) {
-	var probes []markdownRenderProbe
-	var texts []string
-	for _, doc := range markdownHTMLCommentDocs() {
-		for end := 0; end <= len(doc); end++ {
-			if end < len(doc) && !utf8.RuneStart(doc[end]) {
-				continue
-			}
-			probes = append(probes, markdownRenderProbe{Text: doc[:end], Widths: []int{40}})
-			texts = append(texts, doc[:end])
-		}
-	}
-	expected := piMarkdownRows(t, probes)
-	theme := taggedMarkdownTheme()
-	SetCapabilities(TerminalCapabilities{TrueColor: true})
-	t.Cleanup(ResetCapabilitiesCache)
-	streamed := NewMarkdownWithOptions("", 0, 0, &theme, nil, nil)
-	previous := ""
-	reported := 0
-	for i, text := range texts {
-		if !strings.HasPrefix(text, previous) {
-			streamed = NewMarkdownWithOptions("", 0, 0, &theme, nil, nil)
-		}
-		previous = text
-		streamed.SetText(text)
-		got := nonNil(streamed.Render(40))
-		fresh := nonNil(NewMarkdownWithOptions(text, 0, 0, &theme, nil, nil).Render(40))
-		want := nonNil(expected[i][0])
-		if (!reflect.DeepEqual(got, want) || !reflect.DeepEqual(fresh, want)) && reported < 10 {
-			reported++
-			t.Errorf("%q:\n streamed %q\n    fresh %q\n       Pi %q", text, got, fresh, want)
-		}
-	}
-}
-
 // TestMarkdownHTMLCommentsResumedRenderEqualsAFreshRender streams documents of several HTML-comment entries joined by blank lines, single
 // newlines and nothing, byte by byte, through a component whose default theme resumes from the last block start the longer text cannot have
 // changed, and requires the rows of a render with a theme that never resumes (opaqueMarkdownTheme), at a random width. A comment block removed

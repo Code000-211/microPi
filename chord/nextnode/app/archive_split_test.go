@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// The import of a store archive routes its parts by owner (archive_split.go, D462): a Pi archive's one `store.archive` holds the kit's
-// tables and documents beside the plugins'. The archives here are forged to hold what the halves must keep apart; the interop test
-// (TestImportsAPiMadeArchiveWithItsFilesIndex) is the same import over an archive Pi made.
+// The import of a store archive routes its parts by owner (archive_split.go, D462): one `store.archive` holds the kit's
+// tables and documents beside the plugins'. The archives here are forged to hold what the halves must keep apart.
 
 // splitArchive is a store archive of a kit table with a row and a kit document, and a plugin's table with a row and document.
 // kitID and pluginID are the two documents' ids; writes is the `end`'s count (the parts are 8).

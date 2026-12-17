@@ -22,7 +22,7 @@ type sessionSearchCase struct {
 
 func sessionSearchCases(t testing.TB) []sessionSearchCase {
 	t.Helper()
-	data, err := os.ReadFile("../../test/parity/scenarios/session/testdata/search-cases.json")
+	data, err := os.ReadFile("testdata/search-cases.json")
 	if err != nil {
 		t.Fatal(err)
 	}

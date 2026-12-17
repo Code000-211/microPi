@@ -1,5 +1,10 @@
 # test-faux oracle (Pi 1.1.0)
 
+> Removal note: `probe.mjs` and `recorder.mjs` were deleted with the parity
+> apparatus (their fixture `test/parity/testdata/test-faux-provider.ts` is
+> gone); `pi.json` below is retained as the record. The descriptions of the
+> probe are kept as the record of how it was driven.
+
 `probe.mjs` drives Pi's real pipeline for the paired fixture `test/parity/testdata/test-faux-provider.ts` (the Pi-side counterpart of PiG's `ai/test_faux.go`). `recorder.mjs` is loaded into the real `pi --mode rpc` process and registers that fixture unchanged. `pi.json` is the retained raw output (Node 24.19.0; Node 26.7.0 produced identical records). Do not replace it with Go output.
 
 Scenarios: `text`, `tool`, `parallel` (two tool calls), `error` (an unhandled request) and `live-stream` (`TUI_LIVE_STREAM`: 24 deltas, each followed by a 40 ms timer). The plan scenarios emit every event from one `queueMicrotask(emitPlan)`; `live-stream` pushes `start` with the shared `output` object and awaits a timer between deltas.

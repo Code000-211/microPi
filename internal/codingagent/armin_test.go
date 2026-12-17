@@ -4,19 +4,12 @@ package codingagent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"fmt"
 	"io"
-	"math/rand/v2"
-	"os/exec"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 	"github.com/MichaelKinsy/PiG/tui"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
 )
@@ -57,97 +50,6 @@ func arminXBM() []int {
 		}
 	}
 	return bits
-}
-
-// Pi: packages/coding-agent/src/modes/interactive/components/armin.ts:84 (ArminComponent.invalidate).
-func TestArminFramesMatchPinnedPi(t *testing.T) {
-	image, err := json.Marshal(map[string]any{
-		"upstream": pigversion.UpstreamVersion, "width": arminWidth, "height": arminHeight, "bits": arminXBM(), "label": arminLabel,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := exec.CommandContext(t.Context(), "node", "--disable-warning=ExperimentalWarning", "testdata/armin-oracle.mjs", string(image)).Output()
-	if err != nil {
-		t.Fatalf("pinned Pi oracle: %v", err)
-	}
-	var oracle []struct {
-		Effect              string
-		Interval            int
-		Initial, Final      [][]string
-		Hashes              []string
-		Completed, Disposed bool
-	}
-	if err := json.Unmarshal(output, &oracle); err != nil {
-		t.Fatal(err)
-	}
-	if len(oracle) != len(arminEffects) {
-		t.Fatalf("effects: got %d want %d", len(oracle), len(arminEffects))
-	}
-	for effect, want := range oracle {
-		t.Run(want.Effect, func(t *testing.T) {
-			// The exported constructor, with the effect chosen through its random source and the animation's frames discarded: the frames below are stepped by hand.
-			arminRandom = arminTestRandom(effect)
-			t.Cleanup(func() { arminRandom = rand.Float64 })
-			ui := tui.NewWithOutput(io.Discard, 40, 10)
-			ui.SetOwnerDispatcher(func(context.Context, func()) error { return nil })
-			a := NewArminComponent(ui)
-			t.Cleanup(a.Dispose)
-			if a.effect != want.Effect || a.frameInterval() != time.Duration(want.Interval)*time.Millisecond {
-				t.Fatal("effect or Node interval differs")
-			}
-			widths := []int{0, 1, 12, 31, 32, 80}
-			for i, width := range widths {
-				if got := plainArminLines(a.Render(width)); !slices.Equal(got, want.Initial[i]) {
-					t.Fatalf("initial width %d: got %q want %q", width, got, want.Initial[i])
-				}
-			}
-			var done bool
-			for frame, hash := range want.Hashes {
-				done = a.tickEffect()
-				a.gridVersion++
-				got := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(plainArminLines(a.Render(80)), "\n"))))
-				if got != hash {
-					t.Fatalf("frame %d: hash %s want %s", frame+1, got, hash)
-				}
-				if done && frame != len(want.Hashes)-1 {
-					t.Fatalf("stopped early at frame %d", frame+1)
-				}
-			}
-			if done != want.Completed || !want.Disposed {
-				t.Fatalf("completion: %v want %v", done, want.Completed)
-			}
-			for i, width := range widths {
-				a.Invalidate()
-				got := a.Render(width)
-				if !slices.Equal(plainArminLines(got), want.Final[i]) {
-					t.Fatalf("final width %d differs", width)
-				}
-				// Pi invalidates by setting cachedWidth=0, so rendering width zero
-				// immediately afterwards reuses the last cached (80-cell) frame.
-				styledWidth := width
-				if width == 0 {
-					styledWidth = 80
-				}
-				// Apply the real active theme to Pi's unstyled cells, including its untruncated label.
-				for row, line := range got {
-					text := strings.TrimRight(want.Final[i][row][1:], " ")
-					if row < arminDisplayHeight {
-						end := styledWidth - 1
-						if end < 0 {
-							end = max(0, arminWidth+end)
-						}
-						end = min(end, arminWidth)
-						text = string(a.currentGrid[row][:end])
-					}
-					expected := " " + tui.ActiveTheme().Fg("accent", text) + strings.Repeat(" ", max(0, styledWidth-1-len([]rune(text))))
-					if line != expected {
-						t.Fatalf("color/padding width %d row %d: %q want %q", width, row, line, expected)
-					}
-				}
-			}
-		})
-	}
 }
 
 // Pi: packages/coding-agent/src/modes/interactive/components/armin.ts:381 (ArminComponent.dispose).

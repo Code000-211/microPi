@@ -14,7 +14,7 @@ import (
 // await. A get_state in the same batch therefore answers first and still reports the old Session file; the command answers afterwards
 // (comb-audit row 58, measured against Pi 1.1.0 for all five commands).
 func TestRPCSessionReplacementAnswersAfterALaterCommandOfItsBatch(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestRPCSessionReplacementAnswersAfterALaterCommandOfItsBatch(t *testing.T) 
 
 // Two Session-replacing commands of one batch answer in dispatch order, and the later one decides the final Session: Pi 1.1.0 answers switch_session before a new_session dispatched after it and ends on the new Session, every run.
 func TestRPCSessionReplacementsOfOneBatchSettleInDispatchOrder(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestRPCSessionReplacementsOfOneBatchSettleInDispatchOrder(t *testing.T) {
 // rebind the RPC host from several goroutines at once: a race build reported the data race in Runner.BindCommandActions and about one run in
 // two never answered and never exited at stdin end.
 func TestRPCReplacementsOfOneBatchRunInRequestOrder(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestRPCReplacementsOfOneBatchRunInRequestOrder(t *testing.T) {
 // succeeds, answers after new_session and ends on the clone's Session, as in Pi 1.1.0 (new_session, get_state, clone: get_state twice, then
 // new_session, clone). A clone of an unsaved Session fails before the earlier new_session answers.
 func TestRPCCloneAfterNewSessionOfOneBatchUsesTheRequestingSession(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestRPCReplacementStartsAfterItsBatchWasDispatched(t *testing.T) {
 // two pipelined compacts of a Session that is too small both answer "Nothing to compact" (Pi 1.1.0, 3 of 3). Pig ran each compact on its
 // own goroutine, and the second claimed the Session while the first was starting, cancelling it (Compaction cancelled in 2 of 3 runs).
 func TestRPCCompactsOfOneBatchDoNotCancelEachOther(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestRPCRefusedReplacementLeavesTheCompactionOfItsBatchAlone(t *testing.T) {
 // An abort that reaches a compact before its request does not hide that the Session is too small to compact: Pi answers "Nothing to compact" for a
 // compact and a new_session of one batch (Pi 1.1.0, 3 of 3).
 func TestRPCReplacementKeepsTheNothingToCompactAnswer(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,7 @@ func TestRPCReplacementKeepsTheNothingToCompactAnswer(t *testing.T) {
 // A switch_session whose file cannot be read fails before it waits for the replacement ahead of it, as a fork of an unknown entry does: Pi
 // 1.1.0 answers `new_session, switch_session(<directory>), get_state` as 3, 2, 1 (EISDIR), where PiG answered 3, 1, 2.
 func TestRPCFailedSwitchSessionAnswersBeforeTheReplacementAheadOfIt(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,11 +597,11 @@ func TestRPCEarlyReplacementErrorFollowsTheCompactionStart(t *testing.T) {
 // Pi's switch_session to a Session whose system message holds a toolsAdded member the loadout replay cannot read fails with the replay's TypeError (agent-session.ts:526 _restoreToolsFromTranscript, rpc-mode.ts error frame), and get_messages afterwards answers from the outgoing Session, which holds no message.
 func TestRPCSwitchSessionFailsWithTheSystemReplayTypeError(t *testing.T) {
 	cases := map[string]string{
-		"tools.jsonl": "(message.toolsAdded ?? []) is not iterable",
+		"system-replay-tools.jsonl": "(message.toolsAdded ?? []) is not iterable",
 	}
 	for name, want := range cases {
 		t.Run(name, func(t *testing.T) {
-			source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/system-replay-session/sessions/" + name)
+			source, err := os.ReadFile(filepath.Join("testdata", name))
 			if err != nil {
 				t.Fatal(err)
 			}

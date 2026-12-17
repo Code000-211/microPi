@@ -17,7 +17,11 @@ func runWriterStartJSON(t *testing.T, binary, root, sdk, command string) (record
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testbudget.Wait(t))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "--mode", "json", "--model", "test-faux/faux-1", "--no-session", "-e", filepath.Join(root, "test", "parity", "testdata", "writer-start", sdk), "-p", command)
+	writerStart, err := filepath.Abs(filepath.Join("testdata", "writer-start", sdk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, binary, "--mode", "json", "--model", "test-faux/faux-1", "--no-session", "-e", writerStart, "-p", command)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(cmd.Environ(), "PIG_HOME="+home, "PI_HOME="+home, "PIG_CODING_AGENT_DIR="+filepath.Join(home, "agent"), "PI_CODING_AGENT_DIR="+filepath.Join(home, "agent"), "PIG_TEST_FAUX=1", "PIG_SDK_GO_ROOT="+filepath.Join(root, "extensions", "sdk"))
 	var out, stderr bytes.Buffer

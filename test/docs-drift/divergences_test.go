@@ -2,8 +2,6 @@ package docsdrift
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,32 +14,8 @@ const (
 )
 
 var (
-	activeDivergenceHeading = regexp.MustCompile(`(?m)^## (D\d+) `)
-	divergenceRow           = regexp.MustCompile(`^\|\s*(D\d+)\s*\|`)
+	divergenceRow = regexp.MustCompile(`^\|\s*(D\d+)\s*\|`)
 )
-
-// The bundle's divergence page is what an agent reads before it assumes Pi
-// behavior. Every active divergence in the ledger must appear there, once, as a row of the one table under
-// "## Behavior differences". The page is edited by hand: a row appended at the end of the file, or after a blank
-// line a merge left, is in no table a Markdown reader draws, and the same id has been given two rows with two wordings.
-func TestEveryActiveDivergenceIsInTheBundle(t *testing.T) {
-	ledger, err := os.ReadFile("../../docs/parity/DIVERGENCES.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := docFiles(t)["divergences.md"]
-	matches := activeDivergenceHeading.FindAllStringSubmatch(string(ledger), -1)
-	if len(matches) == 0 {
-		t.Fatal("no divergence IDs parsed from docs/parity/DIVERGENCES.md; the gate would pass vacuously")
-	}
-	active := make([]string, 0, len(matches))
-	for _, match := range matches {
-		active = append(active, match[1])
-	}
-	for _, problem := range divergenceTableProblems(page, active) {
-		t.Error(problem)
-	}
-}
 
 // divergenceTableProblems compares the divergence page of the docs bundle with the ids of the active records. The
 // table is the "| ID |" header row and its "|---" row under the heading, then every line that follows and starts
@@ -174,15 +148,5 @@ func TestDivergenceTableProblemsNameEachDefect(t *testing.T) {
 				t.Errorf("%s: problem %d is %q, want it to contain %q", c.name, i, got[i], want)
 			}
 		}
-	}
-}
-
-// docs/parity/DIVERGENCES.md is generated from the one-file-per-record sources in docs/parity/divergences. A record
-// edited without regenerating, or a ledger edited by hand, leaves the two different.
-func TestDivergenceLedgerEqualsItsRecordFiles(t *testing.T) {
-	cmd := exec.Command("go", "run", "./automation/ci/divsplit", "-check")
-	cmd.Dir = "../.."
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
 	}
 }

@@ -9,7 +9,7 @@
   {"package": "./durable/core/jv", "tests": ["TestAppendString200KBudget", "TestKeysOfManyIndexKeysAreSortedInLogLinearTime"]},
   {"package": "./env", "goos": "linux", "tests": ["TestConnectionAbortStopsWaitingForAStartThatDoesNotFinish", "TestConnectionAbortSettlesASentRequestTheDaemonDoesNotAnswer", "TestRemoteExecOnAHostThatDoesNotAnswer", "TestRemoteFileOperationsStopWaitingForTheConnectionWhenAborted"]},
   {"package": "./extensions/sdk/json", "tests": ["TestAppendString200KBudget"]},
-  {"package": "./internal/codingagent", "tests": ["TestPiSharedFilesConcurrentWriters", "TestScanToolCallCountSkipsEscapedTextInLinearTime", "TestTreeSelectorOpensWithinPiTimeOnTheOwnerShape", "TestFrameCostOverUnchangedTranscriptDoesNotGrowWithItsLines", "TestScalingModelsJSONProviderComposition"]},
+  {"package": "./internal/codingagent", "tests": ["TestScanToolCallCountSkipsEscapedTextInLinearTime", "TestTreeSelectorOpensWithinPiTimeOnTheOwnerShape", "TestFrameCostOverUnchangedTranscriptDoesNotGrowWithItsLines", "TestScalingModelsJSONProviderComposition"]},
   {"package": "./internal/codingagent/compaction", "tests": ["TestCollectEntriesForBranchSummaryWithinPiTimeOnTheOwnerShape", "TestJSLengthCountsASCIIByWord"]},
   {"package": "./internal/jsstring", "tests": ["TestLengthCountsASCIIByWord", "TestStringifyChain200KBudget", "TestMarshalJSONString200KBudget", "TestUnescapeForStringifyCopiesSpans"]},
   {"package": "./internal/lazyregexp", "tests": ["TestCompilingManyDotsDoesNotWalkTheClasses"]},

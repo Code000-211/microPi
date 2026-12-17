@@ -33,7 +33,7 @@ jobs:
   race:
     name: Race / ${{ matrix.os }} / ${{ matrix.group }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
-    # automation/ci/race-packages.txt names the packages of each group. The cli group is one package whose whole -race run took 38 minutes on a 56-core slice, so it runs as seven shards of its tests (PIG_RACE_SHARD): every shard's -run pattern must stay under automation/ci/test-shard-pattern.sh's 24,000-character limit with room for growth (at seven shards the longest pattern is 14,421 characters; recompute by measuring automation/ci/test-shard-pattern.sh k n ./coding/cli for each shard k of n). The tui and codingagent groups are single packages whose whole -race runs exceeded or approached Go's 60-minute per-package timeout on macOS (tui timed out at 1h0m0s; internal/codingagent took 3,274 s) and exceeded half an hour on Linux (tui 1,880 s, internal/codingagent 1,818 s), so both run sharded via PIG_RACE_SHARD on both Linux and macOS: tui in 8 shards (max pattern 17,081 chars, matching automation/ci/test-shard-weights.txt; recompute with automation/ci/test-shard-pattern.sh k 8 ./tui) and codingagent in 12 shards (max pattern 17,098 chars; recompute with automation/ci/test-shard-pattern.sh k 12 ./internal/codingagent). On macOS (5 concurrent runner cap), the 27 single-package shards (7 cli + 8 tui + 12 codingagent) are packed into 11 balanced multi-shard jobs (4 cli, 3 tui, 4 codingagent; 19 total macOS race jobs instead of 35, cutting 7 waves to 4 while keeping every shard in its own go test process and timeout). The parity and conformance groups run on Linux only (conformance is test/extension-conformance in four shards, PIG_RACE_SHARD): the parity group holds the long parity-tool test packages (closure 483 s and sdksurface 1406 s under -race on 8 CPUs). The shared group holds the packages that use sync, atomic, channels or context cancellation without starting a goroutine themselves (race-packages.txt) and runs on both Linux and macOS.
+    # automation/ci/race-packages.txt names the packages of each group. The cli group is one package whose whole -race run took 38 minutes on a 56-core slice, so it runs as seven shards of its tests (PIG_RACE_SHARD): every shard's -run pattern must stay under automation/ci/test-shard-pattern.sh's 24,000-character limit with room for growth (at seven shards the longest pattern is 14,421 characters; recompute by measuring automation/ci/test-shard-pattern.sh k n ./coding/cli for each shard k of n). The tui and codingagent groups are single packages whose whole -race runs exceeded or approached Go's 60-minute per-package timeout on macOS (tui timed out at 1h0m0s; internal/codingagent took 3,274 s) and exceeded half an hour on Linux (tui 1,880 s, internal/codingagent 1,818 s), so both run sharded via PIG_RACE_SHARD on both Linux and macOS: tui in 8 shards (max pattern 17,081 chars, matching automation/ci/test-shard-weights.txt; recompute with automation/ci/test-shard-pattern.sh k 8 ./tui) and codingagent in 12 shards (max pattern 17,098 chars; recompute with automation/ci/test-shard-pattern.sh k 12 ./internal/codingagent). On macOS (5 concurrent runner cap), the 27 single-package shards (7 cli + 8 tui + 12 codingagent) are packed into 11 balanced multi-shard jobs (4 cli, 3 tui, 4 codingagent; 19 total macOS race jobs instead of 35, cutting 7 waves to 4 while keeping every shard in its own go test process and timeout). The conformance group runs on Linux only (test/extension-conformance in four shards, PIG_RACE_SHARD). The shared group holds the packages that use sync, atomic, channels or context cancellation without starting a goroutine themselves (race-packages.txt) and runs on both Linux and macOS.
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -41,7 +41,6 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         group: [ai, rest, host, coding, libs, hljs, photonimage]
         include:
-          - {os: ubuntu-24.04, group: parity}
           - {os: ubuntu-24.04, group: shared}
           - {os: macos-15, group: shared}
           - {os: ubuntu-24.04, group: conformance, shard: 1/4}
@@ -118,7 +117,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'test/parity/interface-extractor/package-lock.json', 'automation/images/ci-parity/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
           restore-keys: |
             node-cache-${{ runner.os }}-${{ runner.arch }}-npm-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -131,13 +130,7 @@ jobs:
           set -euo pipefail
           brew install bash
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
-      - name: Restore the Pi oracle build
-        id: cache-pi-oracle-build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pig-dev/pi-builds
-          key: pi-oracle-${{ runner.os }}-${{ hashFiles('.upstream/pin', 'automation/pin/frozen/**', 'automation/pin/*.py', '.node-version', 'automation/ci/npm-toolchain/package-lock.json') }}
-      - name: Install native test tools, Rust and the pinned Pi oracle
+      - name: Install native test tools and Rust
         # The Rust and npm pins are read from ci.yml, their one source (make compliance).
         shell: bash
         run: |
@@ -157,11 +150,6 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
           export PATH="$bin:$PATH"
           test "$(npm --version)" = "$npm_version"
-          # The step ci.yml's Linux job runs ("Prepare pinned Pi oracle"): make upstream-mirror is parity-deps (the oracle from the pin, the locked npm trees of the oracle
-          # tests in internal/typebox/testdata/npm and ai/testdata/sdk, durable/interop's, the TypeScript compiler of the interface extractor, then check-oracle) and the
-          # mirror of the pin's source. The nightly once listed these by hand, left out the npm trees, and every Pi-oracle test that imports a package from them failed with
-          # ERR_MODULE_NOT_FOUND (test/ci-images/nightly_oracle_install_test.go).
-          make upstream-mirror
       # The Lisp SDK realization of cmd/pig's TestReplacedSession2860AcrossSDKs (in the cli shards) and the Lisp conformance rows fail without the pinned SBCL, as in ci.yml's Linux and macOS jobs: the same cache and install step.
       - name: Restore the pinned SBCL
         id: cache-pinned-sbcl
@@ -401,28 +389,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
-      - name: Restore the npm cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'test/parity/interface-extractor/package-lock.json', 'automation/images/ci-parity/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
-          restore-keys: |
-            node-cache-${{ runner.os }}-${{ runner.arch }}-npm-
-      - name: Restore the Pi oracle build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pig-dev/pi-builds
-          key: pi-oracle-${{ runner.os }}-${{ hashFiles('.upstream/pin', 'automation/pin/frozen/**', 'automation/pin/*.py', '.node-version', 'automation/ci/npm-toolchain/package-lock.json') }}
-      # BenchmarkDecodeFileEntryPiFixture reads Pi's large-session.jsonl from .upstream/current. The mirror takes the pinned oracle's provider data (mirror-upstream.sh), so the steps are the race job's: the npm toolchain, the oracle, the mirror. The toolchain's bin directory stays off the later steps' PATH, which the measured benchmarks run under.
-      - name: Install the pinned Pi oracle and mirror its source
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm_version="$(awk '/^  NPM_VERSION:/ { print $2; exit }' .github/workflows/ci.yml)"
-          automation/ci/install-npm-toolchain.sh
-          export PATH="$PWD/automation/ci/npm-toolchain/node_modules/.bin:$PATH"
-          test "$(npm --version)" = "$npm_version"
-          make upstream-mirror
       - name: Compare allocs/op with the committed baseline
         env:
           CI: '1'
@@ -456,7 +422,7 @@ jobs:
           key: gocache-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
             gocache-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-      # The matrix runs the tests of ./ai/, whose Pi-oracle tests start node, and the stripped binary loads a TypeScript extension: the pinned Node, as in the race job.
+      # The matrix runs the tests of ./ai/ and the stripped binary loads a TypeScript extension: the pinned Node, as in the race job.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
@@ -464,16 +430,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'test/parity/interface-extractor/package-lock.json', 'automation/images/ci-parity/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
           restore-keys: |
             node-cache-${{ runner.os }}-${{ runner.arch }}-npm-
-      - name: Restore the Pi oracle build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pig-dev/pi-builds
-          key: pi-oracle-${{ runner.os }}-${{ hashFiles('.upstream/pin', 'automation/pin/frozen/**', 'automation/pin/*.py', '.node-version', 'automation/ci/npm-toolchain/package-lock.json') }}
-      # The Pi-oracle tests of ./ai/ need the oracle and the locked npm trees of the oracle tests, and npm on PATH: the race job's steps for its ai group.
-      - name: Install native test tools and the pinned Pi oracle
+      - name: Install native test tools and the pinned npm toolchain
         shell: bash
         run: |
           set -euo pipefail
@@ -484,7 +444,6 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
           export PATH="$bin:$PATH"
           test "$(npm --version)" = "$npm_version"
-          make upstream-mirror
       - name: Check cmd/pig under each API strip tag and under all strip tags
         env:
           CI: '1'
@@ -556,7 +515,7 @@ jobs:
           key: gocache-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
             gocache-${{ runner.os }}-${{ hashFiles('go.sum') }}-
-      # The tests of ./coding/... start node (the Pi-oracle tests and the Node extension host), sbcl (the Lisp SDK rows) and the pinned zstd (the frame tests): the pinned Node and oracle, as in the strip-matrix job, and the pinned SBCL and zstd, as in the race job.
+      # The tests of ./coding/... start node (the Node extension host), sbcl (the Lisp SDK rows) and the pinned zstd (the frame tests): the pinned Node and npm, as in the strip-matrix job, and the pinned SBCL and zstd, as in the race job.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
@@ -564,15 +523,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'test/parity/interface-extractor/package-lock.json', 'automation/images/ci-parity/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-npm-${{ hashFiles('extensions/sdk-ts/package-lock.json', 'automation/images/npm-runtime/package-lock.json') }}
           restore-keys: |
             node-cache-${{ runner.os }}-${{ runner.arch }}-npm-
-      - name: Restore the Pi oracle build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pig-dev/pi-builds
-          key: pi-oracle-${{ runner.os }}-${{ hashFiles('.upstream/pin', 'automation/pin/frozen/**', 'automation/pin/*.py', '.node-version', 'automation/ci/npm-toolchain/package-lock.json') }}
-      - name: Install native test tools and the pinned Pi oracle
+      - name: Install native test tools and the pinned npm toolchain
         shell: bash
         run: |
           set -euo pipefail
@@ -583,7 +537,6 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
           export PATH="$bin:$PATH"
           test "$(npm --version)" = "$npm_version"
-          make upstream-mirror
       # The Lisp SDK rows under ./coding/... need the pinned SBCL, as in the race job: the same cache and install step.
       - name: Restore the pinned SBCL
         id: cache-pinned-sbcl

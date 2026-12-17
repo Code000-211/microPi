@@ -44,7 +44,6 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	code := testenv.RunScoped(m, "pig-env-")
-	removeOracleBuild()
 	os.Exit(code)
 }
 
@@ -62,4 +61,28 @@ func daemonBinary(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return filepath.Clean(executable)
+}
+
+// terminalDaemon is the daemon binary the process tests run (set by eachProcessDaemon).
+var terminalDaemon string
+
+// eachProcessDaemon runs body against µPi's Go daemon.
+func eachProcessDaemon(t *testing.T, body func(t *testing.T)) {
+	t.Helper()
+	terminalDaemon = daemonBinary(t)
+	t.Cleanup(func() { terminalDaemon = "" })
+	body(t)
+}
+
+// eachDaemonWith runs body against µPi's Go daemon; skipPi is kept for call-site symmetry and ignored (no Pi daemon runs).
+func eachDaemonWith(t *testing.T, skipPi func(testing.TB), body func(t *testing.T)) {
+	t.Helper()
+	terminalDaemon = daemonBinary(t)
+	t.Cleanup(func() { terminalDaemon = "" })
+	body(t)
+}
+
+// eachDaemon runs body against µPi's Go daemon.
+func eachDaemon(t *testing.T, body func(t *testing.T)) {
+	eachDaemonWith(t, nil, body)
 }

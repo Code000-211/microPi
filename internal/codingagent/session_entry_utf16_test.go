@@ -77,28 +77,4 @@ func TestSessionEntryWritersPreserveSurrogateEscapes(t *testing.T) {
 	if got := sessionNode(t, reloaded, user).Label; got != label {
 		t.Errorf("reloaded label units=%x, want %x", jsstring.ToUTF16(got), jsstring.ToUTF16(label))
 	}
-
-	// Pinned Pi 0.87.1 opens PiG's file and re-serializes every entry with JSON.stringify; each must equal PiG's line byte for byte.
-	out, err := piDirectoryNode(t, `
-const sm = SessionManager.open(process.argv[2], process.argv[3]);
-console.log(JSON.stringify(sm.getSessionName()));
-console.log(JSON.stringify(sm.getLabel(process.argv[4])));
-for (const entry of sm.getEntries()) console.log(JSON.stringify(entry));
-`, session.Path(), dir, user).CombinedOutput()
-	if err != nil {
-		t.Fatalf("Pi: %v\n%s", err, out)
-	}
-	piLines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n"), "\n")
-	pigLines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")[1:]
-	if len(piLines) != len(pigLines)+2 {
-		t.Fatalf("Pi output has %d lines, want %d:\n%s", len(piLines), len(pigLines)+2, out)
-	}
-	if piLines[0] != `"n\ud800"` || piLines[1] != `"l\udfff"` {
-		t.Errorf("Pi name=%s label=%s, want \"n\\ud800\" and \"l\\udfff\"", piLines[0], piLines[1])
-	}
-	for i, line := range pigLines {
-		if piLines[i+2] != line {
-			t.Errorf("entry %d:\nPi  %s\nPiG %s", i, piLines[i+2], line)
-		}
-	}
 }

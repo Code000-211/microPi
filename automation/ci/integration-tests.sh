@@ -6,8 +6,8 @@
 #
 #   fast      : no LLM calls, deterministic. Runs in ~30s. Gate every commit.
 #   parity    : side-by-side checks that still require the integration harness.
-#               Canonical hermetic behavior belongs in test/parity/scenarios/.
-#               Run before an upstream update or release.
+#               Canonical hermetic behavior belongs in the package's own tests.
+#               Run before a release.
 #   live      : single-system live tests (TestLive_*, TestExt_Live_*,
 #               TestPerf_*). Uses provider credentials. Run manually before a
 #               release.
@@ -42,7 +42,7 @@ case "$CATEGORY" in
         ;;
     parity)
         # Side-by-side checks that need external extension or integration setup.
-        # Hermetic product behavior belongs in test/parity/scenarios/*.toml.
+        # Hermetic product behavior belongs in the package's own tests.
         PATTERN='^TestParity_'
         TIMEOUT=900s
         ;;
@@ -64,6 +64,14 @@ esac
 echo "== integration tests: category=$CATEGORY pattern=$PATTERN timeout=$TIMEOUT"
 echo
 
-exec go test -tags integration -timeout "$TIMEOUT" -v \
+# µPi: a private TMPDIR keeps this run's scratch directory, so the reaper below can find the processes this run left behind. The scratch is
+# removed after the reaper, not before: a process whose working directory is inside it is matched against the directory while it still exists.
+ROOT=$(pwd)
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/pig-integration-tests.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+status=0
+TMPDIR="$SCRATCH" go test -tags integration -timeout "$TIMEOUT" -v \
     -run "$PATTERN" \
-    ./test/integration/... "$@"
+    ./test/integration/... "$@" || status=$?
+"$ROOT/automation/ci/reap-test-processes.sh" "$SCRATCH" || status=$?
+exit "$status"

@@ -2,7 +2,7 @@
 
 Live provider tests skip when their required environment variables are unset or empty. The skip message names the missing variables. Setting credentials enables the corresponding tests; authentication failures, network failures, and model assertion failures then fail the test. A skip is not evidence of provider behavior.
 
-Use Pi's provider environment names from [`packages/ai/src/env-api-keys.ts`](../../.upstream/current/packages/ai/src/env-api-keys.ts), mirrored by [`ai/auth_env_keys.go`](../../ai/auth_env_keys.go). Do not use `PIG_LIVE_*_API_KEY`, `PIG_LIVE_VERTEX_API_KEY`, `PIG_LIVE_AZURE_OPENAI_BASE_URL`, or `PIG_LIVE_COPILOT_TOKEN`. Those aliases are not read by the live tests.
+Use Pi's provider environment names from Pi's `packages/ai/src/env-api-keys.ts`, mirrored by [`ai/auth_env_keys.go`](../../ai/auth_env_keys.go). Do not use `PIG_LIVE_*_API_KEY`, `PIG_LIVE_VERTEX_API_KEY`, `PIG_LIVE_AZURE_OPENAI_BASE_URL`, or `PIG_LIVE_COPILOT_TOKEN`. Those aliases are not read by the live tests.
 
 Codex has no provider key environment variable in Pi. `PIG_LIVE_CODEX_TOKEN` is a test-only input containing a resolved OAuth access token, not an OpenAI API key. Pi's equivalent tests resolve this token through `packages/ai/test/oauth.ts`. PiG's live tests do not read or refresh the developer's auth files.
 
@@ -24,7 +24,7 @@ go test -tags 'integration live' ./test/integration -run '^(TestLive_|TestExt_Li
 BEDROCK_EXTENSIVE_MODEL_TEST=1 go test -tags live ./ai -run '^TestPortWave13BedrockModels$' -count=1 -v
 ```
 
-The integration package also contains credential-gated tests under the `integration` tag alone. Run the Session directory cases with `-run 'TestSessionDir|TestRPCModeHonorsSessionFlags'`, the subagent parity cases with `-run '^TestParity_Sub'`, or the performance cases with `-run '^TestPerf_'`. Those tests require the same Copilot credential. Subagent tests additionally need an external subagent extension, agent definitions, and tmux. Paired tests need the pinned Pi installation. These are tool and fixture requirements, not additional provider secrets.
+The integration package also contains credential-gated tests under the `integration` tag alone. Run the Session directory cases with `-run 'TestSessionDir|TestRPCModeHonorsSessionFlags'`, or the performance cases with `-run '^TestPerf_'`. Those tests require the same Copilot credential. Subagent tests additionally need an external subagent extension, agent definitions, and tmux. These are tool and fixture requirements, not additional provider secrets.
 
 For a credential-free CI job, leave every credential in the table below unset and use an empty temporary `HOME`, `PIG_HOME`, `PIG_CODING_AGENT_DIR`, and `PI_CODING_AGENT_DIR`. Do not source a developer's auth environment. Preserve the installed toolchain paths and Go build caches when changing `HOME`.
 
@@ -103,7 +103,7 @@ For Anthropic key-taking tests, `ANTHROPIC_AUTH_TOKEN` is not an API key. Pi's `
 
 Bedrock accepts any complete credential alternative in the table. A partial IAM pair does not enable a test. The AWS SDK still owns credential loading and validation. Vertex accepts a Cloud API key or project, location, and ADC. An explicitly supplied invalid credential file fails during authentication; it is not treated as an absent secret. Default gcloud ADC discovery uses `~/.config/gcloud/application_default_credentials.json`.
 
-Compatibility rows come from `configured` and `forcedEager` of the output of [`test/parity/testdata/generate-anthropic-e2e-cases.mjs`](../../test/parity/testdata/generate-anthropic-e2e-cases.mjs) (the oracle Pi's catalog, read at run time). Credential names come from the provider catalog, not a separate live-provider map. Update this table when the selected providers or live tests change.
+Compatibility rows come from `configured` and `forcedEager` of the provider catalog data. The generator script and the oracle Pi's catalog were removed with the parity apparatus on 2026-12-17. Credential names come from the provider catalog, not a separate live-provider map. Update this table when the selected providers or live tests change.
 
 ## Test labels
 
@@ -117,7 +117,7 @@ All AI tests below require `-tags live`.
 - **Images:** provider rows of `ai.TestOpenAIResponsesToolResultImagesLiveUpstream`.
 - **Thinking:** provider rows of `coding.TestThinkingDisableLiveUpstream`, also under `-tags live`.
 - **Bedrock:** `TestPortWave13BedrockClaudeMaxTokensE2E`, request rows of `TestPortWave13BedrockModels`, and Bedrock rows of `TestInterleavedThinkingLiveUpstream` in `ai/`. Catalog-only assertions still run without credentials.
-- **Integration:** `TestLive_*` in `test/integration/live_test.go` and `live_subagent_test.go` under `-tags 'integration live'`; `TestExt_Live_*` in `ext_test.go`, the auth-gated cases in `session_dir_test.go`, `subagent_parity_test.go`, and `perf_test.go` under `-tags integration`. These share `extIsolatedHome`, which writes only the supplied bearer to a temporary auth file. The paired Pi helper uses the same bearer.
+- **Integration:** `TestLive_*` in `test/integration/live_test.go` and `live_subagent_test.go` under `-tags 'integration live'`; `TestExt_Live_*` in `ext_test.go`, the auth-gated cases in `session_dir_test.go`, and `perf_test.go` under `-tags integration`. These share `extIsolatedHome`, which writes only the supplied bearer to a temporary auth file.
 
 ## Shared skip convention
 

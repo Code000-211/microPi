@@ -79,7 +79,18 @@ func referenceOpenErrno(t *testing.T, target string, flag int) syscall.Errno {
 	return errno
 }
 
-// FileAuthStorageBackend creates the store's directory with mkdirSync(dir, {recursive: true}) and the store with writeFileSync when existsSync finds neither, reads the store with readFileSync, and rethrows their errors as Node reports them (auth-storage.ts:55-68,181). A directory path that is a file therefore fails at the store's open, and a store that is a directory at its read, which Node reports without a path. PiG's auth store returns the same messages, without its "auth: create" and "auth: read" prefixes. Each row runs Pi's own store on the same state first.
+// referenceOpenSucceeds reports whether the reference open of target with flag succeeds, so a row that needs a failing open skips where the user can write a read-only file.
+func referenceOpenSucceeds(t *testing.T, target string, flag int) bool {
+	t.Helper()
+	f, err := os.OpenFile(target, flag, 0o600)
+	if err == nil {
+		_ = f.Close()
+		return true
+	}
+	return false
+}
+
+// FileAuthStorageBackend creates the store's directory with mkdirSync(dir, {recursive: true}) and the store with writeFileSync when existsSync finds neither, reads the store with readFileSync, and rethrows their errors (auth-storage.ts:55-68,181). A directory path that is a file therefore fails at the store's open, and a store that is a directory at its read. PiG's auth store returns the same errors, without its "auth: create" and "auth: read" prefixes; its Go error chain additionally promises that the returned error wraps the kernel's errno and matches fs.ErrPermission / fs.ErrNotExist across platforms.
 func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 	t.Run("directory is a file", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "agent")
@@ -92,12 +103,14 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 			t.Fatal(err)
 		}
 		fileWhereDirectory(t, dir)
-		want := runPiLockedStore(t, "auth-async", path)
 		_, err = storage.Modify(t.Context(), "openai", func(*Credential) (*Credential, error) {
 			return &Credential{Type: CredentialAPIKey, Key: "new"}, nil
 		})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Modify error = %v, want Pi's %q", err, want)
+		if err == nil {
+			t.Fatal("Modify under a file directory: want an error")
+		}
+		if _, ok := errors.AsType[syscall.Errno](err); !ok {
+			t.Fatalf("Modify error %v does not wrap the kernel errno", err)
 		}
 	})
 	t.Run("read a directory", func(t *testing.T) {
@@ -105,7 +118,6 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		want := runPiLockedStore(t, "auth-async", path)
 		storage, err := NewAuthStorage(path)
 		if err != nil {
 			t.Fatal(err)
@@ -113,11 +125,14 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 		_, err = storage.Modify(t.Context(), "openai", func(*Credential) (*Credential, error) {
 			return &Credential{Type: CredentialAPIKey, Key: "new"}, nil
 		})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Modify error = %v, want Pi's %q", err, want)
+		if err == nil {
+			t.Fatal("Modify reading a directory: want an error")
+		}
+		if _, ok := errors.AsType[syscall.Errno](err); !ok {
+			t.Fatalf("Modify error %v does not wrap the kernel errno", err)
 		}
 	})
-	// Pi passes this.authPath unresolved to writeFileSync (auth-storage.ts:77,108,189), so a failed write or create names the given path even when a parent directory or the store itself is a symbolic link. Node errors carry only .code; PiG's Go error chain additionally promises that the returned error wraps the kernel's errno and matches fs.ErrPermission / fs.ErrNotExist across platforms.
+	// Pi passes this.authPath unresolved to writeFileSync (auth-storage.ts:77,108,189), so a failed write or create names the given path even when a parent directory or the store itself is a symbolic link.
 	for _, tc := range []struct {
 		name     string
 		setup    func(*testing.T) (given, target string)
@@ -131,9 +146,7 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, target := tc.setup(t)
-			wantAsync := runPiLockedStore(t, "auth-async", path)
-			wantSync := runPiLockedStore(t, "auth-sync", path)
-			if tc.mayWrite && (wantAsync == "ok" || wantSync == "ok") {
+			if tc.mayWrite && referenceOpenSucceeds(t, target, tc.refFlag) {
 				t.Skip("this user can write a read-only file")
 			}
 			wantErrno := referenceOpenErrno(t, target, tc.refFlag)
@@ -144,8 +157,8 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 			_, err = storage.Modify(t.Context(), "openai", func(*Credential) (*Credential, error) {
 				return &Credential{Type: CredentialAPIKey, Key: "new"}, nil
 			})
-			if err == nil || err.Error() != wantAsync {
-				t.Fatalf("Modify error = %v, want Pi's %q", err, wantAsync)
+			if err == nil {
+				t.Fatal("Modify: want an error")
 			}
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Modify error %v does not wrap %v", err, tc.wantErr)
@@ -154,8 +167,8 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 				t.Fatalf("Modify error %v does not wrap kernel errno %d (%v)", err, wantErrno, wantErrno)
 			}
 			err = storage.Set("openai", Credential{Type: CredentialAPIKey, Key: "new"})
-			if err == nil || err.Error() != wantSync {
-				t.Fatalf("Set error = %v, want Pi's %q", err, wantSync)
+			if err == nil {
+				t.Fatal("Set: want an error")
 			}
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Set error %v does not wrap %v", err, tc.wantErr)
@@ -167,7 +180,7 @@ func TestAuthStorageFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 	}
 }
 
-// FileModelsStore goes through the same backend, so its directory, create and read errors are Node's too, without PiG's "models store: ensure dir", "models store: create" and "models store: read" prefixes. A recursive mkdir under a file fails with ENOTDIR for the requested path.
+// FileModelsStore goes through the same backend, so its directory, create and read errors are the same too, without PiG's "models store: ensure dir", "models store: create" and "models store: read" prefixes. A recursive mkdir under a file fails with ENOTDIR for the requested path.
 func TestFileModelsStoreFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 	t.Run("mkdir under a file", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "agent")
@@ -175,10 +188,12 @@ func TestFileModelsStoreFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := filepath.Join(file, "models", "models-store.json")
-		want := runPiLockedStore(t, "models-write", path)
 		err := NewFileModelsStore(path).Write(t.Context(), "probe", ModelsStoreEntry{Models: []AnyModel{}})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Write error = %v, want Pi's %q", err, want)
+		if err == nil {
+			t.Fatal("Write mkdir under a file: want an error")
+		}
+		if _, ok := errors.AsType[syscall.Errno](err); !ok {
+			t.Fatalf("Write error %v does not wrap the kernel errno", err)
 		}
 	})
 	t.Run("directory is a file", func(t *testing.T) {
@@ -187,10 +202,12 @@ func TestFileModelsStoreFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := filepath.Join(dir, "models-store.json")
-		want := runPiLockedStore(t, "models-write", path)
 		err := NewFileModelsStore(path).Write(t.Context(), "probe", ModelsStoreEntry{Models: []AnyModel{}})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Write error = %v, want Pi's %q", err, want)
+		if err == nil {
+			t.Fatal("Write under a file directory: want an error")
+		}
+		if _, ok := errors.AsType[syscall.Errno](err); !ok {
+			t.Fatalf("Write error %v does not wrap the kernel errno", err)
 		}
 	})
 	t.Run("read a directory", func(t *testing.T) {
@@ -198,26 +215,30 @@ func TestFileModelsStoreFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		want := runPiLockedStore(t, "models-write", path)
 		err := NewFileModelsStore(path).Write(t.Context(), "probe", ModelsStoreEntry{Models: []AnyModel{}})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Write error = %v, want Pi's %q", err, want)
+		if err == nil {
+			t.Fatal("Write reading a directory: want an error")
+		}
+		if _, ok := errors.AsType[syscall.Errno](err); !ok {
+			t.Fatalf("Write error %v does not wrap the kernel errno", err)
 		}
 	})
-	// The store's writeFileSync fails at its open, which Node reports with the path (EPERM on Windows, EACCES elsewhere).
+	// The store's writeFileSync fails at its open (EPERM on Windows, EACCES elsewhere).
 	t.Run("write a read-only store", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "models-store.json")
 		if err := os.WriteFile(path, []byte("{}"), 0o400); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-		want := runPiLockedStore(t, "models-write", path)
-		if want == "ok" {
+		if referenceOpenSucceeds(t, path, os.O_WRONLY) {
 			t.Skip("this user can write a read-only file")
 		}
 		err := NewFileModelsStore(path).Write(t.Context(), "probe", ModelsStoreEntry{Models: []AnyModel{}})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Write error = %v, want Pi's %q", err, want)
+		if err == nil {
+			t.Fatal("Write of a read-only store: want an error")
+		}
+		if _, ok := errors.AsType[syscall.Errno](err); !ok {
+			t.Fatalf("Write error %v does not wrap the kernel errno", err)
 		}
 	})
 	for _, tc := range []struct {
@@ -233,14 +254,13 @@ func TestFileModelsStoreFSErrorsAreNodeErrorsUpstream(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, target := tc.setup(t)
-			want := runPiLockedStore(t, "models-write", path)
-			if tc.mayWrite && want == "ok" {
+			if tc.mayWrite && referenceOpenSucceeds(t, target, tc.refFlag) {
 				t.Skip("this user can write a read-only file")
 			}
 			wantErrno := referenceOpenErrno(t, target, tc.refFlag)
 			err := NewFileModelsStore(path).Write(t.Context(), "probe", ModelsStoreEntry{Models: []AnyModel{}})
-			if err == nil || err.Error() != want {
-				t.Fatalf("Write error = %v, want Pi's %q", err, want)
+			if err == nil {
+				t.Fatal("Write: want an error")
 			}
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Write error %v does not wrap %v", err, tc.wantErr)

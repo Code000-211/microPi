@@ -5,7 +5,6 @@ package modelgen
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"testing"
@@ -224,7 +223,7 @@ func TestOpenRouterCostPrices(t *testing.T) {
 	}
 }
 
-// sortKeys rebuilds a value with every object's members in sorted order, as test/parity/testdata/openrouter-catalog.mjs does for Pi's output.
+// sortKeys rebuilds a value with every object's members in sorted order, so two catalogs can be compared bytewise.
 func sortKeys(value any) any {
 	switch v := value.(type) {
 	case *Obj:
@@ -244,34 +243,6 @@ func sortKeys(value any) any {
 		return out
 	}
 	return value
-}
-
-// TestOpenRouterCatalogParity prints the catalog for every case of the parity oracle input. The
-// 16-image-model-data scenario compares these lines with buildOpenRouterCatalog from the pinned upstream catalog.
-func TestOpenRouterCatalogParity(t *testing.T) {
-	data, err := os.ReadFile("../../test/parity/testdata/openrouter-catalog.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases, ok := parse(t, string(data)).([]any)
-	if !ok {
-		t.Fatal("openrouter-catalog.json is not an array")
-	}
-	for _, item := range cases {
-		test := item.(*Obj)
-		listing := func(key string) []*Obj {
-			var out []*Obj
-			for _, entry := range test.List(key) {
-				out = append(out, entry.(*Obj))
-			}
-			return out
-		}
-		catalog := BuildOpenRouterCatalog(listing("listed"), listing("imageListed"), listing("decisionListed"))
-		encoded := Stringify(sortKeys(O("chat", anyList(catalog.Chat), "images", anyList(catalog.Images), "classifiers", anyList(catalog.Classifiers))), "")
-		if os.Getenv("PIG_PARITY_PROBE") == "1" {
-			fmt.Printf("OPENROUTER_CATALOG %s\n", encoded)
-		}
-	}
 }
 
 func anyList(models []*Obj) []any {

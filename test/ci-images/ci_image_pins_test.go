@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,7 +26,7 @@ func TestCIImageBasesArePinnedByDigest(t *testing.T) {
 	root := repoRoot(t)
 	argument := regexp.MustCompile(`(?m)^ARG ([A-Z_]*(?:IMAGE|BASE|BUILDER))=(\S+)$`)
 	from := regexp.MustCompile(`(?m)^FROM (\S+)`)
-	for _, image := range []string{"ci-go", "ci-parity"} {
+	for _, image := range []string{"ci-go"} {
 		data, err := os.ReadFile(filepath.Join(root, "automation/images", image, "Dockerfile"))
 		if err != nil {
 			t.Fatal(err)
@@ -150,38 +149,24 @@ func TestImagePullRequestChecksNeverReadAMovingIndex(t *testing.T) {
 func TestCIImageInputsFollowEveryInput(t *testing.T) {
 	root := t.TempDir()
 	copyCIFixture(t, root, "automation/ci/ci-image-inputs.sh")
-	files := map[string][]string{
-		"go": {".go-version", "automation/images/ci-go/Dockerfile", "automation/images/ci-go/metadata.env", "automation/images/ci-go/packages.lock"},
-		"parity": {
-			".go-version", ".node-version", ".upstream/pin", "automation/images/ci-parity/Dockerfile", "automation/images/ci-parity/metadata.env",
-			"automation/images/ci-parity/packages.lock", "automation/images/ci-parity/package.json", "automation/images/ci-parity/package-lock.json",
-			"automation/images/npm-runtime/package.json", "automation/images/npm-runtime/package-lock.json",
-		},
+	files := []string{".go-version", "automation/images/ci-go/Dockerfile", "automation/images/ci-go/metadata.env", "automation/images/ci-go/packages.lock"}
+	for _, file := range files {
+		writeCIFixture(t, root, file, "original "+file+"\n")
 	}
-	seen := map[string]bool{}
-	for _, list := range files {
-		for _, file := range list {
-			if !seen[file] {
-				writeCIFixture(t, root, file, "original "+file+"\n")
-				seen[file] = true
-			}
-		}
-	}
-	writeCIFixture(t, root, ".github/workflows/ci.yml", "env:\n  RUST_VERSION: 1.2.3\n")
-	run := func(image string) string {
+	run := func() string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), testenv.Bash(t), filepath.Join(root, "automation/ci/ci-image-inputs.sh"), image)
+		cmd := exec.CommandContext(t.Context(), testenv.Bash(t), filepath.Join(root, "automation/ci/ci-image-inputs.sh"), "go")
 		output, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("ci-image-inputs.sh %s: %v", image, err)
+			t.Fatalf("ci-image-inputs.sh go: %v", err)
 		}
 		return strings.TrimSpace(string(output))
 	}
-	base := map[string]string{"go": run("go"), "parity": run("parity")}
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(base["go"]) || base["go"] == base["parity"] {
-		t.Fatalf("inputs digests %v", base)
+	base := run()
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(base) {
+		t.Fatalf("inputs digest %q", base)
 	}
-	change := func(file, content string, wantChanged map[string]bool) {
+	change := func(file, content string, wantChanged bool) {
 		t.Helper()
 		path := filepath.Join(root, file)
 		old, err := os.ReadFile(path)
@@ -196,25 +181,16 @@ func TestCIImageInputsFollowEveryInput(t *testing.T) {
 				t.Fatal(err)
 			}
 		}()
-		for _, image := range []string{"go", "parity"} {
-			if changed := run(image) != base[image]; changed != wantChanged[image] {
-				t.Errorf("editing %s: %s digest changed = %v, want %v", file, image, changed, wantChanged[image])
-			}
+		if changed := run() != base; changed != wantChanged {
+			t.Errorf("editing %s: digest changed = %v, want %v", file, changed, wantChanged)
 		}
 	}
-	for _, file := range files["go"] {
-		change(file, "edited\n", map[string]bool{"go": true, "parity": contains(files["parity"], file)})
+	for _, file := range files {
+		change(file, "edited\n", true)
 	}
-	for _, file := range files["parity"] {
-		change(file, "edited\n", map[string]bool{"go": contains(files["go"], file), "parity": true})
-	}
-	// The Rust pin is read by the parity checks only.
-	change(".github/workflows/ci.yml", "env:\n  RUST_VERSION: 9.9.9\n", map[string]bool{"go": false, "parity": true})
-	change("automation/images/ci-go/packages.lock", "original automation/images/ci-go/packages.lock\n", map[string]bool{})
-}
-
-func contains(list []string, item string) bool {
-	return slices.Contains(list, item)
+	// Files the image does not read leave the digest alone.
+	writeCIFixture(t, root, "automation/images/ci-go/other.txt", "x\n")
+	change("automation/images/ci-go/other.txt", "y\n", false)
 }
 
 // The proposal jobs run on ubuntu-24.04 (ci-images.yml propose-lock, propose-pin) and call propose-ci-image-change.py by its shebang. The script runs ci-image-inputs.sh by its shebang too, and finds the gh CLI by name; Windows can execute neither (WinError 193, and the runner's own gh.exe shadows the extensionless fake), so the tests that run the whole tool against a fake gh have no Windows run to prove. The tests that reject malformed input stop before either call and keep running there.
@@ -258,12 +234,6 @@ func TestLockProposalIsOneSignedCommitOnANewBranch(t *testing.T) {
 	evidence := t.TempDir()
 	resolved := strings.Replace(string(committed), "libcurl=", "libcurl=9.", 1)
 	writeCIFixture(t, evidence, "pig-ci-go-evidence/packages.lock", resolved)
-	// The parity image's evidence holds the committed lock: nothing to propose for it.
-	parity, err := os.ReadFile(filepath.Join(root, "automation/images/ci-parity/packages.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCIFixture(t, evidence, "pig-ci-parity-evidence/packages.lock", string(parity))
 	output, log, err := proposalRun(t, false, "lock", "--evidence", evidence)
 	if err != nil {
 		t.Fatalf("%v\n%s\n%s", err, output, log)
@@ -307,7 +277,7 @@ func TestLockProposalIsOneSignedCommitOnANewBranch(t *testing.T) {
 func TestLockProposalDoesNothingWhenLocksAreCurrent(t *testing.T) {
 	root := repoRoot(t)
 	evidence := t.TempDir()
-	for image, directory := range map[string]string{"go": "ci-go", "parity": "ci-parity"} {
+	for image, directory := range map[string]string{"go": "ci-go"} {
 		data, err := os.ReadFile(filepath.Join(root, "automation/images", directory, "packages.lock"))
 		if err != nil {
 			t.Fatal(err)

@@ -101,8 +101,7 @@ type typeNamespace struct {
 	ExtendsResult extendsResult
 }
 
-// Type is pi-ai's `Type` (TypeBox's builder namespace). The JSON Schema it returns is byte for byte what Pi's `Type` returns, member order included, which the Pi vectors in
-// test/parity/sdk-vectors/pi-ai/Type.json check. Members that a later release has not ported are absent; the Codec family (Codec, Decode, Encode, DecodeBuilder, EncodeBuilder,
+// Type is pi-ai's `Type` (TypeBox's builder namespace). The JSON Schema it returns is byte for byte what Pi's `Type` returns, member order included. Members that a later release has not ported are absent; the Codec family (Codec, Decode, Encode, DecodeBuilder, EncodeBuilder,
 // IsCodec) is a numbered divergence: pig divergence (D198).
 var Type typeNamespace
 

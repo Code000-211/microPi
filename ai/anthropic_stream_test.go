@@ -99,7 +99,7 @@ func TestAnthropicSSEReaderAbortAndReadErrors(t *testing.T) {
 	}
 }
 
-// Each await of the generator chain is one reaction; the counts are pinned end to end by TestAnthropicMicrotaskTrace, and here per construct so a regression names the construct.
+// Each await of the generator chain is one reaction; here per construct so a regression names the construct.
 func TestAnthropicEventReaderSuspendCounts(t *testing.T) {
 	const record = "event: message_start\ndata: {}\n\n"
 	count := func(chunks []string, end error, run func(*anthropicEventReader)) int {
@@ -152,7 +152,13 @@ func TestAnthropicEventReaderSuspendCounts(t *testing.T) {
 
 func openAnthropicWireBlocks(t *testing.T, message *AssistantMessage) []map[string]any {
 	t.Helper()
-	encoded := deliveredJSON(t, message)
+	// A delivered message serializes without the stream's observation scratch.
+	detached := *message
+	detached.observation = nil
+	encoded, err := json.Marshal(detached)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var decoded struct {
 		Content []map[string]any `json:"content"`
 	}
@@ -226,23 +232,6 @@ func TestAnthropicFailureLeavesNoScratchAndNoEndEvents(t *testing.T) {
 		if _, ok := block["partialJson"]; ok {
 			t.Fatalf("partialJson survived the failure: %v", block)
 		}
-	}
-}
-
-// Pi mutates its output object where its consumers can read it, not only where it pushes. A consumer that holds the start event's partial while the body is pending must see message_start's metadata, which no event announces (anthropic-messages.ts:602-625).
-func TestAnthropicPublishesMutationsWithoutAPush(t *testing.T) {
-	cases, plans := loadAnthropicOracle(t)
-	_ = cases
-	plan := plans["text"]["pending-per-record"]
-	seen := map[int]string{}
-	runAnthropicTraceObserved(t, plan, func(epoch int, start *AssistantMessage) {
-		if start != nil {
-			seen[epoch] = start.Observe().ResponseID
-		}
-	})
-	// Epoch 1 is the headers, epoch 2 is the message_start record: no push yet, but the live partial has the response ID and usage.
-	if seen[1] != "" || seen[2] != "msg_2" {
-		t.Fatalf("response IDs visible at each macrotask's end: %v", seen)
 	}
 }
 

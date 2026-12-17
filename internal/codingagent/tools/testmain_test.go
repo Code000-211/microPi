@@ -17,7 +17,6 @@ func TestMain(m *testing.M) {
 	if fakeToolVersion() {
 		return
 	}
-	reportShellEnvIfRequested()
 	testenv.GrabTerminalIfRequested()
 	testenv.ReportStartupIfRequested()
 	testenv.ReportEnvironIfRequested()

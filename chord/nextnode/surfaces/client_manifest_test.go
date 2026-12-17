@@ -7,8 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // pi: packages/chord/src/react/hooks.ts
@@ -19,7 +20,7 @@ import (
 // pi: packages/chord/src/web/themes.ts
 // client/manifest.json records the Pi commit and the hash of every file vendored under client/pi (D601): a file edited by
 // hand, or one the manifest does not list, fails here (automation/gen/vendor-chord-surfaces-client.sh regenerates both). The
-// commit is the pin's (`.upstream/pin`), unless the manifest names it as an explicit `catchup`, as the plugins component's
+// commit is the pin's (pigversion.UpstreamCommit), unless the manifest names it as an explicit `catchup`, as the plugins component's
 // vendored tree is checked. A manifest that lists `carried` Pi commits was vendored from the pin's tree with exactly those commits
 // cherry-picked onto it (PI_CARRIED of automation/gen/vendor-chord-common.sh): each is a full Pi commit id, and the list is a derived
 // input of the copy that goes away when a re-vendor at a later Pi commit takes over. `make vendor-chord-carried-check` rebuilds that
@@ -59,19 +60,9 @@ func TestClientVendoredFilesAreExactlyTheManifests(t *testing.T) {
 	for _, problem := range patchProblems(chordPatches, patches) {
 		t.Error(problem)
 	}
-	pinFile, err := os.ReadFile(filepath.Join("..", "..", "..", ".upstream", "pin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pin string
-	for line := range strings.Lines(string(pinFile)) {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "commit="); ok {
-			pin = value
-		}
-	}
-	if pin == "" {
-		t.Fatal(".upstream/pin names no commit")
-	}
+	// The pin's authority is the committed constant now: the pin file (`.upstream/pin`, automation/pin) was
+	// retired with the parity machinery, and pigversion keeps the last pin as product metadata.
+	pin := pigversion.UpstreamCommit
 	if manifest.Pin != pin {
 		t.Errorf("the pin moved to %s since the copy was made against %s: make vendor-chord-surfaces-client", pin, manifest.Pin)
 	}

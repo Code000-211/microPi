@@ -2,9 +2,6 @@ package app
 
 import (
 	"errors"
-	"io"
-	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,9 +14,9 @@ import (
 	"github.com/MichaelKinsy/PiG/chord/nextnode/plugins"
 )
 
-// D462: an archive PiG made is Pi's archive, and the other way round: Pi's own `unpackStaging` and `importHostData` take it, and what
-// either of them makes of it is imported by PiG with every row. PiG's worker has two stores (the plugins' `store.sqlite` and the kit's
-// `kit.sqlite`) and its server has two hosts; the archive has one `store.archive` and one `server.archive`, as Pi's has.
+// D462: an archive PiG made round-trips through PiG with every row the stores hold. PiG's worker has two stores (the plugins'
+// `store.sqlite` and the kit's `kit.sqlite`) and its server has two hosts; the archive has one `store.archive` and one
+// `server.archive`, as Pi's has.
 
 // piGProject is a started app with project p1 holding plugin data (a persisted document, table rows, a file with versions in the kit's
 // Files index) and the server's records of p1 (the meta plugin's document and two table rows), and the archive an export of p1 made
@@ -56,77 +53,92 @@ func piGProject(t *testing.T, goRow bool) (s started, meta *plugins.NodeReferenc
 	return s, meta, archive
 }
 
-// piManifestOf is the manifest of an archive of address, as Pi's oracle takes it.
-func piManifestOf(address contracts.Address) string {
-	manifest := piManifest
-	manifest.Address = ArchiveAddress{Kind: address.Kind, Key: address.Key}
-	return string(manifest.text())
+// piTable is one table of a store's export: how many rows it holds and how it is defined.
+type piTable struct {
+	Puts        int64               `json:"puts"`
+	Version     int                 `json:"version"`
+	Fingerprint string              `json:"fingerprint"`
+	Key         []string            `json:"key"`
+	Indexes     map[string][]string `json:"indexes"`
 }
 
-// archiveEntry is the bytes of the entry of the tar at archive called name (nil: none).
-func archiveEntry(t *testing.T, archive, name string) []byte {
+// piDescription is what an export of a store holds: per table its rows, the documents' records and revisions, the archive's own count
+// of its writes.
+type piDescription struct {
+	Tables    map[string]piTable `json:"tables"`
+	Documents struct {
+		Creates   int64 `json:"creates"`
+		Revisions int64 `json:"revisions"`
+	} `json:"documents"`
+	Writes int64 `json:"writes"`
+	Files  struct {
+		Report      []string          `json:"report"`
+		Texts       map[string]string `json:"texts"`
+		UploadsDocs int               `json:"uploadsDocs"`
+		Summary     struct {
+			Files    float64 `json:"files"`
+			Versions float64 `json:"versions"`
+		} `json:"summary"`
+	} `json:"files"`
+	StagingEntries []string `json:"stagingEntries"`
+	Error          string   `json:"error"`
+}
+
+// describeStore is what the export of the store file at path holds (nothing for a file that is not there).
+func describeStore(t *testing.T, path string) piDescription {
 	t.Helper()
-	file, err := os.Open(archive)
-	if err != nil {
-		t.Fatal(err)
+	described := piDescription{Tables: map[string]piTable{}}
+	if !Exists(path) {
+		return described
 	}
-	defer func() { _ = file.Close() }()
-	var found []byte
-	if err := ReadTar(file, func(entry TarRead) error {
-		text, err := io.ReadAll(entry.Data)
-		if entry.Path == name {
-			found = text
+	opened := openStoreAt(t, path)
+	defer func() {
+		if err := opened.Close(background); err != nil {
+			t.Fatal(err)
 		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return found
-}
-
-// archiveEntries is the names of the entries of the tar at archive, in order, without the files'.
-func archiveEntries(t *testing.T, archive string) []string {
-	t.Helper()
-	file, err := os.Open(archive)
+	}()
+	exported, err := opened.Export(background)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = file.Close() }()
-	var names []string
-	if err := ReadTar(file, func(entry TarRead) error {
-		_, err := io.Copy(io.Discard, entry.Data)
-		if entry.Kind != TarDirectory && !strings.HasPrefix(entry.Path, "files/") {
-			names = append(names, entry.Path)
+	return describeParts(t, exported)
+}
+
+// describeParts is what the stream of archive parts holds; it closes the stream.
+func describeParts(t *testing.T, parts store.PartIterator) piDescription {
+	t.Helper()
+	described := piDescription{Tables: map[string]piTable{}}
+	defer func() { _ = parts.Close() }()
+	for {
+		part, ok, err := parts.Next(background)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
+		if !ok {
+			return described
+		}
+		switch part := part.(type) {
+		case *store.TableDefinitionWrite:
+			described.Tables[part.Table] = piTable{Version: part.Version, Fingerprint: part.Fingerprint, Key: part.Key, Indexes: map[string][]string{}}
+		case *store.IndexWrite:
+			described.Tables[part.Table].Indexes[part.Name] = part.Columns
+		case *store.PutWrite:
+			table := described.Tables[part.Table]
+			table.Puts++
+			described.Tables[part.Table] = table
+		case *store.DocumentCreate:
+			described.Documents.Creates++
+		case *store.DocumentRevisionWrite:
+			described.Documents.Revisions++
+		case *store.EndPart:
+			described.Writes = part.Writes
+		}
 	}
-	return names
-}
-
-// describeEntry is what the JSONL archive in the entry called name of the tar at archive holds.
-func describeEntry(t *testing.T, archive, name string) piDescription {
-	t.Helper()
-	text := archiveEntry(t, archive, name)
-	if text == nil {
-		t.Fatalf("%s has no %s", archive, name)
-	}
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, text, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	source, err := openParts(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return describeParts(t, partsOf(source))
 }
 
 // dumpHost is everything the host directory dir's two stores hold, as text per table (its definition, indexes and rows) and per document
 // (its address and its revisions' contents), the allocator's ids and the seqs left out: what an import into another store must keep.
 func dumpHost(t *testing.T, dir string) map[string]string {
-	t.Helper()
 	dump := map[string]string{}
 	rows := map[string][]string{}
 	for _, name := range []string{archiveStore, kitStore} {
@@ -199,64 +211,6 @@ func sameDump(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-// An archive PiG made is accepted by Pi's own `unpackStaging` and holds the same rows once Pi has imported it: one format, Pi's. (PiG's
-// former `kit.archive` and `kit-server.archive` entries are refused by Pi's `unpackEntries`, `node/app/archive.ts:216`: "the archive
-// holds X, which an address archive does not".)
-func TestPisOwnUnpackStagingAcceptsAPiGArchive(t *testing.T) {
-	s := startTestApp(t, map[string]map[string]string{"notes": notesPlugin}, projectOptions(t))
-	address := projectAddress("p1")
-	p1 := holdNotes(t, s, "p1")
-	write(t, p1, "buy milk")
-	for _, call := range [][2]string{{"visit", "home"}, {"visit", "home"}, {"visit", "about"}, {"attach", "report text"}} {
-		if _, err := p1.Call(call[0], call[1], background); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p1.Release()
-	if err := s.app.Workers["project"].Stop(address, background); err != nil {
-		t.Fatal(err)
-	}
-	archive := filepath.Join(t.TempDir(), "p1.tar")
-	if err := s.app.ExportData(address, archive, background); err != nil {
-		t.Fatal(err)
-	}
-	piManifest := piManifest
-	piManifest.Address = ArchiveAddress{Kind: address.Kind, Key: address.Key}
-	pi := runPiOracle(t, "unpack", archive, t.TempDir(), string(piManifest.text()))
-	if pi.Error != "" {
-		t.Fatalf("Pi's unpackStaging refused the archive PiG made: %s", pi.Error)
-	}
-	sameRows(t, "in Pi's staging store", pi, describeHost(t, WorkerDirectory(s.dataDir, address)))
-	if !slices.Equal(pi.StagingEntries, []string{"files", "server.archive", "store.sqlite"}) {
-		t.Errorf("Pi's staging directory holds %v, want files, server.archive and store.sqlite", pi.StagingEntries)
-	}
-}
-
-// The server's part of an archive PiG made (`server.archive`: the records and rows belonging to the address) is what Pi's own
-// `importHostData` takes: Pi's host imports it and Pi's export of the address holds the rows the archive held. The Go host's row of the
-// address (an owner Pi's one host does not serve) travels in the same `server.archive`.
-func TestPisOwnImportOfHostDataAcceptsAPiGArchivesServerPart(t *testing.T) {
-	_, _, archive := piGProject(t, true)
-	pi := runPiOracle(t, "hostdata", archive, t.TempDir(), piManifestOf(projectAddress("p1")), "p1")
-	if pi.Error != "" {
-		t.Fatalf("Pi's importHostData refused the server part PiG made: %s", pi.Error)
-	}
-	if got, want := archiveEntries(t, archive), []string{"manifest.json", "store.archive", "server.archive"}; !slices.Equal(got, want) {
-		t.Fatalf("the archive PiG made holds %v, want %v (Pi's)", got, want)
-	}
-	want := describeEntry(t, archive, "server.archive")
-	sameRows(t, "Pi's host after importing the server part", pi, want)
-	if rows := pi.Tables["test.meta-store:test.labels"].Puts; rows != 2 {
-		t.Errorf("Pi's host holds %d rows of test.labels of p1, want 2", rows)
-	}
-	if rows := pi.Tables["test.go:rows"].Puts; rows != 1 {
-		t.Errorf("Pi's host holds %d rows of the Go host's table, want 1", rows)
-	}
-	if pi.Documents.Creates != 1 {
-		t.Errorf("Pi's host holds %d documents of p1, want the meta plugin's 1", pi.Documents.Creates)
-	}
-}
-
 // servingHost is the app's Go host serving more owners (Serves is what routes an archive's server part): the Go host row of goHostHolds
 // is an owner of the Go host, as an embedder's host-keyed facet would be.
 type servingHost struct {
@@ -295,49 +249,5 @@ func TestAPiGArchiveRoundTripsThroughPiGWithEverythingTheStoresHold(t *testing.T
 	}
 	if got, want := goRows(projectAddress("p2")), goRows(projectAddress("p1")); got != want || want != 1 {
 		t.Errorf("the Go host holds %d rows of p2, %d of p1, want 1 of each", got, want)
-	}
-}
-
-// Pi -> PiG -> Pi: an archive Pi made, imported by PiG and exported by PiG again, is accepted by Pi's own `unpackStaging` and holds the
-// rows Pi's own export of the host held.
-func TestAPiMadeArchiveRoundTripsThroughPiGBackIntoPi(t *testing.T) {
-	archive, pi := piPacks(t)
-	s := startTestApp(t, nil, projectOptions(t))
-	address := projectAddress("p9")
-	if err := s.app.ImportData(archive, address, background); err != nil {
-		t.Fatal(err)
-	}
-	again := filepath.Join(t.TempDir(), "again.tar")
-	if err := s.app.ExportData(address, again, background); err != nil {
-		t.Fatal(err)
-	}
-	back := runPiOracle(t, "unpack", again, t.TempDir(), piManifestOf(address))
-	if back.Error != "" {
-		t.Fatalf("Pi's unpackStaging refused the archive PiG exported of Pi's: %s", back.Error)
-	}
-	sameRows(t, "in Pi's staging store", back, pi)
-	for name, table := range pi.Tables {
-		if got := back.Tables[name]; got.Fingerprint != table.Fingerprint || got.Version != table.Version || !maps.EqualFunc(got.Indexes, table.Indexes, slices.Equal) {
-			t.Errorf("table %s came back as %+v, Pi's was %+v", name, got, table)
-		}
-	}
-}
-
-// PiG -> Pi -> PiG: an archive PiG made, taken and packed again by Pi's own `unpackStaging` and `packData`, is imported by PiG with every
-// row the original held.
-func TestAPiGArchiveRoundTripsThroughPiBackIntoPiG(t *testing.T) {
-	s, meta, archive := piGProject(t, false)
-	repacked := filepath.Join(t.TempDir(), "repacked.tar")
-	pi := runPiOracle(t, "repack", archive, t.TempDir(), piManifestOf(projectAddress("p1")), repacked)
-	if pi.Error != "" {
-		t.Fatalf("Pi's unpackStaging refused the archive PiG made: %s", pi.Error)
-	}
-	if err := s.app.ImportData(repacked, projectAddress("p2"), background); err != nil {
-		t.Fatal(err)
-	}
-	original := dumpHost(t, WorkerDirectory(s.dataDir, projectAddress("p1")))
-	sameDump(t, "the copy of Pi's repack", dumpHost(t, WorkerDirectory(s.dataDir, projectAddress("p2"))), original)
-	if title, labels := metaGet(t, meta, "p2"); title != "first" || len(labels) != 2 {
-		t.Errorf("p2's meta = %q %v, want p1's", title, labels)
 	}
 }

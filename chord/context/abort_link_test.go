@@ -9,8 +9,7 @@ import (
 )
 
 // A context derived from a source of this package is aborted inside the source's cancel function, before it returns and before
-// any listener runs: Pi's `AbortSignal.any` marks every composite of a source aborted, then runs the listeners
-// (abort_order_pi_oracle_test.go runs Pi's own code over the same scenarios).
+// any listener runs: Pi's `AbortSignal.any` marks every composite of a source aborted, then runs the listeners.
 
 // derivedAborted reports the Err of each context, in the order given.
 func derivedAborted(contexts ...context.Context) []bool {

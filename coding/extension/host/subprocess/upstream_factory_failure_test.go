@@ -17,7 +17,10 @@ import (
 // This guards the failed-API part of the case, including synchronous rejection before each method's own validation.
 func TestUpstreamFailedFactoryDisablesCapturedAPI(t *testing.T) {
 	nodeCellRequireNode(t)
-	probe := filepath.Join(findModuleRoot(t), "test/parity/scenarios/extensions-runtime/testdata/factory-failure/probe.mjs")
+	probe, err := filepath.Abs(filepath.Join("testdata", "factory-failure", "probe.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	script := fmt.Sprintf(`
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
@@ -59,8 +62,10 @@ assert.equal(survivor.api.getFlag("live"), "still-active");
 // The real shared cell catches the factory rejection and then admits the survivor; it must not leave the failed API usable through a retained reference.
 func TestFailedFactoryCapturedAPIThroughNodeCell(t *testing.T) {
 	nodeCellRequireNode(t)
-	root := findModuleRoot(t)
-	fixtures := filepath.Join(root, "test/parity/scenarios/extensions-runtime/testdata/factory-failure")
+	fixtures, err := filepath.Abs(filepath.Join("testdata", "factory-failure"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	failed := filepath.Join(fixtures, "failing.mjs")
 	host := NewHost(t.TempDir())
 	t.Cleanup(func() { host.Shutdown("test done") })
@@ -108,7 +113,10 @@ func TestFailedFactoryCapturedAPIThroughNodeCell(t *testing.T) {
 func BenchmarkFailedFactoryAPIThroughNodeCell(b *testing.B) {
 	nodeCellRequireNode(b)
 	testenv.PathOf(b, "node")
-	fixtures := filepath.Join(findModuleRoot(b), "test/parity/scenarios/extensions-runtime/testdata/factory-failure")
+	fixtures, err := filepath.Abs(filepath.Join("testdata", "factory-failure"))
+	if err != nil {
+		b.Fatal(err)
+	}
 	root, cache := b.TempDir(), b.TempDir()
 	configs := []ExtConfig{
 		{Name: "failing", Source: filepath.Join(fixtures, "failing.mjs"), Enabled: true},

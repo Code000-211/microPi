@@ -58,7 +58,7 @@ func TestStoresReadThroughStaleRegularLocks(t *testing.T) {
 	}
 }
 
-// Pi's FileAuthStorageBackend and FileSettingsStorage do not run a writer while the lock mtime is fresh, even when it is a regular file (proper-lockfile 4.1.2 lib/lockfile.js:51-85).
+// Pi's FileAuthStorageBackend and FileSettingsStorage do not run a writer while the lock mtime is fresh, even when it is a regular file (lib/lockfile.js:51-85).
 func TestStoresWaitForFreshRegularLocks(t *testing.T) {
 	for _, name := range []string{"auth.json", "settings.json", "trust.json", "models-store.json"} {
 		t.Run(name, func(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 	"github.com/MichaelKinsy/PiG/chord/next/link"
 	"github.com/MichaelKinsy/PiG/chord/nextnode"
 	"github.com/MichaelKinsy/PiG/chord/nextnode/plugins/model"
+	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // Not upstream's: the Node subprocess of the plugins component (docs/plan/chord-plugins-node-evaluator.md), exercised with
@@ -304,12 +305,12 @@ func TestNodeTreeIsExtractedOncePerContent(t *testing.T) {
 
 // node/manifest.json records the Pi commit and the hash of every file vendored under node/pi: a file edited by hand, or one
 // the manifest does not list, fails here (automation/gen/vendor-chord-plugins-node.sh regenerates both). The commit is the
-// pin's (`.upstream/pin`), unless the manifest names it as an explicit `catchup`, which the script writes when it vendors a
-// commit other than the pin's; the manifest also records the pin it was made against, so a pin that moved since fails here
-// until the copy is regenerated (`make pin-bump` does it).
+// pin's (pigversion.UpstreamCommit; the pin file `.upstream/pin` was retired with the parity machinery), unless the manifest
+// names it as an explicit `catchup`, which the script writes when it vendors a commit other than the pin's; the manifest also
+// records the pin it was made against, so a pin that moved since fails here until the copy is regenerated.
 // A manifest that lists `carried` Pi commits was vendored from the pin's tree with exactly those commits cherry-picked onto
 // it (PI_CARRIED of automation/gen/vendor-chord-common.sh, as the client surfaces' copy records them): each is a full Pi commit
-// id, and `make vendor-chord-carried-check` rebuilds that tree and compares what it vendors with this manifest.
+// id, and automation/gen/vendor-chord-carried-check.sh rebuilds that tree and compares what it vendors with this manifest.
 func TestNodeVendoredFilesAreExactlyTheManifests(t *testing.T) {
 	text, err := nodeFiles.ReadFile("node/manifest.json")
 	if err != nil {
@@ -349,19 +350,9 @@ func TestNodeVendoredFilesAreExactlyTheManifests(t *testing.T) {
 			t.Errorf("patch %s: sha256 %s, manifest %s", patch.Name, got, patch.Sha256)
 		}
 	}
-	pinFile, err := os.ReadFile(filepath.Join("..", "..", "..", ".upstream", "pin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pin string
-	for line := range strings.Lines(string(pinFile)) {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "commit="); ok {
-			pin = value
-		}
-	}
-	if pin == "" {
-		t.Fatal(".upstream/pin names no commit")
-	}
+	// The pin's authority is the committed constant now: the pin file (`.upstream/pin`, automation/pin) was
+	// retired with the parity machinery, and pigversion keeps the last pin as product metadata.
+	pin := pigversion.UpstreamCommit
 	if manifest.Pin != pin {
 		t.Errorf("the pin moved to %s since the copy was made against %s: make vendor-chord-plugins-node", pin, manifest.Pin)
 	}

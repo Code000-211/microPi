@@ -15,10 +15,10 @@ on:
       - .go-version
       - .node-version
       - internal/coding/pigversion/pigversion.go
-      - .upstream/pin
       - .github/workflows/ci.yml
       - .dockerignore
       - automation/images/**
+      - automation/images/ci-go/
       - automation/ci/build-ci-image.sh
       - automation/ci/ci-image-inputs.sh
       - automation/ci/propose-ci-image-change.py
@@ -31,10 +31,10 @@ on:
       - .go-version
       - .node-version
       - internal/coding/pigversion/pigversion.go
-      - .upstream/pin
       - .github/workflows/ci.yml
       - .dockerignore
       - automation/images/**
+      - automation/images/ci-go/
       - automation/ci/build-ci-image.sh
       - automation/ci/ci-image-inputs.sh
       - automation/ci/propose-ci-image-change.py
@@ -79,67 +79,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [go, parity]
+        image: [go]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ci-image-${{ matrix.image }}
           persist-credentials: false
-      - name: Skip the parity image for a commit pin
-        id: pin
-        shell: bash
-        working-directory: ${{ github.workspace }}/ci-image-${{ matrix.image }}
-        env:
-          IMAGE: ${{ matrix.image }}
-        run: |
-          set -euo pipefail
-          # The parity image installs the published Pi release; a commit pin has no published package, so its oracle is
-          # built from source in the Linux parity job instead (automation/pin/oracle.py, pin.py check-oracle).
-          ref=$(sed -n 's/^ref=//p' .upstream/pin)
-          commit=$(sed -n 's/^commit=//p' .upstream/pin)
-          if [ "$IMAGE" = parity ] && [ "$ref" = "$commit" ]; then
-            echo "::notice::Parity image skipped: the pin is commit $commit, not a release tag; the Linux parity job runs against the source-built oracle."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Verify locked dependencies
-        if: steps.pin.outputs.skip != 'true'
         shell: bash
         working-directory: ${{ github.workspace }}/ci-image-${{ matrix.image }}
         run: |
           ./automation/ci/check-npm-lock-integrity.py \
-            automation/images/ci-parity/package-lock.json \
             automation/images/npm-runtime/package-lock.json
       # BuildKit's offline lint of the Dockerfile: it runs no instruction and reads no package index.
       - name: Check the Dockerfile
-        if: steps.pin.outputs.skip != 'true'
         shell: bash
         working-directory: ${{ github.workspace }}/ci-image-${{ matrix.image }}
         env:
           IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
-          case "$IMAGE" in
-            go) image_dir=ci-go ;;
-            parity) image_dir=ci-parity ;;
-            *) echo "unknown CI image: $IMAGE" >&2; exit 1 ;;
-          esac
+          image_dir=ci-go
           docker buildx build --check -f "automation/images/$image_dir/Dockerfile" .
       - name: Read the published image pin
         id: published
-        if: steps.pin.outputs.skip != 'true'
         shell: bash
         working-directory: ${{ github.workspace }}/ci-image-${{ matrix.image }}
         env:
           IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
-          case "$IMAGE" in
-            go) image_dir=ci-go ;;
-            parity) image_dir=ci-parity ;;
-            *) echo "unknown CI image: $IMAGE" >&2; exit 1 ;;
-          esac
+          image_dir=ci-go
           pin="automation/images/$image_dir/published.env"
           if [ ! -f "$pin" ]; then
             echo "::notice::No published $IMAGE image is pinned ($pin is absent): dispatch CI images from main with publish enabled, then merge the pin pull request it proposes."
@@ -226,9 +196,8 @@ jobs:
 
   plan:
     name: Select the images to build
-    # The parity image installs the published Pi release; a commit pin has no published package, so its oracle is built from source
-    # in the Linux parity job instead (automation/pin/oracle.py, pin.py check-oracle). The verify job above skips it for the same
-    # reason. The build and publish jobs take their images from here, so a commit pin builds and publishes the go image only.
+    # The parity image installed the published Pi release for the parity oracle tests; the parity apparatus was retired
+    # on 2026-12-17, so only the go image is built and published. The build and publish jobs take their images from here.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
@@ -237,22 +206,10 @@ jobs:
     outputs:
       images: ${{ steps.images.outputs.images }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Select the images
         id: images
         shell: bash
-        run: |
-          set -euo pipefail
-          ref=$(sed -n 's/^ref=//p' .upstream/pin)
-          commit=$(sed -n 's/^commit=//p' .upstream/pin)
-          if [ "$ref" = "$commit" ]; then
-            echo "::notice::Parity image skipped: the pin is commit $commit, not a release tag; the Linux parity job runs against the source-built oracle."
-            echo 'images=["go"]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'images=["go","parity"]' >> "$GITHUB_OUTPUT"
-          fi
+        run: echo 'images=["go"]' >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.image }} image
@@ -284,7 +241,6 @@ jobs:
         working-directory: ${{ github.workspace }}/ci-image-${{ matrix.image }}
         run: |
           ./automation/ci/check-npm-lock-integrity.py \
-            automation/images/ci-parity/package-lock.json \
             automation/images/npm-runtime/package-lock.json
       - name: Restore the pinned crane download
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -310,13 +266,9 @@ jobs:
         run: |
           set -euo pipefail
           ./automation/ci/build-ci-image.sh "$IMAGE"
-          case "$IMAGE" in
-            go) image_dir=ci-go ;;
-            parity) image_dir=ci-parity ;;
-          esac
           mkdir -p "out/ci-images/$IMAGE"
-          cp "automation/images/$image_dir/packages.lock" "out/ci-images/$IMAGE/packages.lock"
-          git diff --stat -- "automation/images/$image_dir/packages.lock" || true
+          cp "automation/images/ci-go/packages.lock" "out/ci-images/$IMAGE/packages.lock"
+          git diff --stat -- "automation/images/ci-go/packages.lock" || true
       - name: Build and validate
         id: build
         shell: bash
@@ -326,13 +278,7 @@ jobs:
           CI_BASE_DIR: ${{ runner.temp }}/pig-ci-bases-${{ matrix.image }}
         run: |
           set -euo pipefail
-          case "$IMAGE" in
-            go) image_dir=ci-go ;;
-            parity) image_dir=ci-parity ;;
-            *) echo "unknown CI image: $IMAGE" >&2; exit 1 ;;
-          esac
-          # shellcheck source=/dev/null # image_dir comes from the closed case above.
-          source "automation/images/$image_dir/metadata.env"
+          source automation/images/ci-go/metadata.env
           ref="$REGISTRY/$IMAGE_NAME:$IMAGE_TAG-${GITHUB_SHA:0:12}"
           ./automation/ci/build-ci-image.sh "$IMAGE"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"

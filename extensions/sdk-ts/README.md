@@ -42,8 +42,8 @@ the pin is compared with the build and not with the release.
 `pi-pin.d.ts` imports Pi's other dependencies (`typebox`,
 `@earendil-works/pi-mcp`, the provider SDKs) by name, and the compiler resolves
 them from this package's directory. The package therefore declares them as peer
-dependencies, at the versions the pinned Pi packages declare
-(`make vendor-sdk-ts-pin-declarations` writes the list). npm 7 and later and
+dependencies, at the versions the pinned Pi packages
+declare. npm 7 and later and
 pnpm install peer dependencies by themselves. They are packages Pi's own install
 already brings, at the same versions while the pin equals the release, so the
 install then adds nothing.

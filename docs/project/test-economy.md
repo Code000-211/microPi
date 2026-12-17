@@ -63,7 +63,14 @@ A test earns its CI minutes by catching a bug. Tests are classified by where the
 | D | Nothing: it checks that a type, method or field exists | Delete. The interface ledger proves existence. |
 | E | A rule another test already checks: it adds no statement or branch coverage over the A and B tests and the journeys | Delete. |
 
-`go run ./test/parity/cmd/testprune` finds and verifies the candidates:
+> Removal note: the pruning tooling and ratchet gates this section describes
+> (`testprune`, the journeys coverage profile, `coverdiff`, `mutate`,
+> `make test-provenance`, `make test-expectation-lint`, the pre-flight
+> `test-expectation` rule) were retired with the parity apparatus. This section
+> remains the record of the economy they enforced; `test/testdata-provenance.toml`
+> remains the provenance record.
+
+`go run ./test/parity/cmd/testprune` found and verified the candidates:
 
 - `inventory` classifies every Go test function from mechanical signals (it runs Pi, reads a golden, only reflects, cites Pi). The classes are a starting point for review.
 - `history` lists test files whose expected values changed in a commit that also changed production code of the same directory.

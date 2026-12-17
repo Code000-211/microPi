@@ -76,10 +76,10 @@ type swarmState struct {
 	nextRetryAt       map[string]time.Time
 }
 
-const maxSwarmSettleNudges = 3
+const maxSwarmSettleNudges = 8
 
 // onSwarmBeforeSettle prevents the /swarm coordinator from stopping with a plain text summary
-// after all units finish without calling swarm_collect(synthesis: ...) and passing the Swarm Auditor.
+// before dispatching units or after all units finish without calling swarm_collect(synthesis: ...) and passing the Swarm Auditor.
 // µPi: /goal-level anti-early-stop hardening for /swarm.
 func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.AgentBeforeSettleEvent) (extension.AgentBeforeSettleEventResult, bool) {
 	if evt == nil || evt.Outcome != extension.AgentActivityCompleted {
@@ -92,7 +92,7 @@ func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.Agent
 	}
 	units := c.swarm.board.Units
 	pending, running, done, failed := countSwarmUnits(units)
-	if len(units) == 0 || pending > 0 || running > 0 || c.swarm.settleNudges >= maxSwarmSettleNudges {
+	if pending > 0 || running > 0 || c.swarm.settleNudges >= maxSwarmSettleNudges {
 		c.mu.Unlock()
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
@@ -107,9 +107,12 @@ func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.Agent
 	var msg strings.Builder
 	fmt.Fprintf(&msg, "[/swarm continuation — check %d/%d]\n", nudgeNum, maxSwarmSettleNudges)
 	fmt.Fprintf(&msg, "The /swarm run is NOT complete yet because swarm_collect(synthesis: ...) has not passed the independent Swarm Auditor.\nOriginal Objective (immutable): %s\n", origObj)
-	if failed > 0 {
+	switch {
+	case len(units) == 0:
+		msg.WriteString("Status: 0 work units have been dispatched yet. Call swarm_dispatch now to launch parallel workers for the Original Objective instead of stopping with prose.")
+	case failed > 0:
 		fmt.Fprintf(&msg, "Status: %d done, %d failed. Resolve or re-dispatch the failed unit(s) first, then call swarm_collect(synthesis: ...).", done, failed)
-	} else {
+	default:
 		fmt.Fprintf(&msg, "Status: all %d unit(s) finished (%d done, 0 failed). Call swarm_collect now with your full synthesis markdown so the independent Swarm Auditor can verify completeness and conclude the swarm.", len(units), done)
 	}
 

@@ -611,3 +611,12 @@ func SearchProject(ctx context.Context, cwd, query string, limit int, wait time.
 	}
 	return hits, true
 }
+
+// WarmProjectSearch ensures µPi's background docsearch index for cwd is started without blocking.
+// µPi: lets microPi-Desktop warm the index as soon as a workspace is opened.
+func WarmProjectSearch(cwd string) {
+	if docsearch.IsDisabled() || cwd == "" {
+		return
+	}
+	_ = docsearch.OpenProject(cwd)
+}

@@ -404,3 +404,19 @@ func TestCompactionDisableMaxContextCapLayerMergeAndClone(t *testing.T) {
 		})
 	}
 }
+
+// µPi: guards compaction.maxContextPercent (1..100) parsing, range validation, and clearing the implicit 128k cap.
+func TestCompactionMaxContextPercentSetting(t *testing.T) {
+	sm := settingsManagerOf(t, `{"compaction":{"maxContextPercent":80}}`)
+	if gotPct, err := sm.GetCompactionMaxContextPercent(); err != nil || gotPct != 80 {
+		t.Fatalf("GetCompactionMaxContextPercent() = %d, %v; want 80", gotPct, err)
+	}
+	if gotCap, err := sm.GetCompactionMaxContextTokens(); err != nil || gotCap != 0 {
+		t.Fatalf("GetCompactionMaxContextTokens() = %d, %v; want 0 when maxContextPercent is set", gotCap, err)
+	}
+	for _, invalid := range []string{`{"compaction":{"maxContextPercent":0}}`, `{"compaction":{"maxContextPercent":101}}`, `{"compaction":{"maxContextPercent":50.5}}`} {
+		if _, err := settingsManagerOf(t, invalid).GetCompactionMaxContextPercent(); err == nil {
+			t.Fatalf("expected validation error for %s", invalid)
+		}
+	}
+}

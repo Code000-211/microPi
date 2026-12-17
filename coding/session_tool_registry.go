@@ -326,6 +326,8 @@ func createSessionToolRegistry(services *AgentSessionServices, opts SessionOptio
 		if opts.BaseToolsOverride == nil {
 			toolsOpts := tools.ToolsOptionsFromSettings(services.Settings(), filepath.Join(services.AgentDir(), "bin"))
 			toolsOpts.BackgroundJobs = opts.BackgroundJobs
+			// µPi: the session's hub agent ID so background jobs and wait scopes carry the spawning agent ('Hardened wait' D1).
+			toolsOpts.HubAgentID = opts.HubAgentID
 			toolsOpts.Remote = opts.Remote
 			toolsOpts.Tracker = opts.fileTracker
 			// µPi: always wire BackgroundChecks; M3a tools dynamically gate Checks on !remote.Active()

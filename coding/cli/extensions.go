@@ -336,11 +336,22 @@ func flushExtensionHostRegistrations(host *subprocess.Host, registry *coding.Mod
 	if host == nil || registry == nil {
 		return nil
 	}
+	return flushExtensionRuntimeRegistrations(host.Runtime(), registry)
+}
+
+// µPi: flushExtensionRuntimeRegistrations binds provider/native-provider/virtual-model actions on an extension runtime
+// (whether owned by a subprocess host or by in-process built-in/program extensions) and flushes queued registrations.
+func flushExtensionRuntimeRegistrations(runtime *extension.ExtensionRuntime, registry *coding.ModelRegistry) []codingagent.AgentSessionRuntimeDiagnostic {
+	if runtime == nil || registry == nil {
+		return nil
+	}
 	var diagnostics []codingagent.AgentSessionRuntimeDiagnostic
-	runtime := host.Runtime()
 	actions := runtime.BoundProviderActions()
 	if actions.RegisterProvider == nil {
 		actions.RegisterProvider = registry.RegisterExtensionProvider
+	}
+	if actions.RegisterNativeProviderCarrier == nil {
+		actions.RegisterNativeProviderCarrier = registry.RegisterNativeProvider
 	}
 	if actions.UnregisterProvider == nil {
 		actions.UnregisterProvider = registry.UnregisterProvider

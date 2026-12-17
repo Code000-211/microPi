@@ -16,6 +16,7 @@ type AskQuestionOption struct {
 type AskQuestionItem struct {
 	ID           string              `json:"id,omitempty"`
 	Question     string              `json:"question"`
+	Context      string              `json:"context,omitempty"`
 	Options      []AskQuestionOption `json:"options"`
 	MultiSelect  bool                `json:"multiSelect,omitempty"`
 	AllowWriteIn bool                `json:"allowWriteIn,omitempty"`
@@ -24,6 +25,7 @@ type AskQuestionItem struct {
 // AskQuestionsRequest is a batch of one or more structured questions.
 type AskQuestionsRequest struct {
 	Title     string            `json:"title,omitempty"`
+	Context   string            `json:"context,omitempty"`
 	Questions []AskQuestionItem `json:"questions"`
 	TimeoutMs *float64          `json:"timeoutMs,omitempty"`
 }

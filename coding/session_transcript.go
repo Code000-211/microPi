@@ -320,6 +320,9 @@ func (s *Session) effectiveToolResultPruningSettings() compaction.ToolResultPrun
 	if maxCtx, err := s.SettingsManager().GetCompactionMaxContextTokens(model); err == nil {
 		compCfg.MaxContextTokens = maxCtx
 	}
+	if maxPct, err := s.SettingsManager().GetCompactionMaxContextPercent(model); err == nil {
+		compCfg.MaxContextPercent = maxPct
+	}
 	return compaction.EffectiveToolResultPruningSettings(pruning, triggerExplicit, keepRecentExplicit, model, compCfg)
 }
 

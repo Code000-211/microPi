@@ -158,9 +158,10 @@ type branchSummaryWire struct {
 type CompactionSettingsJSON struct {
 	Enabled *bool `json:"enabled,omitempty"`
 	// ReserveTokens and KeepRecentTokens retain JavaScript numbers until getter validation, including zero, fractions, and non-finite runtime overrides.
-	ReserveTokens    *float64 `json:"reserveTokens,omitempty"`
-	KeepRecentTokens *float64 `json:"keepRecentTokens,omitempty"`
-	MaxContextTokens *float64 `json:"maxContextTokens,omitempty"`
+	ReserveTokens     *float64 `json:"reserveTokens,omitempty"`
+	KeepRecentTokens  *float64 `json:"keepRecentTokens,omitempty"`
+	MaxContextTokens  *float64 `json:"maxContextTokens,omitempty"`
+	MaxContextPercent *float64 `json:"maxContextPercent,omitempty"`
 	// µPi: DisableMaxContextCap removes the default 128k maxContextTokens cap ("model window") without setting reserveTokens, preserving summary window scaling.
 	DisableMaxContextCap     *bool `json:"disableMaxContextCap,omitempty"`
 	disableMaxContextCapNull bool
@@ -831,6 +832,7 @@ func cloneCompactionSettings(v *CompactionSettingsJSON) *CompactionSettingsJSON 
 		ReserveTokens:            cloneFloatPtr(v.ReserveTokens),
 		KeepRecentTokens:         cloneFloatPtr(v.KeepRecentTokens),
 		MaxContextTokens:         cloneFloatPtr(v.MaxContextTokens),
+		MaxContextPercent:        cloneFloatPtr(v.MaxContextPercent),
 		DisableMaxContextCap:     cloneBoolPtr(v.DisableMaxContextCap),
 		disableMaxContextCapNull: v.disableMaxContextCapNull,
 	}
@@ -2274,6 +2276,15 @@ func (sm *SettingsManager) GetCompactionMaxContextTokens(model ...*ai.Model) (in
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return getCompactionMaxContextTokens(sm.merged.Compaction, provider, id)
+}
+
+// GetCompactionMaxContextPercent resolves compaction.maxContextPercent (1..100, or 0 when unset).
+// µPi: percentage-based compaction threshold relative to the active model's context window.
+func (sm *SettingsManager) GetCompactionMaxContextPercent(model ...*ai.Model) (int, error) {
+	provider, id := compactionModelKey(model)
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return getCompactionMaxContextPercent(sm.merged.Compaction, provider, id)
 }
 
 // GetCompactionEnabled returns the global compaction toggle independently of model token validation.
@@ -4319,6 +4330,7 @@ func mergeSettings(global, project Settings) Settings {
 		mergeCompactionNumber(&m.Compaction.ReserveTokens, m.Compaction.extra, "reserveTokens", project.Compaction.ReserveTokens, project.Compaction.extra)
 		mergeCompactionNumber(&m.Compaction.KeepRecentTokens, m.Compaction.extra, "keepRecentTokens", project.Compaction.KeepRecentTokens, project.Compaction.extra)
 		mergeCompactionNumber(&m.Compaction.MaxContextTokens, m.Compaction.extra, "maxContextTokens", project.Compaction.MaxContextTokens, project.Compaction.extra)
+		mergeCompactionNumber(&m.Compaction.MaxContextPercent, m.Compaction.extra, "maxContextPercent", project.Compaction.MaxContextPercent, project.Compaction.extra)
 		// µPi: merge disableMaxContextCap with null-override support and cross-layer precedence over inherited global maxContextTokens.
 		switch {
 		case project.Compaction.DisableMaxContextCap != nil:

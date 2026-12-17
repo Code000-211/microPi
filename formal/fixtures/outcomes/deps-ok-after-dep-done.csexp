@@ -1,0 +1,11 @@
+(
+  result
+  (
+    claim
+    deps-ok-after-dep-done
+  )
+  (
+    outcome
+    true
+  )
+)

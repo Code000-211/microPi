@@ -773,7 +773,8 @@ type InteractiveMode struct {
 	activeSelectorToken   *int
 	activeSelectorDispose func()
 	// jobHub is the job hub while it is shown (interactive-mode.ts jobHub). Owner loop only.
-	jobHub *JobHubComponent
+	jobHub     *JobHubComponent
+	jobHubDock *JobHubDockComponent
 	// reloadTailInput holds the keys the owner loop took after the last awaited step of a /reload had completed (awaitReloadStep). The input loop dispatches them to the editor in order before any chunk routed later. Owner loop only.
 	reloadTailInput [][]byte
 }

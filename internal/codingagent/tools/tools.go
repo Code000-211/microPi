@@ -191,9 +191,12 @@ type BashToolOptions struct {
 	// SpawnHook adjusts the command, working directory or environment before execution.
 	SpawnHook      BashSpawnHook
 	BackgroundJobs *jobs.Manager
-	Remote         *remote.Manager
-	Tracker        *filetracking.Tracker
-	Checks         *checks.BackgroundChecks
+	// OwnerAgentID is the hub agent ID of the agent this tool belongs to: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: moveToBackground records it as JobSpec.ParentID so wait can scope jobs per agent; 'Hardened wait' D1.
+	OwnerAgentID string
+	Remote       *remote.Manager
+	Tracker      *filetracking.Tracker
+	Checks       *checks.BackgroundChecks
 	// EditToolActive is BashTool.EditToolActive (µPi: microPi's editToolActive).
 	EditToolActive func() bool
 	// ShellState is BashTool.ShellState (µPi: lightweight shell-state persistence).
@@ -205,6 +208,9 @@ type BashToolOptions struct {
 // WaitToolOptions configures the wait tool.
 type WaitToolOptions struct {
 	BackgroundJobs *jobs.Manager
+	// AgentID is the hub agent ID of the session this tool belongs to: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: S3 of 'Hardened wait' computes the per-call wait scope from it; plumbing only for now.
+	AgentID string
 }
 
 // PowerShellToolOptions is upstream's PowerShellToolOptions: the operations, session-environment and spawn-hook options of BashToolOptions.
@@ -260,9 +266,12 @@ type ToolsOptions struct {
 	ProjectSearch  *ProjectSearchToolOptions
 	Wait           *WaitToolOptions
 	BackgroundJobs *jobs.Manager
-	Remote         *remote.Manager
-	Tracker        *filetracking.Tracker
-	Checks         *checks.BackgroundChecks
+	// HubAgentID is the hub agent ID of the session's tools: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: injected into the bash and wait tools so background jobs and wait scopes carry the spawning agent; 'Hardened wait' D1.
+	HubAgentID string
+	Remote     *remote.Manager
+	Tracker    *filetracking.Tracker
+	Checks     *checks.BackgroundChecks
 	// ShellState persists bash state across foreground calls in a session (µPi: nil by default).
 	ShellState *ShellState
 	// PTY enables interactive tty mode on bash when non-nil (µPi: nil by default for PiG parity).
@@ -309,6 +318,7 @@ func CreateBashTool(cwd string, options *BashToolOptions) *BashTool {
 		CWD: cwd, Operations: o.Operations, Settings: settings, CommandPrefix: o.CommandPrefix, BinDir: o.BinDir,
 		HideSessionEnvironment: o.ExposeSessionEnvironment != nil && !*o.ExposeSessionEnvironment, SpawnHook: o.SpawnHook,
 		BackgroundJobs: o.BackgroundJobs,
+		OwnerAgentID:   o.OwnerAgentID,
 		Remote:         o.Remote,
 		Tracker:        o.Tracker,
 		Checks:         o.Checks,
@@ -369,7 +379,7 @@ func CreateProjectSearchTool(cwd string, _ *ProjectSearchToolOptions) *ProjectSe
 // CreateWaitTool creates the wait tool.
 func CreateWaitTool(options *WaitToolOptions) *WaitTool {
 	o := orEmpty(options)
-	return &WaitTool{BackgroundJobs: o.BackgroundJobs}
+	return &WaitTool{BackgroundJobs: o.BackgroundJobs, AgentID: o.AgentID}
 }
 
 // withOption is a copy of the options with set applied, so the built-in sets can inject ToolsOptions.BinDir without changing the caller's options.
@@ -393,6 +403,9 @@ func CreateTool(name, cwd string, options *ToolsOptions) (agent.AgentTool, error
 			b.BinDir = o.BinDir
 			if b.BackgroundJobs == nil {
 				b.BackgroundJobs = o.BackgroundJobs
+			}
+			if b.OwnerAgentID == "" {
+				b.OwnerAgentID = o.HubAgentID
 			}
 			if b.ShellState == nil {
 				b.ShellState = o.ShellState
@@ -419,6 +432,9 @@ func CreateTool(name, cwd string, options *ToolsOptions) (agent.AgentTool, error
 		return CreateWaitTool(withOption(o.Wait, func(w *WaitToolOptions) {
 			if w.BackgroundJobs == nil {
 				w.BackgroundJobs = o.BackgroundJobs
+			}
+			if w.AgentID == "" {
+				w.AgentID = o.HubAgentID
 			}
 		})), nil
 	}
@@ -483,6 +499,9 @@ func CreateCodingTools(cwd string, options *ToolsOptions) []agent.AgentTool {
 			if b.BackgroundJobs == nil {
 				b.BackgroundJobs = o.BackgroundJobs
 			}
+			if b.OwnerAgentID == "" {
+				b.OwnerAgentID = o.HubAgentID
+			}
 			if b.Tracker == nil {
 				b.Tracker = tracker
 			}
@@ -517,6 +536,9 @@ func CreateCodingTools(cwd string, options *ToolsOptions) []agent.AgentTool {
 		CreateWaitTool(withOption(o.Wait, func(w *WaitToolOptions) {
 			if w.BackgroundJobs == nil {
 				w.BackgroundJobs = o.BackgroundJobs
+			}
+			if w.AgentID == "" {
+				w.AgentID = o.HubAgentID
 			}
 		})),
 	}

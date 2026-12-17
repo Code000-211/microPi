@@ -56,6 +56,9 @@ type shellToolConfig struct {
 	// spawnHook adjusts the command, working directory and environment before the shell runs (upstream options.spawnHook).
 	spawnHook      BashSpawnHook
 	backgroundJobs *jobs.Manager
+	// ownerAgentID is the hub agent ID of the agent this tool belongs to: "" for the root session, a subagent's instance ID otherwise.
+	// µPi: moveToBackground records it as JobSpec.ParentID so wait can scope jobs per agent ('Hardened wait' D1).
+	ownerAgentID string
 	// autoBackgroundSeconds is microPi's autoBackgroundSeconds: after how long a command goes on in the background
 	// when backgroundJobs is set; 0 only when the call asks.
 	autoBackgroundSeconds float64
@@ -254,10 +257,13 @@ func refuseOrWatch(command string, cfg shellToolConfig, background bool) ([]File
 // job ends (as wait does): what a fixed sleep before a look at a job's progress waits for. It returns the note to put
 // before the command's output: how long it slept, and the report of the jobs that ended, which the call gives rather
 // than a message after it.
-func sleepUntilJobEnds(ctx context.Context, backgroundJobs *jobs.Manager, seconds float64) (string, error) {
+func sleepUntilJobEnds(ctx context.Context, backgroundJobs *jobs.Manager, ownerAgentID string, seconds float64) (string, error) {
 	start := time.Now()
 	// µPi: atomically wait and claim unreported completions so JobReporter cannot steal them.
-	outcome, ended := backgroundJobs.WaitAndTakeUnreported(ctx, time.Duration(seconds*float64(time.Second)), jobs.ReportedBash)
+	// µPi: 'Hardened wait' N5: claims are audience-bound (owner) so a subagent's sleep-prefixed
+	// command can no longer claim another agent's scoped report; root ("") keeps the legacy
+	// hub-wide claim. The wake remains hub-wide legacy (empty scope); scoping sleeps is out of S3 scope.
+	outcome, ended := backgroundJobs.WaitAndTakeUnreportedScoped(ctx, time.Duration(seconds*float64(time.Second)), jobs.ReportedBash, ownerAgentID, nil)
 	if len(ended) > 0 {
 		slept := strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64)
 		return "[The sleep of " + jsNumber(seconds) + " s ended after " + slept + " s: a background job ended.]\n" + jobs.FormatJobReport(ended) + "\n\n", nil
@@ -360,7 +366,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	sleptNote := ""
 	if cfg.backgroundJobs != nil && !background && len(cfg.backgroundJobs.Running()) > 0 {
 		if seconds, rest, ok := leadingSleep(command); ok && seconds > maxFixedSleepSeconds && seconds <= cfg.autoBackgroundSeconds {
-			note, err := sleepUntilJobEnds(ctx, cfg.backgroundJobs, seconds)
+			note, err := sleepUntilJobEnds(ctx, cfg.backgroundJobs, cfg.ownerAgentID, seconds)
 			if err != nil {
 				return shellToolError(err.Error()), nil
 			}
@@ -579,8 +585,15 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		doneCh <- shellExecDone{result: result, stateDump: stateDump, err: err}
 	}()
 
+	// µPi: register this foreground shell call so an incoming steering message moves it
+	// to the background immediately instead of blocking steering delivery or killing the process.
+	bgCh, unregisterBg := cfg.backgroundJobs.RegisterForeground(cfg.ownerAgentID)
+	defer unregisterBg()
+
 	var timer <-chan time.Time
 	spawnedCh := (<-chan struct{})(spawned)
+	isSpawned := false
+	bgRequested := false
 	for {
 		select {
 		case done := <-doneCh:
@@ -592,9 +605,29 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 			return finish(done.result, done.stateDump, done.err, startedAt)
 		case <-spawnedCh:
 			spawnedCh = nil
+			isSpawned = true
+			if bgRequested {
+				backgrounded.Store(true)
+				return moveToBackground(moveToBackgroundParams{
+					cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
+					updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
+					background: background, timeout: p.Timeout, after: after, steered: true,
+				}), nil
+			}
 			t := time.NewTimer(time.Duration(after * float64(time.Second)))
 			defer t.Stop()
 			timer = t.C
+		case <-bgCh:
+			bgCh = nil
+			bgRequested = true
+			if isSpawned {
+				backgrounded.Store(true)
+				return moveToBackground(moveToBackgroundParams{
+					cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
+					updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
+					background: background, timeout: p.Timeout, after: after, steered: true,
+				}), nil
+			}
 		case <-timer:
 			backgrounded.Store(true)
 			return moveToBackground(moveToBackgroundParams{
@@ -627,6 +660,7 @@ type moveToBackgroundParams struct {
 	background      bool
 	timeout         *float64
 	after           float64
+	steered         bool
 }
 
 // moveToBackground is microPi's moveToBackground: a command still running at its time to go to the background is kept
@@ -644,6 +678,8 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 		OutputFile: file,
 		Output:     func() string { return output.Snapshot(false).Content },
 		Kill:       p.kill,
+		// µPi: a job spawned by a subagent belongs to that agent ('Hardened wait' D1); root sessions keep "".
+		ParentID: p.cfg.ownerAgentID,
 	}, time.Now())
 	go func() {
 		done := <-p.done
@@ -684,6 +720,8 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 	switch {
 	case p.background:
 		status = "Started in the background as job " + id + stop + "."
+	case p.steered:
+		status = "Steering message received while command was running: " + MovedToBackgroundNote + " " + id + stop + ", not stopped."
 	case atTimeout:
 		status = "Command still running at its timeout of " + jsNumber(*p.timeout) + " seconds: " + MovedToBackgroundNote + " " + id + stop + ", not stopped."
 	default:

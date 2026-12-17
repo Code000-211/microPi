@@ -221,6 +221,13 @@ func (h *JobHubComponent) selectIndex(list []hubRow, i int) {
 // HandleInput implements tui.InputHandler.
 func (h *JobHubComponent) HandleInput(data string) {
 	kb := tui.GetTUIKeybindings()
+	// µPi: pressing the hub keybinding (default Alt+J) while open minimizes back to the bottom dock.
+	if kb.Matches(data, string(AppJobsHub)) {
+		if h.options.OnClose != nil {
+			h.options.OnClose()
+		}
+		return
+	}
 	list := h.listRows()
 	job, ok := h.current(list)
 
@@ -245,13 +252,7 @@ func (h *JobHubComponent) HandleInput(data string) {
 				h.msgInput = string(r[:len(r)-1])
 			}
 		default:
-			cleaned := stripBracketedPaste(data)
-			cleaned = strings.ReplaceAll(cleaned, "\r\n", " ")
-			cleaned = strings.ReplaceAll(cleaned, "\n", " ")
-			cleaned = strings.ReplaceAll(cleaned, "\r", " ")
-			if len(cleaned) > 0 && cleaned[0] >= 0x20 && cleaned[0] != 0x7f {
-				h.msgInput += cleaned
-			} else {
+			if !h.appendMessageChars(data) {
 				return
 			}
 		}
@@ -260,7 +261,48 @@ func (h *JobHubComponent) HandleInput(data string) {
 	}
 
 	if h.showOutput {
-		page := max(1, h.rows()-4)
+		page := max(1, h.rows()-5)
+		// µPi: when viewing an active subagent's chat, accept direct chat typing right in the view.
+		if ok && job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal() {
+			switch {
+			case kb.Matches(data, tui.KBSelectCancel):
+				if h.msgInput != "" {
+					h.msgInput = ""
+				} else {
+					h.showOutput, h.outputScroll, h.msgNotice = false, 0, ""
+				}
+			case kb.Matches(data, tui.KBSelectConfirm):
+				text := strings.TrimSpace(h.msgInput)
+				h.msgInput = ""
+				if text != "" {
+					if _, err := h.jobs.SendMessage(jobs.RootAgentID, job.ID, text); err != nil {
+						h.msgNotice = "send failed: " + err.Error()
+					} else {
+						h.msgNotice = "sent to " + job.ID
+						h.outputScroll = 0
+					}
+				}
+			case kb.Matches(data, tui.KBEditorDeleteCharBack) || tui.MatchesKeyID(data, "backspace"):
+				if len(h.msgInput) > 0 {
+					r := []rune(h.msgInput)
+					h.msgInput = string(r[:len(r)-1])
+				}
+			case kb.Matches(data, tui.KBSelectUp):
+				h.outputScroll++
+			case kb.Matches(data, tui.KBSelectDown):
+				h.outputScroll = max(0, h.outputScroll-1)
+			case kb.Matches(data, tui.KBSelectPageUp):
+				h.outputScroll += page
+			case kb.Matches(data, tui.KBSelectPageDown):
+				h.outputScroll = max(0, h.outputScroll-page)
+			default:
+				if !h.appendMessageChars(data) {
+					return
+				}
+			}
+			h.requestRender()
+			return
+		}
 		switch {
 		case kb.Matches(data, tui.KBSelectCancel) || kb.Matches(data, tui.KBSelectConfirm):
 			h.showOutput, h.outputScroll = false, 0
@@ -274,11 +316,6 @@ func (h *JobHubComponent) HandleInput(data string) {
 			h.outputScroll = max(0, h.outputScroll-page)
 		case kb.Matches(data, string(AppJobsStop)) && ok && !job.Status.IsTerminal():
 			h.jobs.Kill(job.ID)
-		case kb.Matches(data, string(AppJobsMessage)) && ok && job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal():
-			h.showOutput = false
-			h.composingMsg = true
-			h.msgTargetID = job.ID
-			h.msgInput = ""
 		default:
 			return
 		}
@@ -298,7 +335,7 @@ func (h *JobHubComponent) HandleInput(data string) {
 	case kb.Matches(data, tui.KBSelectDown) || kb.Matches(data, string(AppJobsDown)):
 		h.selectIndex(list, h.selected+1)
 	case kb.Matches(data, tui.KBSelectConfirm) && ok:
-		h.showOutput, h.outputScroll = true, 0
+		h.showOutput, h.outputScroll, h.msgInput = true, 0, ""
 	case kb.Matches(data, string(AppJobsStop)) && ok && !job.Status.IsTerminal():
 		h.jobs.Kill(job.ID)
 	case kb.Matches(data, string(AppJobsMessage)) && ok && job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal():
@@ -309,6 +346,18 @@ func (h *JobHubComponent) HandleInput(data string) {
 		return
 	}
 	h.requestRender()
+}
+
+func (h *JobHubComponent) appendMessageChars(data string) bool {
+	cleaned := stripBracketedPaste(data)
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\r", " ")
+	if len(cleaned) > 0 && cleaned[0] >= 0x20 && cleaned[0] != 0x7f {
+		h.msgInput += cleaned
+		return true
+	}
+	return false
 }
 
 // Render implements tui.Component.
@@ -491,20 +540,51 @@ func (h *JobHubComponent) Render(width int) []string {
 }
 
 func (h *JobHubComponent) renderOutput(t *tui.Theme, job jobs.Job, width, rows int) []string {
+	directChat := job.EffectiveKind() == jobs.KindSubagent && !job.Status.IsTerminal()
+	chromeRows := 4
+	if directChat {
+		chromeRows = 5
+	}
 	output := jobOutputLines(h.jobs.Output(job.ID))
-	room := max(1, rows-4)
+	room := max(1, rows-chromeRows)
 	h.outputScroll = min(h.outputScroll, max(0, len(output)-room))
 	end := len(output) - h.outputScroll
 	shown := output[max(0, end-room):end]
 	rule := t.Fg("border", strings.Repeat("─", max(0, width)))
-	lines := []string{rule, jobHubPadded(t.Bold(job.ID)+"  "+t.Fg("muted", oneLineCommand(job.Command)), width)}
+	header := t.Bold(job.ID) + "  " + t.Fg("muted", oneLineCommand(job.Command))
+	if directChat && job.Role != "" {
+		header = t.Bold(job.ID) + " " + t.Fg("accent", "· "+job.Role) + "  " + t.Fg("muted", oneLineCommand(job.Command))
+	}
+	lines := []string{rule, jobHubPadded(header, width)}
 	for _, line := range shown {
 		lines = append(lines, jobHubPadded(t.Fg("toolOutput", line), width))
 	}
-	for len(lines) < rows-2 {
+	targetBodyLines := rows - 2
+	if directChat {
+		targetBodyLines = rows - 3
+	}
+	for len(lines) < targetBodyLines {
 		lines = append(lines, "")
 	}
 	lines = append(lines, rule)
+	if directChat {
+		prompt := t.Fg("accent", job.ID+" ❯ ") + h.msgInput + "█"
+		lines = append(lines, jobHubPadded(prompt, width))
+		sep := t.Fg("muted", " · ")
+		position := ""
+		if h.outputScroll > 0 {
+			position = t.Fg("muted", fmt.Sprintf("%d lines above the end · ", h.outputScroll))
+		}
+		notice := ""
+		if h.msgNotice != "" {
+			notice = t.Fg("accent", h.msgNotice) + sep
+		}
+		hints := tui.RawKeyHint("↑↓ pgup pgdn", "scroll") + sep +
+			tui.KeyHint(tui.ActionKeyText(tui.KBSelectConfirm), "send") + sep +
+			tui.KeyHint(tui.ActionKeyText(tui.KBSelectCancel), "back") + sep +
+			tui.KeyHint(tui.ActionKeyText(string(AppJobsHub)), "minimize")
+		return append(lines, jobHubPadded(notice+position+hints, width))
+	}
 	position := ""
 	if h.outputScroll > 0 {
 		position = t.Fg("muted", fmt.Sprintf("%d lines above the end · ", h.outputScroll))
@@ -522,6 +602,84 @@ func (h *JobHubComponent) Dispose() {
 		close(h.stop)
 		h.unsubscribe()
 	})
+}
+
+// JobHubDockComponent renders the minimized single-line Hub dock directly below the TUI footer
+// whenever at least one background job or subagent exists in the session and the hub is minimized.
+// µPi: minimized bottom hub dock below the status bar.
+type JobHubDockComponent struct {
+	jobs       *jobs.Manager
+	hubKey     func() string
+	isExpanded func() bool
+}
+
+// NewJobHubDockComponent creates a minimized bottom dock bar backed by mgr.
+func NewJobHubDockComponent(mgr *jobs.Manager, hubKey func() string, isExpanded func() bool) *JobHubDockComponent {
+	return &JobHubDockComponent{jobs: mgr, hubKey: hubKey, isExpanded: isExpanded}
+}
+
+// Invalidate implements tui.Component.
+func (d *JobHubDockComponent) Invalidate() {}
+
+// Render implements tui.Component. Returns nil when no jobs/subagents exist or when the hub is expanded.
+func (d *JobHubDockComponent) Render(width int) []string {
+	if d == nil || d.jobs == nil || width <= 0 {
+		return nil
+	}
+	if d.isExpanded != nil && d.isExpanded() {
+		return nil
+	}
+	list := d.jobs.List()
+	if len(list) == 0 {
+		return nil
+	}
+	slices.Reverse(list)
+	t := tui.ActiveTheme()
+	var parts []string
+	parts = append(parts, t.Fg("accent", "▲ HUB"))
+	const maxItems = 4
+	for i, j := range list {
+		if i >= maxItems {
+			parts = append(parts, t.Fg("muted", fmt.Sprintf("+%d more", len(list)-maxItems)))
+			break
+		}
+		style := jobStatusStyles[j.Status]
+		if style.color == "" {
+			style = jobStatusStyle{mark: "?", color: "muted"}
+		}
+		label := oneLineCommand(j.Command)
+		if j.EffectiveKind() == jobs.KindSubagent {
+			if j.Role != "" {
+				label = j.Role
+			} else if j.AgentType != "" {
+				label = j.AgentType
+			}
+		}
+		if len([]rune(label)) > 18 {
+			label = string([]rune(label)[:17]) + "…"
+		}
+		parts = append(parts, fmt.Sprintf("%s %s %s", t.Fg(style.color, style.mark), j.ID, t.Fg("muted", label)))
+	}
+	keyText := ""
+	if d.hubKey != nil {
+		keyText = d.hubKey()
+	}
+	right := ""
+	if keyText != "" {
+		right = t.Fg("dim", "("+keyText+" expand)")
+	}
+	left := strings.Join(parts, "  ")
+	if right == "" {
+		return []string{jobHubPadded(left, width)}
+	}
+	rightW := widthx.VisibleWidth(right)
+	leftBudget := width - rightW - 2
+	if leftBudget <= 8 {
+		return []string{jobHubPadded(left+" "+right, width)}
+	}
+	leftTrunc := widthx.TruncateToWidth(left, leftBudget, "…", false)
+	gap := max(1, width-widthx.VisibleWidth(leftTrunc)-rightW)
+	return []string{jobHubPadded(leftTrunc+strings.Repeat(" ", gap)+right, width)}
 }
 
 // jobStatusText is the footer status text while jobs run or subagents are idle, or "" when none is active.
@@ -563,7 +721,8 @@ func jobStatusText(mgr *jobs.Manager, hubKey string) string {
 	return text
 }
 
-// showJobHub shows the session's background jobs over the whole screen, until Escape.
+// showJobHub opens the session's background job & subagent hub as a bottom split drawer
+// (anchored at the bottom so the main chat stays visible above), until minimized via Alt+J or Escape.
 func (m *InteractiveMode) showJobHub() {
 	if m.jobHub != nil || m.opts.BackgroundJobs == nil || m.tuiInst == nil {
 		return
@@ -571,7 +730,10 @@ func (m *InteractiveMode) showJobHub() {
 	var handle *tui.OverlayHandle
 	var hub *JobHubComponent
 	hub = NewJobHubComponent(m.opts.BackgroundJobs, JobHubOptions{
-		Rows:          m.tuiInst.Height,
+		Rows: func() int {
+			// µPi: bottom split drawer takes ~55% of terminal height so root chat stays visible above.
+			return max(10, m.tuiInst.Height()*55/100)
+		},
 		RequestRender: m.requestRender,
 		OnClose: func() {
 			hub.Dispose()
@@ -584,11 +746,29 @@ func (m *InteractiveMode) showJobHub() {
 	})
 	m.jobHub = hub
 	handle = m.tuiInst.ShowOverlay(hub, tui.OverlaySpec{
-		Anchor:    "top-left",
+		Anchor:    "bottom-left",
 		Width:     &tui.OverlayValue{Value: 100, Percent: true},
-		MaxHeight: &tui.OverlayValue{Value: 100, Percent: true},
+		MaxHeight: &tui.OverlayValue{Value: 55, Percent: true},
 	}.Options())
 	m.requestRender()
+}
+
+// jobHubDockComponent returns the minimized bottom Hub dock component mounted below the footer.
+// µPi: renders below m.statusLine as soon as any background job or subagent exists.
+func (m *InteractiveMode) jobHubDockComponent() tui.Component {
+	if m.jobHubDock == nil {
+		m.jobHubDock = NewJobHubDockComponent(
+			m.opts.BackgroundJobs,
+			func() string {
+				if m.keybindings != nil {
+					return m.keybindings.KeyText(string(AppJobsHub))
+				}
+				return "alt+j"
+			},
+			func() bool { return m.jobHub != nil },
+		)
+	}
+	return m.jobHubDock
 }
 
 // subscribeJobStatus keeps the footer's running-jobs status current, until the mode stops.

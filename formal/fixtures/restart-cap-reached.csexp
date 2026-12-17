@@ -1,0 +1,25 @@
+(
+  claim
+  restart-cap-reached
+  (
+    initial
+    (
+      Watchdog
+      :restartCount
+      3
+    )
+  )
+  (
+    event
+    (
+      restartCapReached
+    )
+  )
+  (
+    expected
+    (
+      outcome
+      true
+    )
+  )
+)

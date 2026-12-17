@@ -14,12 +14,13 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "ask_question",
 		Label:         "ask_question",
-		Description:   "Ask the user one or more structured multiple-choice questions with optional multi-select, recommended badges, and a built-in write-in 'Other' input. Use to clarify underspecified requirements, resolve design decisions, or escalate conflicts.",
-		PromptSnippet: "Ask the user structured multiple-choice questions (with built-in write-in 'Other' and Skip).",
+		Description:   "Ask the user one or more structured multiple-choice questions with optional context, multi-select, recommended badges, and a built-in write-in 'Other' input. Use context to summarize relevant findings, affected files, or trade-offs so the user can decide without scrolling back.",
+		PromptSnippet: "Ask the user structured multiple-choice questions (with optional context, write-in 'Other', and Skip).",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"title": { "type": "string", "description": "Optional short dialog title." },
+				"context": { "type": "string", "description": "Optional background context, findings, affected files, or trade-offs shown above the questions." },
 				"questions": {
 					"type": "array",
 					"minItems": 1,
@@ -28,6 +29,7 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 						"properties": {
 							"id": { "type": "string", "description": "Optional question identifier." },
 							"question": { "type": "string", "description": "Question text." },
+							"context": { "type": "string", "description": "Optional per-question context shown directly above this question." },
 							"is_multi_select": { "type": "boolean", "description": "Allow selecting multiple options." },
 							"options": {
 								"type": "array",
@@ -53,9 +55,11 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var input struct {
 				Title     string `json:"title"`
+				Context   string `json:"context"`
 				Questions []struct {
 					ID            string `json:"id"`
 					Question      string `json:"question"`
+					Context       string `json:"context"`
 					IsMultiSelect bool   `json:"is_multi_select"`
 					MultiSelect   bool   `json:"multiSelect"`
 					Options       []any  `json:"options"`
@@ -70,6 +74,7 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 
 			req := extension.AskQuestionsRequest{
 				Title:     strings.TrimSpace(input.Title),
+				Context:   strings.TrimSpace(input.Context),
 				Questions: make([]extension.AskQuestionItem, 0, len(input.Questions)),
 			}
 			for i, q := range input.Questions {
@@ -84,6 +89,7 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 				req.Questions = append(req.Questions, extension.AskQuestionItem{
 					ID:           id,
 					Question:     strings.TrimSpace(q.Question),
+					Context:      strings.TrimSpace(q.Context),
 					Options:      opts,
 					MultiSelect:  q.IsMultiSelect || q.MultiSelect,
 					AllowWriteIn: true,
@@ -118,34 +124,41 @@ func askQuestionTool(pi extension.API) extension.ToolDefinition {
 	}
 }
 
+func stripRecommendedTag(label string) (string, bool) {
+	const tag = "(recommended)"
+	trimmed := strings.TrimSpace(label)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, tag) {
+		return strings.TrimSpace(trimmed[len(tag):]), true
+	}
+	if strings.HasSuffix(lower, tag) {
+		return strings.TrimSpace(trimmed[:len(trimmed)-len(tag)]), true
+	}
+	return trimmed, false
+}
+
 func parseAskOptions(raw []any) []extension.AskQuestionOption {
 	out := make([]extension.AskQuestionOption, 0, len(raw))
 	for _, item := range raw {
 		switch v := item.(type) {
 		case string:
-			label := strings.TrimSpace(v)
-			if label == "" {
+			clean, rec := stripRecommendedTag(v)
+			if clean == "" {
 				continue
 			}
-			rec := strings.HasPrefix(label, "(Recommended)")
-			clean := strings.TrimSpace(strings.TrimPrefix(label, "(Recommended)"))
 			out = append(out, extension.AskQuestionOption{Label: clean, Recommended: rec})
 		case map[string]any:
 			label, _ := v["label"].(string)
 			desc, _ := v["description"].(string)
 			rec, _ := v["recommended"].(bool)
-			label = strings.TrimSpace(label)
-			if label == "" {
+			clean, hasTag := stripRecommendedTag(label)
+			if clean == "" {
 				continue
 			}
-			if strings.HasPrefix(label, "(Recommended)") {
-				rec = true
-				label = strings.TrimSpace(strings.TrimPrefix(label, "(Recommended)"))
-			}
 			out = append(out, extension.AskQuestionOption{
-				Label:       label,
+				Label:       clean,
 				Description: strings.TrimSpace(desc),
-				Recommended: rec,
+				Recommended: rec || hasTag,
 			})
 		}
 	}

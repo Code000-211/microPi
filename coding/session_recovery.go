@@ -534,6 +534,11 @@ func (s *Session) compactionSettings() (compaction.CompactionSettings, error) {
 	if err != nil {
 		return compaction.CompactionSettings{}, err
 	}
+	// µPi: maxContextPercent caps the threshold as a percentage (1..100) of the active model's context window.
+	maxContextPercent, err := s.SettingsManager().GetCompactionMaxContextPercent(s.Model())
+	if err != nil {
+		return compaction.CompactionSettings{}, err
+	}
 	// µPi (a4146262): the summary's output cap, set or scaled with the summarizer's window (settings-manager.ts getCompactionSettings).
 	summaryMax, scaleSummary, err := s.SettingsManager().GetCompactionSummaryMaxTokens(s.Model())
 	if err != nil {
@@ -544,6 +549,7 @@ func (s *Session) compactionSettings() (compaction.CompactionSettings, error) {
 		ReserveTokens:                 cfg.ReserveTokens,
 		KeepRecentTokens:              cfg.KeepRecentTokens,
 		MaxContextTokens:              maxContext,
+		MaxContextPercent:             maxContextPercent,
 		SummaryMaxTokens:              summaryMax,
 		ScaleSummaryWithContextWindow: scaleSummary,
 	}, nil

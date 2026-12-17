@@ -222,6 +222,12 @@ func GetLastAssistantUsage(entries []codingagent.SessionEntry) *ai.Usage {
 // an overflow is still the window's.
 func GetCompactionThreshold(contextWindow int, s CompactionSettings) int {
 	threshold := contextWindow - s.ReserveTokens
+	// µPi: optional percentage cap (1..100) of the active model's context window.
+	if s.MaxContextPercent > 0 && s.MaxContextPercent <= 100 && contextWindow > 0 {
+		if pctCap := (contextWindow * s.MaxContextPercent) / 100; pctCap > 0 {
+			threshold = min(threshold, pctCap)
+		}
+	}
 	if s.MaxContextTokens > 0 {
 		threshold = min(threshold, s.MaxContextTokens)
 	}
@@ -707,6 +713,11 @@ func GetSummaryMaxTokens(model *ai.Model, settings CompactionSettings, turnPrefi
 			perMille := 32
 			if turnPrefix {
 				perMille = 16
+			}
+			if settings.MaxContextPercent > 0 && settings.MaxContextPercent <= 100 {
+				if pctCap := (window * settings.MaxContextPercent) / 100; pctCap > 0 {
+					window = min(window, pctCap)
+				}
 			}
 			if settings.MaxContextTokens > 0 {
 				window = min(window, settings.MaxContextTokens)

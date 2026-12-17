@@ -860,9 +860,11 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		CustomTools:          customTools,
 		BackgroundJobs:       m.hub,
 		SharedBackgroundJobs: true,
-		Remote:               remoteMgr,
-		SharedRemote:         remoteMgr != nil,
-		SkipDocsearchWarm:    workspaceMode == "worktree" || remoteActive,
+		// µPi: the subagent acts as its own hub identity; its background jobs and wait scopes carry it ('Hardened wait' D1).
+		HubAgentID:        inst.id,
+		Remote:            remoteMgr,
+		SharedRemote:      remoteMgr != nil,
+		SkipDocsearchWarm: workspaceMode == "worktree" || remoteActive,
 	}
 	if spec.Fork {
 		// µPi: preserve parent's exact tool declarations and SystemPrompt when forking; restricted
@@ -1497,6 +1499,10 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			if inst.parentID == "" || inst.parentID == jobs.RootAgentID {
 				inst.handle.NotifyParent(reportBody)
 			} else {
+				// µPi: 'Hardened wait' D6: a child's turn report to a subagent parent goes
+				// through hub.SendMessage, which records a claimable addressed entry on the
+				// parent's job and wakes the parent session's scoped waiters (the parent's
+				// wait tool registers owner = its hub ID, S3). Inbox delivery is unchanged.
 				_, _ = inst.mgr.hub.SendMessage(inst.id, inst.parentID, reportBody)
 			}
 		}

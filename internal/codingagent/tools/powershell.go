@@ -166,6 +166,9 @@ func (t *PowerShellTool) operations() PowerShellOperations {
 }
 
 func (t *PowerShellTool) shellConfig() shellToolConfig {
+	// µPi: 'Hardened wait' N5 scope-out: no ownerAgentID wiring here. PowerShellTool never
+	// sets backgroundJobs, so its commands cannot move to the background and no JobSpec.ParentID
+	// join exists for wait scope or audience-bound claims to filter on.
 	return shellToolConfig{
 		name:                     "powershell",
 		shellName:                "PowerShell",

@@ -29,8 +29,8 @@ func TestRulesDeduplicateTrimAndKeepToolOrder(t *testing.T) {
 		"mcp":    {"Use mcp tool X for Y"},
 		"absent": {"Never listed"},
 	}, []string{"Global rule", "Edit rule"})
-	// µPi: microPi's ordered-calls and automatic-messages rules follow the guidelines.
-	want := []string{"Edit rule", "Shared", "Use mcp tool X for Y", "Read rule", "Global rule", orderedCallsRule, automaticMessagesRule, "Be concise in your responses", "Show file paths clearly when working with files"}
+	// µPi: microPi's ordered-calls, automatic-messages, and persistence rules follow the guidelines.
+	want := []string{"Edit rule", "Shared", "Use mcp tool X for Y", "Read rule", "Global rule", orderedCallsRule, automaticMessagesRule, persistenceRule, "Be concise in your responses", "Show file paths clearly when working with files"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("rules\n got: %q\nwant: %q", got, want)
 	}
@@ -94,10 +94,13 @@ func TestCwdUsesForwardSlashesAndIsLast(t *testing.T) {
 	}
 }
 
-// Guards µPi's system-prompt rule for labeled harness and agent-hub messages, including when no tools are active.
+// Guards µPi's system-prompt rules for labeled harness messages and end-to-end persistence, including when no tools are active.
 func TestAutomaticMessagesRuleAlwaysIncluded(t *testing.T) {
 	got := BuildDefaultPrompt(Options{Tools: []string{}})
 	if !strings.Contains(got, "- "+automaticMessagesRule) {
 		t.Fatalf("missing automaticMessagesRule in prompt:\n%s", got)
+	}
+	if !strings.Contains(got, "- "+persistenceRule) {
+		t.Fatalf("missing persistenceRule in prompt:\n%s", got)
 	}
 }

@@ -41,6 +41,7 @@ func (s *CompactionSettingsJSON) UnmarshalJSON(data []byte) error {
 	s.ReserveTokens = readCompactionNumber(fields, "reserveTokens")
 	s.KeepRecentTokens = readCompactionNumber(fields, "keepRecentTokens")
 	s.MaxContextTokens = readCompactionNumber(fields, "maxContextTokens")
+	s.MaxContextPercent = readCompactionNumber(fields, "maxContextPercent")
 	if raw, ok := fields["enabled"]; ok {
 		if err := json.Unmarshal(raw, &s.Enabled); err != nil {
 			return err
@@ -64,12 +65,17 @@ func (s *CompactionSettingsJSON) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
-func compactionNumberFields(extra map[string]json.RawMessage, reserve, recent, maxContext *float64) (map[string]json.RawMessage, error) {
+func compactionNumberFields(extra map[string]json.RawMessage, reserve, recent, maxContext, maxContextPercent *float64) (map[string]json.RawMessage, error) {
 	fields := maps.Clone(extra)
 	if fields == nil {
 		fields = make(map[string]json.RawMessage)
 	}
-	for key, value := range map[string]*float64{"reserveTokens": reserve, "keepRecentTokens": recent, "maxContextTokens": maxContext} {
+	for key, value := range map[string]*float64{
+		"reserveTokens":     reserve,
+		"keepRecentTokens":  recent,
+		"maxContextTokens":  maxContext,
+		"maxContextPercent": maxContextPercent,
+	} {
 		if value != nil {
 			raw, err := json.Marshal(*value)
 			if err != nil {
@@ -81,7 +87,7 @@ func compactionNumberFields(extra map[string]json.RawMessage, reserve, recent, m
 	return fields, nil
 }
 func (s CompactionSettingsJSON) MarshalJSON() ([]byte, error) {
-	fields, err := compactionNumberFields(s.extra, s.ReserveTokens, s.KeepRecentTokens, s.MaxContextTokens)
+	fields, err := compactionNumberFields(s.extra, s.ReserveTokens, s.KeepRecentTokens, s.MaxContextTokens, s.MaxContextPercent)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +136,7 @@ func (s CompactionModelOverride) MarshalJSON() ([]byte, error) {
 	if s.invalidEntry != nil {
 		return s.invalidEntry, nil
 	}
-	fields, err := compactionNumberFields(s.extra, s.ReserveTokens, s.KeepRecentTokens, nil)
+	fields, err := compactionNumberFields(s.extra, s.ReserveTokens, s.KeepRecentTokens, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -223,10 +229,31 @@ func getCompactionMaxContextTokens(settings *CompactionSettingsJSON, provider, i
 		return int(*explicit), nil
 	case settings.DisableMaxContextCap != nil && *settings.DisableMaxContextCap:
 		return 0, nil
+	case settings.MaxContextPercent != nil || settings.extra["maxContextPercent"] != nil:
+		return 0, nil
 	case explicitCompactionReserve(settings, provider, id):
 		return 0, nil
 	}
 	return defaultMaxContextTokens, nil
+}
+
+// getCompactionMaxContextPercent resolves compaction.maxContextPercent (1..100, or 0 when unset).
+// µPi: lets users configure auto-compaction as a percentage of the active model's context window.
+func getCompactionMaxContextPercent(settings *CompactionSettingsJSON, provider, id string) (int, error) {
+	if settings == nil {
+		return 0, nil
+	}
+	explicit, err := explicitCompactionRangeSetting(settings, "maxContextPercent", settings.MaxContextPercent, provider, id)
+	if err != nil {
+		return 0, err
+	}
+	if explicit == nil {
+		return 0, nil
+	}
+	if *explicit < 1 || *explicit > 100 {
+		return 0, fmt.Errorf("Invalid compaction.maxContextPercent setting: %s. Expected an integer from 1 to 100.", compactionNumberText(*explicit))
+	}
+	return int(*explicit), nil
 }
 
 // explicitCompactionReserve reports whether reserveTokens is set for the model, in its override or the ordinary setting, valid or not.

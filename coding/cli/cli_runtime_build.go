@@ -550,6 +550,12 @@ func (b *cliRuntimeBuilder) buildResources(ctx context.Context, in cliBuildInput
 	}
 	builtinExtensions, builtinErrs, replacementWarnings := loadBuiltins(preTrustInline)
 	builtinErrs = append(inlineErrs, builtinErrs...)
+	// µPi: flush provider registrations queued by built-in/program extensions (e.g. builtin:ollama-cloud)
+	// even when no subprocess host was started, and refresh local availability before --list-models / model selection.
+	if builtinRegDiags := flushExtensionRuntimeRegistrations(build.Runtime, registry); len(builtinRegDiags) > 0 {
+		registrationDiagnostics = append(registrationDiagnostics, builtinRegDiags...)
+	}
+	services.ModelRuntime().Refresh(ctx, ai.ModelsRefreshOptions{AllowNetwork: new(false)})
 	owner := pigletToolOwner(func() []extension.Extension { return build.Extensions })
 	if activePiglet != nil {
 		// The Piglet's tool scope bounds the Session's tool registry, not only its active tools (pig additive, D23).

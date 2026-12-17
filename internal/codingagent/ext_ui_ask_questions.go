@@ -13,16 +13,6 @@ import (
 	"github.com/MichaelKinsy/PiG/tui/widthx"
 )
 
-const (
-	// askQuestionsWriteInMaxRows caps the free-input viewport. Fixed answer
-	// rows wrap without a cap; only the "Other" field scrolls.
-	askQuestionsWriteInMaxRows = 6
-
-	// Stale marker from older answers; the live caret is a zero-width
-	// widthx.CursorMarker plus fake-cursor markers, never a rendered cell.
-	askQuestionsCaretSentinel = "\uE000"
-)
-
 // AskQuestionsComponentOptions supplies the app actions the dialog runs while
 // it owns terminal input. They stay local to AskQuestions so other dialogs keep
 // their own key handling.
@@ -34,19 +24,14 @@ type AskQuestionsComponentOptions struct {
 // AskQuestionsComponent renders one or more structured questions in the TUI editor slot,
 // supporting single-select, multi-select, recommended badges, inline write-in ("Other"), and Skip.
 type AskQuestionsComponent struct {
-	req      extension.AskQuestionsRequest
-	step     int
-	cursor   int
-	selected []map[int]bool
-	writeIns []string
-	// Carets are byte offsets into writeIns, always on grapheme boundaries.
-	writeInCursors []int
-	// First visible wrapped row of each question's write-in viewport.
-	writeInScrollTops []int
-	// Width of the last Render; HandleInput uses 80 before the first render.
-	writeInWidth  int
+	req           extension.AskQuestionsRequest
+	step          int
+	cursor        int
+	selected      []map[int]bool
+	writeIns      []string
 	skipped       []bool
 	editingWrite  bool
+	writeEditor   *tui.Editor
 	countdownSecs int
 	countdown     *tui.CountdownTimer
 	done          bool
@@ -58,24 +43,38 @@ type AskQuestionsComponent struct {
 }
 
 // NewAskQuestionsComponent creates a new structured-question dialog for req.
-// Options are variadic so callers that do not install app actions stay unchanged.
 func NewAskQuestionsComponent(req extension.AskQuestionsRequest, opts ...AskQuestionsComponentOptions) *AskQuestionsComponent {
 	n := len(req.Questions)
 	sel := make([]map[int]bool, n)
 	for i := range sel {
 		sel[i] = make(map[int]bool)
 	}
+	ed := tui.NewEditor()
 	c := &AskQuestionsComponent{
-		req:               req,
-		selected:          sel,
-		writeIns:          make([]string, n),
-		writeInCursors:    make([]int, n),
-		writeInScrollTops: make([]int, n),
-		skipped:           make([]bool, n),
+		req:         req,
+		selected:    sel,
+		writeIns:    make([]string, n),
+		skipped:     make([]bool, n),
+		writeEditor: ed,
 	}
 	if len(opts) > 0 {
 		c.onToggleToolsExpanded = opts[0].OnToggleToolsExpanded
 		c.onToggleThinking = opts[0].OnToggleThinking
+	}
+	// µPi: reuse the full multi-line wrapping tui.Editor for "Other" write-in answers so cursor
+	// movement, word jumps, kill-ring, paste, and line wrapping match the main user prompt.
+	ed.OnSubmit = func(text string) {
+		if !c.editingWrite {
+			return
+		}
+		c.writeIns[c.step] = text
+		c.editingWrite = false
+		c.writeEditor.SetFocused(false)
+		if q, ok := c.currentQuestion(); ok && !q.MultiSelect && strings.TrimSpace(text) != "" {
+			c.selected[c.step] = make(map[int]bool)
+			c.skipped[c.step] = false
+			c.advanceStep()
+		}
 	}
 	if n == 0 {
 		c.done = true
@@ -84,7 +83,12 @@ func NewAskQuestionsComponent(req extension.AskQuestionsRequest, opts ...AskQues
 }
 
 // SetFocused implements tui.Focusable.
-func (c *AskQuestionsComponent) SetFocused(focused bool) { c.focused = focused }
+func (c *AskQuestionsComponent) SetFocused(focused bool) {
+	c.focused = focused
+	if c.writeEditor != nil {
+		c.writeEditor.SetFocused(focused && c.editingWrite)
+	}
+}
 
 // Invalidate implements tui.Component.
 func (c *AskQuestionsComponent) Invalidate() {}
@@ -106,7 +110,7 @@ func (c *AskQuestionsComponent) Response() extension.AskQuestionsResponse {
 			ID:       q.ID,
 			Question: q.Question,
 			Skipped:  c.skipped[i],
-			WriteIn:  strings.TrimSpace(strings.ReplaceAll(c.writeIns[i], askQuestionsCaretSentinel, "")),
+			WriteIn:  strings.TrimSpace(c.writeIns[i]),
 		}
 		if !ans.Skipped {
 			for idx, opt := range q.Options {
@@ -176,9 +180,19 @@ func (c *AskQuestionsComponent) rowIndices(q extension.AskQuestionItem) (writeIn
 	return writeInIdx, skipIdx, confirmIdx, next
 }
 
+func (c *AskQuestionsComponent) startWriteEdit() {
+	c.editingWrite = true
+	if c.writeEditor != nil {
+		c.writeEditor.SetText(c.writeIns[c.step])
+		c.writeEditor.SetFocused(true)
+	}
+}
+
 func (c *AskQuestionsComponent) advanceStep() {
 	c.editingWrite = false
-	c.resetWriteInState(c.step)
+	if c.writeEditor != nil {
+		c.writeEditor.SetFocused(false)
+	}
 	if c.step+1 >= len(c.req.Questions) {
 		c.done = true
 		return
@@ -199,327 +213,6 @@ func toggleOption(sel map[int]bool, idx int) {
 	} else {
 		sel[idx] = true
 	}
-}
-
-func (c *AskQuestionsComponent) resetWriteInState(index int) {
-	if index < 0 || index >= len(c.writeInCursors) {
-		return
-	}
-	c.writeInCursors[index] = 0
-	c.writeInScrollTops[index] = 0
-}
-
-func (c *AskQuestionsComponent) clearWriteIn(index int) {
-	if index < 0 || index >= len(c.writeIns) {
-		return
-	}
-	c.writeIns[index] = ""
-	c.resetWriteInState(index)
-}
-
-// askQuestionsGraphemeBounds returns byte offsets at grapheme boundaries,
-// including 0 and len(s). Carets only occupy these offsets so backspace and
-// delete never split a ZWJ emoji or a combining sequence.
-func askQuestionsGraphemeBounds(s string) []int {
-	bounds := []int{0}
-	for rest := s; rest != ""; {
-		cluster, next := widthx.FirstGrapheme(rest)
-		if cluster == "" {
-			break
-		}
-		bounds = append(bounds, len(s)-len(next))
-		rest = next
-	}
-	return bounds
-}
-
-func askQuestionsClampCaret(s string, caret int) int {
-	if caret <= 0 {
-		return 0
-	}
-	if caret >= len(s) {
-		return len(s)
-	}
-	best := 0
-	for _, bound := range askQuestionsGraphemeBounds(s) {
-		if bound > caret {
-			break
-		}
-		best = bound
-	}
-	return best
-}
-
-func askQuestionsMoveCaret(s string, caret, delta int) int {
-	caret = askQuestionsClampCaret(s, caret)
-	bounds := askQuestionsGraphemeBounds(s)
-	at := 0
-	for i, bound := range bounds {
-		if bound == caret {
-			at = i
-			break
-		}
-	}
-	at = max(0, min(at+delta, len(bounds)-1))
-	return bounds[at]
-}
-
-func askQuestionsDeleteBefore(s string, caret int) (string, int) {
-	caret = askQuestionsClampCaret(s, caret)
-	for i, bound := range askQuestionsGraphemeBounds(s) {
-		if bound != caret {
-			continue
-		}
-		if i == 0 {
-			return s, caret
-		}
-		start := askQuestionsGraphemeBounds(s)[i-1]
-		return s[:start] + s[caret:], start
-	}
-	return s, caret
-}
-
-func askQuestionsDeleteAt(s string, caret int) (string, int) {
-	caret = askQuestionsClampCaret(s, caret)
-	if caret >= len(s) {
-		return s, caret
-	}
-	_, rest := widthx.FirstGrapheme(s[caret:])
-	return s[:caret] + rest, caret
-}
-
-// sanitizeAskQuestionsInput normalizes pasted text before it becomes part of
-// the dialog value. Bracketed-paste markers, terminal sequences and control
-// characters must never reach the ANSI-aware wrapper.
-func sanitizeAskQuestionsInput(data string) string {
-	clean := stripBracketedPaste(data)
-	clean = widthx.StripTerminalSequences(clean)
-	clean = widthx.ReplaceControlCharacters(clean)
-	return strings.ReplaceAll(clean, askQuestionsCaretSentinel, "")
-}
-
-// askQuestionsBodyRows wraps body to the remaining width after a visible
-// prefix and decorates every visual row with the prefix (or an equal-width
-// indent) padded to exactly width. It returns the undecorated rows as well so
-// caret navigation and Render can share one wrap decision.
-func askQuestionsBodyRows(prefix, body string, width int) (bodyRows, rows []string, prefixWidth int) {
-	if width <= 0 {
-		return nil, nil, 0
-	}
-	prefixWidth = widthx.VisibleWidth(prefix)
-	if prefixWidth >= width {
-		prefix, prefixWidth = "", 0
-	}
-	bodyRows = widthx.WrapTextWithAnsi(body, width-prefixWidth)
-	if len(bodyRows) == 0 {
-		bodyRows = []string{""}
-	}
-	indent := prefixWidth
-	if indent > width-1 {
-		indent = 0
-	}
-	rows = make([]string, 0, len(bodyRows))
-	for i, line := range bodyRows {
-		switch {
-		case i == 0:
-			line = prefix + line
-		case indent > 0:
-			line = strings.Repeat(" ", indent) + line
-		}
-		rows = append(rows, widthx.TruncateToWidth(line, width, "", true))
-	}
-	return bodyRows, rows, prefixWidth
-}
-
-// appendAskQuestionsWrappedRow wraps body to the remaining width after a
-// visible prefix, re-adds the prefix (or an equal-width indent) to every
-// visual row, and pads each row to exactly width. Unlike TruncateToWidth it
-// never drops text: the caller decides where to cap the viewport.
-func appendAskQuestionsWrappedRow(dst []string, prefix, body string, width int) []string {
-	_, rows, _ := askQuestionsBodyRows(prefix, body, width)
-	return append(dst, rows...)
-}
-
-// askQuestionsWriteInPrefix is shared by Render and vertical caret movement so
-// the prefix width used for navigation cannot drift from the rendered prefix.
-func askQuestionsWriteInPrefix(t *tui.Theme) string {
-	return fmt.Sprintf(" %s ", t.Fg("accent", "›")) + t.Fg("accent", "Other: ")
-}
-
-// askQuestionsWriteInLayout carries the zero-width caret marker through the
-// same wrap as Render. Row starts are byte offsets inside the answer itself,
-// which lets Up/Down convert a visual row back into a byte offset without a
-// caret cell shifting the text.
-type askQuestionsWriteInLayout struct {
-	rows        []string
-	plainRows   []string
-	starts      []int
-	prefixWidth int
-	caretRow    int
-	caretCol    int // body-relative visible column; prefix and gutter excluded
-	caretAtEnd  bool
-}
-
-func askQuestionsWriteInLayoutFor(t *tui.Theme, value string, caret int, prefix string, width int) askQuestionsWriteInLayout {
-	caret = askQuestionsClampCaret(value, caret)
-	before := value[:caret]
-	first, rest := widthx.FirstGrapheme(value[caret:])
-	// µPi: match the prompt editor. The marker positions the hardware cursor
-	// without taking a cell; reverse video goes on the grapheme under it. At
-	// end of text the padding space is highlighted by appendWriteInLines.
-	body := t.Fg("accent", before) + widthx.CursorMarker
-	if first != "" {
-		body += widthx.RenderFakeCursor(t.Fg("accent", first)) + t.Fg("accent", rest)
-	}
-	bodyRows, rows, prefixWidth := askQuestionsBodyRows(prefix, body, width)
-
-	layout := askQuestionsWriteInLayout{
-		rows:        rows,
-		prefixWidth: prefixWidth,
-		caretRow:    len(rows) - 1,
-		caretAtEnd:  caret >= len(value),
-	}
-	if layout.caretRow < 0 {
-		layout.caretRow = 0
-	}
-	layout.plainRows = make([]string, len(bodyRows))
-	layout.starts = make([]int, len(bodyRows))
-	for i, row := range bodyRows {
-		layout.plainRows[i] = widthx.StripAnsi(row)
-	}
-	if len(layout.plainRows) > 0 {
-		layout.caretCol = widthx.VisibleWidth(layout.plainRows[layout.caretRow])
-	}
-
-	// Wrapping trims trailing spaces at row breaks, so locate each row from
-	// where the previous one ended instead of assuming continuous byte ranges.
-	searchFrom := 0
-	for i, row := range layout.plainRows {
-		idx := strings.Index(value[searchFrom:], row)
-		if idx < 0 {
-			if i > 0 {
-				layout.starts[i] = layout.starts[i-1]
-			}
-			continue
-		}
-		layout.starts[i] = searchFrom + idx
-		searchFrom = layout.starts[i] + len(row)
-	}
-	// APC markers survive wrapping, so find the caret in the styled rows.
-	for i, row := range bodyRows {
-		idx := strings.Index(row, widthx.CursorMarker)
-		if idx < 0 {
-			continue
-		}
-		layout.caretRow = i
-		layout.caretCol = widthx.VisibleWidth(widthx.StripAnsi(row[:idx]))
-		break
-	}
-	return layout
-}
-
-// moveWriteInCaretVertically keeps the body-relative display column across
-// wrapped rows. At the first and last row it snaps to the answer boundaries.
-func (c *AskQuestionsComponent) moveWriteInCaretVertically(delta int) {
-	if c.step < 0 || c.step >= len(c.writeIns) {
-		return
-	}
-	value := c.writeIns[c.step]
-	caret := askQuestionsClampCaret(value, c.writeInCursors[c.step])
-	width := c.writeInWidth
-	if width <= 0 {
-		width = 80
-	}
-	t := tui.ActiveTheme()
-	layout := askQuestionsWriteInLayoutFor(t, value, caret, askQuestionsWriteInPrefix(t), width)
-	if len(layout.rows) == 0 || layout.caretRow < 0 {
-		return
-	}
-
-	targetRow := layout.caretRow + delta
-	if targetRow < 0 {
-		c.writeInCursors[c.step] = 0
-		return
-	}
-	if targetRow >= len(layout.rows) {
-		c.writeInCursors[c.step] = len(value)
-		return
-	}
-
-	row := layout.plainRows[targetRow]
-	offset := layout.starts[targetRow]
-	if layout.caretCol >= widthx.VisibleWidth(row) {
-		offset += len(row)
-	} else {
-		// strict keeps wide graphemes on the boundary at or before the cell.
-		offset += len(widthx.SliceByColumn(row, 0, layout.caretCol, true))
-	}
-	c.writeInCursors[c.step] = min(offset, len(value))
-}
-
-// askQuestionsScrollMarker replaces the leading gutter column with an arrow.
-// The gutter belongs to the row prefix, never to the wrapped input, so this
-// cannot overwrite the caret even when the caret is at a row edge.
-func askQuestionsScrollMarker(line, marker string, width int) string {
-	if width <= 1 {
-		return line
-	}
-	rest := widthx.SliceByColumn(line, 1, width-1, false)
-	return widthx.TruncateToWidth(marker+rest, width, "", true)
-}
-
-// askQuestionsHighlightTrailingSpace puts editor-style reverse video on the
-// first padding cell after an end-of-text caret, preserving the row width.
-func askQuestionsHighlightTrailingSpace(line string) string {
-	markerEnd := strings.Index(line, widthx.CursorMarker)
-	if markerEnd < 0 {
-		return line
-	}
-	markerEnd += len(widthx.CursorMarker)
-	space := strings.IndexByte(line[markerEnd:], ' ')
-	if space < 0 {
-		return line // full row: the zero-width hardware marker still shows
-	}
-	at := markerEnd + space
-	return line[:markerEnd] + widthx.FakeCursorStart + " " + widthx.FakeCursorEnd + line[at+1:]
-}
-
-func (c *AskQuestionsComponent) appendWriteInLines(dst []string, rows []string, caretLine, prefixWidth, width, index int, caretAtEnd bool) []string {
-	if len(rows) == 0 {
-		return dst
-	}
-	visibleRows := append([]string(nil), rows...)
-	if caretAtEnd && caretLine >= 0 && caretLine < len(visibleRows) {
-		visibleRows[caretLine] = askQuestionsHighlightTrailingSpace(visibleRows[caretLine])
-	}
-
-	top := max(0, c.writeInScrollTops[index])
-	if caretLine >= 0 {
-		top = max(top, caretLine-askQuestionsWriteInMaxRows+1)
-		top = min(top, caretLine)
-	}
-	top = max(0, min(top, max(0, len(visibleRows)-askQuestionsWriteInMaxRows)))
-	c.writeInScrollTops[index] = top
-
-	end := min(len(visibleRows), top+askQuestionsWriteInMaxRows)
-	visible := visibleRows[top:end]
-	// Only mark the gutter when the prefix actually has a column to spare.
-	// At width 1 the prefix is stripped and the caret may be in column 0.
-	if len(visible) > 0 && prefixWidth > 0 && prefixWidth < width {
-		marker := ""
-		switch {
-		case top > 0 && end < len(visibleRows):
-			marker = "↕"
-		case top > 0:
-			marker = "↑"
-		case end < len(visibleRows):
-			marker = "↓"
-		}
-		if marker != "" {
-			visible[0] = askQuestionsScrollMarker(visible[0], marker, width)
-		}
-	}
-	return append(dst, visible...)
 }
 
 // askQuestionsMatchesNonPrintableBinding reports whether data is bound to
@@ -552,9 +245,7 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 
 	// µPi: the dialog owns input while open, so app actions are matched here
 	// rather than in the global router. In write-in mode only non-printable
-	// bindings toggle: the sanitizer turns bare control bytes into spaces, and
-	// printable remaps belong to the answer. Outside write-in, app actions are
-	// consumed before selection and digit handling, as selectors do.
+	// bindings toggle: printable remaps belong to the answer text.
 	if c.editingWrite {
 		switch {
 		case askQuestionsMatchesNonPrintableBinding(kb, data, "app.tools.expand"):
@@ -584,57 +275,28 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 	}
 
 	if c.editingWrite {
-		switch {
-		case kb.Matches(data, tui.KBSelectCancel):
-			c.editingWrite = false
-			c.resetWriteInState(c.step)
-		case kb.Matches(data, tui.KBSelectConfirm):
-			c.editingWrite = false
-			c.writeIns[c.step] = strings.TrimSpace(c.writeIns[c.step])
-			c.resetWriteInState(c.step)
-			if !q.MultiSelect && c.writeIns[c.step] != "" {
-				c.selected[c.step] = make(map[int]bool)
-				c.skipped[c.step] = false
-				c.advanceStep()
+		if kb.Matches(data, tui.KBSelectCancel) {
+			if c.writeEditor != nil {
+				c.writeIns[c.step] = c.writeEditor.GetExpandedText()
+				c.writeEditor.SetFocused(false)
 			}
-		case kb.Matches(data, tui.KBEditorCursorUp):
-			c.moveWriteInCaretVertically(-1)
-		case kb.Matches(data, tui.KBEditorCursorDown):
-			c.moveWriteInCaretVertically(1)
-		case kb.Matches(data, tui.KBEditorCursorLeft):
-			c.writeInCursors[c.step] = askQuestionsMoveCaret(c.writeIns[c.step], c.writeInCursors[c.step], -1)
-		case kb.Matches(data, tui.KBEditorCursorRight):
-			c.writeInCursors[c.step] = askQuestionsMoveCaret(c.writeIns[c.step], c.writeInCursors[c.step], 1)
-		case kb.Matches(data, tui.KBEditorCursorLineStart):
-			c.writeInCursors[c.step] = 0
-		case kb.Matches(data, tui.KBEditorCursorLineEnd):
-			c.writeInCursors[c.step] = len(c.writeIns[c.step])
-		case kb.Matches(data, tui.KBEditorDeleteCharBack):
-			value, caret := askQuestionsDeleteBefore(c.writeIns[c.step], c.writeInCursors[c.step])
-			c.writeIns[c.step], c.writeInCursors[c.step] = value, caret
-		case kb.Matches(data, tui.KBEditorDeleteCharForward):
-			value, caret := askQuestionsDeleteAt(c.writeIns[c.step], c.writeInCursors[c.step])
-			c.writeIns[c.step], c.writeInCursors[c.step] = value, caret
-		default:
-			clean := sanitizeAskQuestionsInput(data)
-			if clean == "" {
-				break
+			c.editingWrite = false
+			return
+		}
+		if c.writeEditor != nil {
+			c.writeEditor.HandleInput(data)
+			if c.editingWrite {
+				c.writeIns[c.step] = c.writeEditor.GetExpandedText()
 			}
-			value := c.writeIns[c.step]
-			caret := askQuestionsClampCaret(value, c.writeInCursors[c.step])
-			c.writeIns[c.step] = value[:caret] + clean + value[caret:]
-			c.writeInCursors[c.step] = caret + len(clean)
 		}
 		return
 	}
 
 	switch {
 	case kb.Matches(data, tui.KBSelectCancel):
-		c.resetWriteInState(c.step)
 		c.done = true
 		c.cancelled = true
 	case c.step > 0 && (tui.MatchesKeyID(data, "shift+tab") || tui.MatchesKeyID(data, "left")):
-		c.resetWriteInState(c.step)
 		c.step--
 		c.cursor = 0
 	case kb.Matches(data, tui.KBSelectUp):
@@ -650,21 +312,17 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 			toggleOption(c.selected[c.step], c.cursor)
 			c.skipped[c.step] = false
 		} else if c.cursor == writeInIdx {
-			c.editingWrite = true
-			c.writeInCursors[c.step] = len(c.writeIns[c.step])
-			c.writeInScrollTops[c.step] = 0
+			c.startWriteEdit()
 		}
 	case kb.Matches(data, tui.KBSelectConfirm):
 		switch {
 		case c.cursor == skipIdx:
 			c.selected[c.step] = make(map[int]bool)
-			c.clearWriteIn(c.step)
+			c.writeIns[c.step] = ""
 			c.skipped[c.step] = true
 			c.advanceStep()
 		case c.cursor == writeInIdx:
-			c.editingWrite = true
-			c.writeInCursors[c.step] = len(c.writeIns[c.step])
-			c.writeInScrollTops[c.step] = 0
+			c.startWriteEdit()
 		case c.cursor == confirmIdx:
 			c.skipped[c.step] = false
 			c.advanceStep()
@@ -678,7 +336,7 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 				c.advanceStep()
 			} else {
 				c.selected[c.step] = map[int]bool{c.cursor: true}
-				c.clearWriteIn(c.step)
+				c.writeIns[c.step] = ""
 				c.skipped[c.step] = false
 				c.advanceStep()
 			}
@@ -694,7 +352,7 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 					c.skipped[c.step] = false
 				} else {
 					c.selected[c.step] = map[int]bool{idx: true}
-					c.clearWriteIn(c.step)
+					c.writeIns[c.step] = ""
 					c.skipped[c.step] = false
 					c.advanceStep()
 				}
@@ -703,13 +361,11 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 	}
 }
 
-// Render draws the dialog bounded to width. Fixed rows wrap fully; the
-// write-in row is capped and scrolled around the caret.
+// Render draws the dialog bounded to width.
 func (c *AskQuestionsComponent) Render(width int) []string {
 	if width <= 0 {
 		width = 80
 	}
-	c.writeInWidth = width
 	t := tui.ActiveTheme()
 	rule := t.Fg("border", strings.Repeat("─", width))
 	q, ok := c.currentQuestion()
@@ -728,11 +384,33 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		header = fmt.Sprintf("%s (%ds)", header, c.countdownSecs)
 	}
 
-	lines := []string{rule}
-	lines = appendAskQuestionsWrappedRow(lines, " ", t.Fg("accent", t.Bold(header)), width)
-	lines = appendAskQuestionsWrappedRow(lines, " ", t.Bold(q.Question), width)
+	lines := []string{
+		rule,
+		widthx.TruncateToWidth(" "+t.Fg("accent", t.Bold(header)), width, "...", true),
+	}
+	// µPi: render optional global and per-question context wrapped above the question.
+	ctxText := strings.TrimSpace(c.req.Context)
+	if qCtx := strings.TrimSpace(q.Context); qCtx != "" {
+		if ctxText != "" && ctxText != qCtx {
+			ctxText += "\n" + qCtx
+		} else {
+			ctxText = qCtx
+		}
+	}
+	if ctxText != "" {
+		ctxPrefix := " " + t.Fg("border", "│") + " "
+		ctxWrapWidth := max(1, width-3)
+		for _, cLine := range widthx.WrapTextWithAnsi(ctxText, ctxWrapWidth) {
+			lines = append(lines, widthx.TruncateToWidth(ctxPrefix+t.Fg("muted", cLine), width, "...", true))
+		}
+	}
+	// µPi: word-wrap long question text instead of truncating to a single line.
+	qWrapWidth := max(1, width-1)
+	for _, qLine := range widthx.WrapTextWithAnsi(q.Question, qWrapWidth) {
+		lines = append(lines, widthx.TruncateToWidth(" "+t.Bold(qLine), width, "...", true))
+	}
 	if q.MultiSelect {
-		lines = appendAskQuestionsWrappedRow(lines, " ", t.Fg("muted", "Select one or more options (Space to toggle, Enter to confirm)"), width)
+		lines = append(lines, widthx.TruncateToWidth(" "+t.Fg("muted", "Select one or more options (Space to toggle, Enter to confirm)"), width, "...", true))
 	}
 
 	writeInIdx, skipIdx, confirmIdx, _ := c.rowIndices(q)
@@ -741,26 +419,33 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		if i == c.cursor && !c.editingWrite {
 			pointer = t.Fg("accent", "›")
 		}
-		prefix := fmt.Sprintf(" %s ", pointer)
-		indexPrefix := fmt.Sprintf("%d. ", i+1)
+		prefix := fmt.Sprintf("%d. ", i+1)
 		if q.MultiSelect {
 			if c.selected[c.step][i] {
-				indexPrefix = "[x] "
+				prefix = "[x] "
 			} else {
-				indexPrefix = "[ ] "
+				prefix = "[ ] "
 			}
 		}
-		prefix += t.Fg("muted", indexPrefix)
-
-		var body strings.Builder
-		body.WriteString(opt.Label)
-		if opt.Recommended {
-			body.WriteString(" " + t.Fg("success", "(Recommended)"))
+		label := opt.Label
+		if opt.Recommended && !strings.Contains(strings.ToLower(label), "(recommended)") {
+			label += " " + t.Fg("success", "(Recommended)")
 		}
 		if opt.Description != "" {
-			body.WriteString(" " + t.Fg("muted", "— "+opt.Description))
+			label += " " + t.Fg("muted", "— "+opt.Description)
 		}
-		lines = appendAskQuestionsWrappedRow(lines, prefix, body.String(), width)
+		lead := fmt.Sprintf(" %s %s", pointer, t.Fg("muted", prefix))
+		leadW := widthx.VisibleWidth(lead)
+		optWrapWidth := max(1, width-leadW)
+		wrapped := widthx.WrapTextWithAnsi(label, optWrapWidth)
+		indent := strings.Repeat(" ", leadW)
+		for li, part := range wrapped {
+			if li == 0 {
+				lines = append(lines, widthx.TruncateToWidth(lead+part, width, "...", true))
+			} else {
+				lines = append(lines, widthx.TruncateToWidth(indent+part, width, "...", true))
+			}
+		}
 	}
 
 	if writeInIdx >= 0 {
@@ -768,27 +453,25 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		if c.cursor == writeInIdx || c.editingWrite {
 			pointer = t.Fg("accent", "›")
 		}
-		prefix := fmt.Sprintf(" %s ", pointer)
 		val := c.writeIns[c.step]
-		if c.editingWrite {
-			editPrefix := askQuestionsWriteInPrefix(t)
-			caret := askQuestionsClampCaret(val, c.writeInCursors[c.step])
-			layout := askQuestionsWriteInLayoutFor(t, val, caret, editPrefix, width)
-			lines = c.appendWriteInLines(lines, layout.rows, layout.caretRow, layout.prefixWidth, width, c.step, layout.caretAtEnd)
-		} else {
-			var body string
-			if val != "" {
-				prefix += "Other: "
-				body = t.Fg("accent", val)
-			} else {
-				body = t.Fg("muted", "Other (type custom answer)")
+		switch {
+		case c.editingWrite && c.writeEditor != nil:
+			lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, t.Fg("accent", "Other (editing — full editor, Enter to apply, Esc to leave):")), width, "...", true))
+			lines = append(lines, c.writeEditor.Render(width)...)
+		case val != "":
+			lead := fmt.Sprintf(" %s %s", pointer, "Other: ")
+			leadW := widthx.VisibleWidth(lead)
+			wrapped := widthx.WrapTextWithAnsi(t.Fg("accent", val), max(1, width-leadW))
+			indent := strings.Repeat(" ", leadW)
+			for li, part := range wrapped {
+				if li == 0 {
+					lines = append(lines, widthx.TruncateToWidth(lead+part, width, "...", true))
+				} else {
+					lines = append(lines, widthx.TruncateToWidth(indent+part, width, "...", true))
+				}
 			}
-			if val != "" {
-				wrapped := appendAskQuestionsWrappedRow(nil, prefix, body, width)
-				lines = c.appendWriteInLines(lines, wrapped, -1, widthx.VisibleWidth(prefix), width, c.step, false)
-			} else {
-				lines = appendAskQuestionsWrappedRow(lines, prefix, body, width)
-			}
+		default:
+			lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, t.Fg("muted", "Other (type custom answer)")), width, "...", true))
 		}
 	}
 
@@ -797,23 +480,18 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		if c.cursor == confirmIdx && !c.editingWrite {
 			pointer = t.Fg("accent", "›")
 		}
-		lines = appendAskQuestionsWrappedRow(lines, fmt.Sprintf(" %s ", pointer), t.Fg("accent", "Submit selection"), width)
+		lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, t.Fg("accent", "Submit selection")), width, "...", true))
 	}
 
 	pointer := " "
 	if c.cursor == skipIdx && !c.editingWrite {
 		pointer = t.Fg("accent", "›")
 	}
-	lines = appendAskQuestionsWrappedRow(lines, fmt.Sprintf(" %s ", pointer), t.Fg("muted", "Skip"), width)
+	lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, t.Fg("muted", "Skip")), width, "...", true))
 
 	var hint string
 	if c.editingWrite {
-		sep := t.Fg("muted", " · ")
-		hint = tui.KeyHint(tui.ActionKeyText(tui.KBSelectConfirm), "apply") + sep +
-			tui.KeyHint(tui.ActionKeyText(tui.KBSelectCancel), "back") + sep +
-			tui.KeyHint(tui.ActionKeyText(tui.KBEditorCursorLeft), "move") + sep +
-			tui.KeyHint(tui.ActionKeyText(tui.KBEditorCursorRight), "move") + sep +
-			tui.KeyHint(tui.ActionKeyText(tui.KBEditorDeleteCharBack), "delete")
+		hint = tui.KeyHint(tui.ActionKeyText(tui.KBSelectConfirm), "apply") + t.Fg("muted", " · ") + tui.KeyHint(tui.ActionKeyText(tui.KBSelectCancel), "back")
 	} else {
 		parts := []string{tui.RawKeyHint("↑↓", "move")}
 		if c.step > 0 {
@@ -829,8 +507,8 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 		)
 		hint = strings.Join(parts, t.Fg("muted", " · "))
 	}
-	lines = appendAskQuestionsWrappedRow(lines, " ", hint, width)
-	return append(lines, rule)
+	lines = append(lines, widthx.TruncateToWidth(" "+hint, width, "...", true), rule)
+	return lines
 }
 
 // RenderLineCount lets the dialog host recompute its chat cap when wrapping

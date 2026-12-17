@@ -142,7 +142,7 @@ func TestWaitToolOutcomesAndLadder(t *testing.T) {
 			runtime.Gosched()
 		}
 		mgr.Wake()
-		if got := <-resCh; got != "Wait ended for a message from the user." {
+		if got := <-resCh; got != "Wait ended for an incoming message (user input or a hub message)." {
 			t.Fatalf("woken text = %q", got)
 		}
 	})
@@ -207,7 +207,7 @@ func TestSleepUntilJobEndsAtomicAgainstJobReporterRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			note, err = sleepUntilJobEnds(context.Background(), mgr, 5)
+			note, err = sleepUntilJobEnds(context.Background(), mgr, "", 5)
 		}()
 		for !mgr.HasWaiters() {
 			runtime.Gosched()
@@ -231,7 +231,7 @@ func TestSleepUntilJobEndsAtomicAgainstJobReporterRace(t *testing.T) {
 
 	// Timeout returns empty note, nil error.
 	_ = mgr.Add(jobs.JobSpec{Command: "slow"}, time.Now())
-	note, err := sleepUntilJobEnds(context.Background(), mgr, 0.04)
+	note, err := sleepUntilJobEnds(context.Background(), mgr, "", 0.04)
 	if err != nil || note != "" {
 		t.Fatalf("timeout sleepUntilJobEnds = (%q, %v), want (\"\", nil)", note, err)
 	}
@@ -239,7 +239,7 @@ func TestSleepUntilJobEndsAtomicAgainstJobReporterRace(t *testing.T) {
 	// Aborted returns "Command aborted".
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := sleepUntilJobEnds(ctx, mgr, 5); err == nil || err.Error() != "Command aborted" {
+	if _, err := sleepUntilJobEnds(ctx, mgr, "", 5); err == nil || err.Error() != "Command aborted" {
 		t.Fatalf("aborted sleepUntilJobEnds err = %v, want Command aborted", err)
 	}
 }
@@ -292,7 +292,7 @@ func TestWaitToolConcurrentWaitersNoSpuriousTimeout(t *testing.T) {
 			if strings.Contains(r.text, h.Job.ID) {
 				gotReport++
 			}
-			if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+			if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 				gotNothing++
 			}
 		}
@@ -369,7 +369,7 @@ func TestWaitToolConcurrentWaitersNoSpuriousTimeout(t *testing.T) {
 			waitCh <- res.Text()
 		}()
 		go func() {
-			note, err := sleepUntilJobEnds(context.Background(), mgr, 5)
+			note, err := sleepUntilJobEnds(context.Background(), mgr, "", 5)
 			if err != nil {
 				sleepCh <- "ERR:" + err.Error()
 				return
@@ -450,7 +450,7 @@ func TestWaitToolParallelTOCTOUNoSleepStress(t *testing.T) {
 			if strings.Contains(r.text, h.Job.ID) {
 				gotReport++
 			}
-			if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+			if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 				gotNothing++
 			}
 		}
@@ -518,7 +518,7 @@ func TestWaitToolRaceWithJobReporterTakeUnreportedNoSleep(t *testing.T) {
 			if strings.Contains(r.text, "No background job ended within") {
 				t.Fatalf("round %d caller %d spurious timeout: %q", i, idx, r.text)
 			}
-			if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+			if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 				if reporterClaimed.Load() && !strings.Contains(r.text, "came as its own message just now") {
 					t.Fatalf("round %d caller %d missing ReportedMessage notice: %q", i, idx, r.text)
 				}
@@ -548,6 +548,8 @@ func TestWaitToolRaceWithJobReporterTakeUnreportedNoSleep(t *testing.T) {
 
 // µPi: guards that subagent Update(StatusIdle) followed by NotifyParent delivers the turn report
 // without premature cancellation, while parallel WaitTool callers racing on NotifyParent still exit promptly.
+// µPi: 'Hardened wait' N4: root's own join excludes subagent-kind jobs (root-launched subagents
+// carry ParentID ""), so root watches a subagent by passing its job ID via on.
 func TestWaitToolSubagentIdleNotifyParent(t *testing.T) {
 	origLadder := WaitLadder
 	t.Cleanup(func() { WaitLadder = origLadder })
@@ -561,6 +563,7 @@ func TestWaitToolSubagentIdleNotifyParent(t *testing.T) {
 			Command: "analyze",
 		}, time.Now())
 		wt := CreateWaitTool(&WaitToolOptions{BackgroundJobs: mgr})
+		onParams := json.RawMessage(fmt.Sprintf(`{"on":[%q]}`, h.Job.ID))
 
 		type resPair struct {
 			text string
@@ -568,7 +571,7 @@ func TestWaitToolSubagentIdleNotifyParent(t *testing.T) {
 		}
 		ch := make(chan resPair, 1)
 		go func() {
-			res, err := wt.Execute(context.Background(), "w", json.RawMessage(`{}`), nil)
+			res, err := wt.Execute(context.Background(), "w", onParams, nil)
 			ch <- resPair{text: res.Text(), err: err}
 		}()
 		for !mgr.HasWaiters() {
@@ -605,11 +608,12 @@ func TestWaitToolSubagentIdleNotifyParent(t *testing.T) {
 			results := make([]resPair, 4)
 			var wg sync.WaitGroup
 			roundStart := time.Now()
+			onParams := json.RawMessage(fmt.Sprintf(`{"on":[%q]}`, h.Job.ID))
 			for g := 0; g < 4; g++ {
 				wg.Add(1)
 				go func(idx int) {
 					defer wg.Done()
-					res, err := wt.Execute(context.Background(), "w", json.RawMessage(`{}`), nil)
+					res, err := wt.Execute(context.Background(), "w", onParams, nil)
 					results[idx] = resPair{text: res.Text(), err: err}
 				}(g)
 			}
@@ -636,7 +640,7 @@ func TestWaitToolSubagentIdleNotifyParent(t *testing.T) {
 				if strings.Contains(r.text, "turn done") {
 					gotReport++
 				}
-				if strings.Contains(r.text, "Nothing to wait for: no background job is running.") {
+				if strings.Contains(r.text, "Nothing to wait for: none of your background jobs is running.") {
 					gotNothing++
 				}
 			}

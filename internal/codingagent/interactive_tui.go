@@ -51,7 +51,7 @@ func (m *InteractiveMode) buildChatViewport() ChatViewport {
 		WidgetsAbove:        m.widgetContainer,
 		Editor:              m.editorContainer,
 		WidgetsBelow:        m.widgetContainerBelow,
-		Footer:              tui.NewContainer(m.extFooter, m.statusLine),
+		Footer:              tui.NewContainer(m.extFooter, m.statusLine, m.jobHubDockComponent()),
 		Scrollbar:           (&SettingsManager{merged: m.opts.Settings}).GetFullscreenScrollbar(),
 		ScrollbarTrackStyle: themedScrollbarTrackStyle,
 		ScrollbarThumbStyle: themedScrollbarThumbStyle,
@@ -83,6 +83,7 @@ func (m *InteractiveMode) mountInteractiveTui(start bool) {
 		m.widgetContainerBelow,
 		m.extFooter,
 		m.statusLine,
+		m.jobHubDockComponent(),
 	}
 	m.layout = tui.NewContainer(layoutChildren...)
 	if m.surface != nil {
@@ -90,7 +91,7 @@ func (m *InteractiveMode) mountInteractiveTui(start bool) {
 		// dock as separate regions of the same component tree.
 		m.surface.SetLayout(
 			tui.NewContainer(m.headerContainer(), m.loadedResourcesContainer, m.chatContainer),
-			tui.NewContainer(m.pendingMessagesContainer, m.statusContainer, m.widgetContainer, m.editorContainer, m.widgetContainerBelow, m.extFooter, m.statusLine),
+			tui.NewContainer(m.pendingMessagesContainer, m.statusContainer, m.widgetContainer, m.editorContainer, m.widgetContainerBelow, m.extFooter, m.statusLine, m.jobHubDockComponent()),
 		)
 		if start {
 			m.surface.Start()

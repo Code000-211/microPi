@@ -44,19 +44,20 @@ board part is exactly `Swarm.dispatchUnitsEffect`), or an `inner` event (one
 
 WHAT IS PRESERVED (payload-opaque, proved here — theorem ids below):
 - SwarmInv (unique unit ids + running <= maxConcurrency) along any composed
-  trace (AR_SWARM_COMPOSE_SWARM_INV; corollaries AR_SWARM_COMPOSE_UNIQUE_IDS,
-  AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY).
+  trace (cSwarmInv_preserved/cSwarmInv_reachable; corollaries
+  AR_SWARM_COMPOSE_UNIQUE_IDS, AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY).
 - Mode exclusivity: composed events never activate Teamwork
   (AR_SWARM_COMPOSE_MODE_EXCLUSIVITY).
 - The six Swarm protocol theorems (SwarmBoundedConcurrency,
   SwarmNoOrphanedUnits, SwarmFailedUnitsBlockCollect, SwarmRetryNoDuplicate,
-  SwarmAuditorBeforeSynthesis, SwarmModeExclusivity) apply VERBATIM to the
-  board component of every composed state — they are statements about
-  Swarm.State only, and the lineage content is not part of it; each is
-  instantiated on a concrete composed board below (the "PayloadOpacity"
-  example family).
+  SwarmAuditorBeforeSynthesis, SwarmModeExclusivity) are statements about
+  Swarm.State only, and the lineage content is not part of it: five are
+  instantiated verbatim on a concrete composed board below (the
+  "PayloadOpacity" example family); SwarmBoundedConcurrency is LIFTED via
+  AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY, because a composed trace is not a
+  Swarm StepStar (same proposition, wider trace class).
 - Inner/outer isolation: inner events never touch the board
-  (AR_SWARM_COMPOSE_INNER_BOARD_ISOLATION) and swarm events never touch the
+  (cStep_inner_board_eq / CInnerStar_board_eq) and swarm events never touch the
   lineages (cStep_swarm_lineages_eq); so a Done unit's metric payload is a
   function of the lineage's own trace alone (AR_SWARM_COMPOSE_DONE_METRIC,
   AR_SWARM_COMPOSE_PAYLOAD_STRING) and the per-lineage AR_CAP_BOUNDED log-gate

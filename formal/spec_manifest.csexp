@@ -8,6 +8,384 @@
   (
     (
       :id
+      "AR-BASELINE-STABLE"
+      :lean
+      "Autoresearch.AR_BASELINE_STABLE"
+      :hash
+      "ebd0601aeb59d690"
+      :ref
+      "AR-BASELINE-STABLE:ebd0601aeb59"
+      :go
+      "planned B2: baseline written only by the segment bump in initExperimentTool (coding/workflows/autoresearch_tools.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B2) not implemented; no Go tests yet"
+    )
+    (
+      :id
+      "AR-BEST-METRIC"
+      :lean
+      "Autoresearch.AR_BEST_METRIC"
+      :hash
+      "8dab327c293b0ffe"
+      :ref
+      "AR-BEST-METRIC:8dab327c293b"
+      :go
+      "planned B2: direction-aware best-metric fold over kept runs (coding/workflows/autoresearch_metrics.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B2) not implemented; no Go tests yet"
+    )
+    (
+      :id
+      "AR-BRANCH-SCOPED-CLEAR"
+      :lean
+      "Autoresearch.AR_BRANCH_SCOPED_CLEAR"
+      :hash
+      "bb0aab0e56a89b9e"
+      :ref
+      "AR-BRANCH-SCOPED-CLEAR:bb0aab0e56a8"
+      :go
+      "planned B1: clearAutoresearch resolves sessions by the current branch (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B1) not implemented; scoped by ClearScopedTo: the theorem quantifies over traces whose ClearAutoresearch events all target the stated branch (other-branch clears never occur in such a trace), not arbitrary clears; hardens the OMP cross-branch clear defect (BugLedger (l)); no Go tests yet"
+    )
+    (
+      :id
+      "AR-CAP-BOUNDED"
+      :lean
+      "Autoresearch.AR_CAP_BOUNDED"
+      :hash
+      "239f3f20568abd38"
+      :ref
+      "AR-CAP-BOUNDED:239f3f20568a"
+      :go
+      "planned B3: cap check in onAutoresearchBeforeSettle fed by the logExperimentTool counter (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Phase 2 pending: no Go tests yet"
+    )
+    (
+      :id
+      "AR-CAP-BOUNDED-INITIAL"
+      :lean
+      "Autoresearch.AR_CAP_BOUNDED_INITIAL"
+      :hash
+      "a3cf4880e36f6333"
+      :ref
+      "AR-CAP-BOUNDED-INITIAL:a3cf4880e36f"
+      :go
+      "planned B3: cap check in onAutoresearchBeforeSettle fed by the logExperimentTool counter (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "initial-state corollary of AR-CAP-BOUNDED; log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Phase 2 pending"
+    )
+    (
+      :id
+      "AR-KEEP-CLEAN"
+      :lean
+      "Autoresearch.AR_KEEP_CLEAN"
+      :hash
+      "bf01a2b43c529826"
+      :ref
+      "AR-KEEP-CLEAN:bf01a2b43c52"
+      :go
+      "planned B2: keep-gate in logExperimentTool requires a Completed run with exit 0 and a parsed primary metric (coding/workflows/autoresearch_tools.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B2) not implemented; hardens the OMP unverified keep (BugLedger (m)); no Go tests yet"
+    )
+    (
+      :id
+      "AR-LOG-ONCE"
+      :lean
+      "Autoresearch.AR_LOG_ONCE"
+      :hash
+      "a28e52e7063f1192"
+      :ref
+      "AR-LOG-ONCE:a28e52e7063f"
+      :go
+      "planned B2: logExperimentTool finalizes a Logged run exactly once (coding/workflows/autoresearch_tools.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B2) not implemented; no Go tests yet"
+    )
+    (
+      :id
+      "AR-MODE-EXCLUSIVITY"
+      :lean
+      "Autoresearch.AR_MODE_EXCLUSIVITY"
+      :hash
+      "cf2899f4a0a2620d"
+      :ref
+      "AR-MODE-EXCLUSIVITY:cf2899f4a0a2"
+      :go
+      "planned B1: start guard refuses while teamwork/swarm active (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending; one-way only (the Swarm/Teamwork start guards cannot see autoresearch in their own models); no Go tests yet"
+    )
+    (
+      :id
+      "AR-MODE-EXCLUSIVITY-START"
+      :lean
+      "Autoresearch.AR_MODE_EXCLUSIVITY_START"
+      :hash
+      "cd3d7c54a5e12681"
+      :ref
+      "AR-MODE-EXCLUSIVITY-START:cd3d7c54a5e1"
+      :go
+      "planned B1: start guard refuses while teamwork/swarm active (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending; hardening (Swarm deviation-4 class): the model REFUSES the start where Go would tear the other modes down; one-way (autoresearch-start direction); no Go tests yet"
+    )
+    (
+      :id
+      "AR-NUDGE-BOUNDED"
+      :lean
+      "Autoresearch.AR_NUDGE_BOUNDED"
+      :hash
+      "06a819cff7d3a434"
+      :ref
+      "AR-NUDGE-BOUNDED:06a819cff7d3"
+      :go
+      "planned B3: nudge counter capped at maxAutoresearchNudges in onAutoresearchBeforeSettle (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: µPi addition (OMP has no nudge budget); planned Go mechanism (B3) not implemented; no Go tests yet"
+    )
+    (
+      :id
+      "AR-ONE-PENDING"
+      :lean
+      "Autoresearch.AR_ONE_PENDING"
+      :hash
+      "b7b8d0195912f1c7"
+      :ref
+      "AR-ONE-PENDING:b7b8d0195912"
+      :go
+      "planned B2: runExperimentTool refuses a second start while a run is Pending (coding/workflows/autoresearch_tools.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B2/B4) not implemented; hardens the OMP double-pending race (BugLedger (k)); no Go tests yet"
+    )
+    (
+      :id
+      "AR-RESUME-ARMED"
+      :lean
+      "Autoresearch.AR_RESUME_ARMED"
+      :hash
+      "f66313025a60a751"
+      :ref
+      "AR-RESUME-ARMED:f66313025a60"
+      :go
+      "planned B3: continuation arming flags in onAutoresearchBeforeSettle (coding/workflows/autoresearch.go)"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "Phase 2 pending: planned Go mechanism (B3) not implemented; conjunct 2 restated: an unarmed-to-armed transition passes through an arming event (InitExperiment, RunExperiment, RunComplete or LogExperiment); no Go tests yet"
+    )
+    (
+      :id
+      "AR-SUCC-SOUND"
+      :lean
+      "Autoresearch.successors_sound"
+      :hash
+      "5c4fec5b89c64b61"
+      :ref
+      "AR-SUCC-SOUND:5c4fec5b89c6"
+      :go
+      "bounded explorer soundness bridge (Lean witness: successors_sound at formal/Autoresearch/Explore.lean); run the witness with lake env lean Autoresearch/Explore.lean -- it is a runnable script, NOT a lake exe: lake exe explore runs only the Teamwork/Swarm root driver and never executes this witness"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "model-level witness: explored edges are step edges; no Go counterpart by design"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-BOUNDED-CONCURRENCY"
+      :lean
+      "Autoresearch.AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY"
+      :hash
+      "1d235c5174bfb996"
+      :ref
+      "AR-SWARM-COMPOSE-BOUNDED-CONCURRENCY:1d235c5174bf"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "SwarmBoundedConcurrency LIFTED, not instantiated verbatim: a composed trace is not a Swarm StepStar; same proposition over the wider composed trace class; Go wiring deferred"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-CAP-INTACT"
+      :lean
+      "Autoresearch.AR_SWARM_COMPOSE_CAP_INTACT"
+      :hash
+      "7f614c235b0b7c0f"
+      :ref
+      "AR-SWARM-COMPOSE-CAP-INTACT:7f614c235b0b"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Go wiring deferred (plan.md 'Deferred')"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-DONE-METRIC"
+      :lean
+      "Autoresearch.AR_SWARM_COMPOSE_DONE_METRIC"
+      :hash
+      "6dbfb808d4d3849b"
+      :ref
+      "AR-SWARM-COMPOSE-DONE-METRIC:6dbfb808d4d3"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "payload pinned to the AR_BEST_METRIC fold at reachable endpoints; Done-unit extraction deferred to Go wiring"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-MODE-EXCLUSIVITY"
+      :lean
+      "Autoresearch.AR_SWARM_COMPOSE_MODE_EXCLUSIVITY"
+      :hash
+      "6e806abf871117ed"
+      :ref
+      "AR-SWARM-COMPOSE-MODE-EXCLUSIVITY:6e806abf8711"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "no composed event activates Teamwork; Go wiring deferred (plan.md 'Deferred'); no Go tests yet"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-PAYLOAD-STRING"
+      :lean
+      "Autoresearch.AR_SWARM_COMPOSE_PAYLOAD_STRING"
+      :hash
+      "7226a69de01a457e"
+      :ref
+      "AR-SWARM-COMPOSE-PAYLOAD-STRING:7226a69de01a"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "opaque payload string determined by the AR_BEST_METRIC fold; Go wiring deferred (plan.md 'Deferred'); no Go tests yet"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-SWARM-INV"
+      :lean
+      "Autoresearch.cSwarmInv_preserved"
+      :hash
+      "7be976d2b9d9af1e"
+      :ref
+      "AR-SWARM-COMPOSE-SWARM-INV:7be976d2b9d9"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "payload-opacity preservation lemma for the composed protocol; Go wiring deferred (plan.md 'Deferred'); no Go tests yet"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-SWARM-INV-REACHABLE"
+      :lean
+      "Autoresearch.cSwarmInv_reachable"
+      :hash
+      "ed33984dd77221f5"
+      :ref
+      "AR-SWARM-COMPOSE-SWARM-INV-REACHABLE:ed33984dd772"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "trace-level lift of AR-SWARM-COMPOSE-SWARM-INV; Go wiring deferred (plan.md 'Deferred'); no Go tests yet"
+    )
+    (
+      :id
+      "AR-SWARM-COMPOSE-UNIQUE-IDS"
+      :lean
+      "Autoresearch.AR_SWARM_COMPOSE_UNIQUE_IDS"
+      :hash
+      "8bad27e9c1638e9f"
+      :ref
+      "AR-SWARM-COMPOSE-UNIQUE-IDS:8bad27e9c163"
+      :go
+      "no Go mechanism yet; swarm-composed lineage wiring deferred (plan.md 'Deferred')"
+      :tests
+      ()
+      :status
+      "gap"
+      :reason
+      "opaque lineage handles never collide on the board; Go wiring deferred (plan.md 'Deferred'); no Go tests yet"
+    )
+    (
+      :id
       "HU-INTERRUPT-COVERAGE"
       :lean
       "Hub.interruptCoverage_preservation"

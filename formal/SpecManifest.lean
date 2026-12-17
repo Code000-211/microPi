@@ -68,7 +68,29 @@ def specSurfaceNames : List Name :=
   , `Hub.waitWellDefined_preservation
   , `Hub.interruptCoverage_preservation
   , `Hub.noScopedSteal_preservation
-  , `Hub.Explore.successors_sound ]
+  , `Hub.Explore.successors_sound
+  , `Autoresearch.AR_ONE_PENDING
+  , `Autoresearch.AR_LOG_ONCE
+  , `Autoresearch.AR_KEEP_CLEAN
+  , `Autoresearch.AR_CAP_BOUNDED
+  , `Autoresearch.AR_CAP_BOUNDED_INITIAL
+  , `Autoresearch.AR_RESUME_ARMED
+  , `Autoresearch.AR_NUDGE_BOUNDED
+  , `Autoresearch.AR_BASELINE_STABLE
+  , `Autoresearch.AR_MODE_EXCLUSIVITY_START
+  , `Autoresearch.AR_MODE_EXCLUSIVITY
+  , `Autoresearch.AR_BRANCH_SCOPED_CLEAR
+  , `Autoresearch.AR_BEST_METRIC
+  , `Autoresearch.successors_sound
+  , `Autoresearch.cSwarmInv_preserved
+  , `Autoresearch.cSwarmInv_reachable
+  , `Autoresearch.AR_SWARM_COMPOSE_UNIQUE_IDS
+  , `Autoresearch.AR_SWARM_COMPOSE_BOUNDED_CONCURRENCY
+  , `Autoresearch.AR_SWARM_COMPOSE_MODE_EXCLUSIVITY
+  , `Autoresearch.AR_SWARM_COMPOSE_DONE_METRIC
+  , `Autoresearch.AR_SWARM_COMPOSE_PAYLOAD_STRING
+  , `Autoresearch.AR_SWARM_COMPOSE_CAP_INTACT
+  ]
 
 /-- Modules whose environments are loaded for validation. -/
 def specImportModules : Array Import :=
@@ -79,7 +101,13 @@ def specImportModules : Array Import :=
   , { module := `Swarm.Invariants }
   , { module := `Swarm.Explore }
   , { module := `Hub.Transition }
-  , { module := `Hub.Explore }]
+  , { module := `Hub.Explore }
+  , { module := `Autoresearch.Model }
+  , { module := `Autoresearch.Proofs }
+  , { module := `Autoresearch.Invariants }
+  , { module := `Autoresearch.Explore }
+  , { module := `Autoresearch.Compose }
+  ]
 
 def statusString : SpecStatus → String
   | .covered => "covered"

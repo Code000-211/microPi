@@ -153,8 +153,8 @@ upper-case):
    | `StartAutoresearch` | `:goal <string>` | mode off ⇒ mode on, goal recorded |
    | `InitExperiment` | `:direction <sym>` (`Lower`/`Higher`), `:cap <opt-nat>` | mode on; sets direction + cap, arms resume |
    | `RunExperiment` | `:runId <string>` | mode on, no run in flight, id unused; appends a `Pending` run |
-   | `RunComplete` | `:runId <string>`, `:exitCode <int>`, `:parsedMetric <opt-int>` | named run `Pending`; marks it `Completed` |
-   | `LogExperiment` | `:runId <string>`, `:status <sym>` | mode on, run `Completed` in the current segment, `keep` requires exit 0 + metric, below cap; marks it `Logged` |
+   | `RunComplete` | `:runId <string>`, `:exitCode <int>` (Lean field is `Nat`, so non-negative; signal deaths map to `128 + signum`), `:parsedMetric <opt-int>` | named run `Pending`; marks it `Completed` |
+   | `LogExperiment` | `:runId <string>`, `:status <sym>` | mode on, run `Completed` in the current segment, `keep` requires exit 0 + metric; the cap conjunct gates ANY status, not just `keep` (the corpus pins this via `autoresearch-cap-block.csexp`: a `discard` log blocks at the cap); marks it `Logged` |
    | `ContinueLoop` | none | mode on, armed, no pending input, budget not stopped, nudges < 3 |
    | `ClearAutoresearch` | `:branch <string>` | open session on that branch; closes it, stops the mode only if it is the active branch |
    | `BudgetExhausted` | none | mode on; sets `budgetExhausted`, stops the mode |

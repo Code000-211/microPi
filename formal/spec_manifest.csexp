@@ -16,13 +16,15 @@
       :ref
       "AR-BASELINE-STABLE:ebd0601aeb59"
       :go
-      "planned B2: baseline written only by the segment bump in initExperimentTool (coding/workflows/autoresearch_tools.go)"
+      "newSegmentEffect is the only baseline writer (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchEffectTraces"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: planned Go mechanism (B2) not implemented; no Go tests yet"
+      "witness: the new-segment-is-the-only-baseline-writer trace test"
     )
     (
       :id
@@ -34,13 +36,13 @@
       :ref
       "AR-BEST-METRIC:8dab327c293b"
       :go
-      "planned B2: direction-aware best-metric fold over kept runs (coding/workflows/autoresearch_metrics.go)"
+      "no Go mechanism yet: the direction-aware best-metric fold over kept runs was never wired (RESULTS.md renders the run ledger only)"
       :tests
       ()
       :status
       "gap"
       :reason
-      "Phase 2 pending: planned Go mechanism (B2) not implemented; no Go tests yet"
+      "no Go mechanism: the best-metric fold is not implemented (Phase 2 B2 wired the tool guards/effects and metric parsing, not the fold); no Go tests"
     )
     (
       :id
@@ -52,13 +54,15 @@
       :ref
       "AR-BRANCH-SCOPED-CLEAR:bb0aab0e56a8"
       :go
-      "planned B1: clearAutoresearch resolves sessions by the current branch (coding/workflows/autoresearch.go)"
+      "clearAutoresearchGuard/effect resolve sessions by branch (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: planned Go mechanism (B1) not implemented; scoped by ClearScopedTo: the theorem quantifies over traces whose ClearAutoresearch events all target the stated branch (other-branch clears never occur in such a trace), not arbitrary clears; hardens the OMP cross-branch clear defect (BugLedger (l)); no Go tests yet"
+      "scoped by ClearScopedTo: the theorem quantifies over traces whose ClearAutoresearch events all target the stated branch (other-branch clears never occur in such a trace), not arbitrary clears; hardens the OMP cross-branch clear defect (BugLedger (l)); witness: the xbS* guard fixture"
     )
     (
       :id
@@ -70,13 +74,17 @@
       :ref
       "AR-CAP-BOUNDED:239f3f20568a"
       :go
-      "planned B3: cap check in onAutoresearchBeforeSettle fed by the logExperimentTool counter (coding/workflows/autoresearch.go)"
+      "logExperimentGuard segment-cap conjunct + the M8 settle-path cap backstop (coding/workflows/autoresearch.go, autoresearch_loop.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+        "TestAutoresearchLogExperimentTool"
+        "TestAutoresearchBeforeSettleTable"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Phase 2 pending: no Go tests yet"
+      "log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Witnesses: the capS* guard fixture, the tool-path cap blocks, the settle-path cap backstop"
     )
     (
       :id
@@ -88,13 +96,15 @@
       :ref
       "AR-CAP-BOUNDED-INITIAL:a3cf4880e36f"
       :go
-      "planned B3: cap check in onAutoresearchBeforeSettle fed by the logExperimentTool counter (coding/workflows/autoresearch.go)"
+      "logExperimentGuard segment-cap conjunct at the initial state (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchLogExperimentTool"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "initial-state corollary of AR-CAP-BOUNDED; log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Phase 2 pending"
+      "initial-state corollary of AR-CAP-BOUNDED; log-gate form only; per-segment bound unprovable via cap re-supply; predicate guard-local. Witness: the first log under a cap passes (cap auto-off case)"
     )
     (
       :id
@@ -106,13 +116,16 @@
       :ref
       "AR-KEEP-CLEAN:bf01a2b43c52"
       :go
-      "planned B2: keep-gate in logExperimentTool requires a Completed run with exit 0 and a parsed primary metric (coding/workflows/autoresearch_tools.go)"
+      "logExperimentGuard keep conjunct: Completed + exit 0 + parsed primary metric (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+        "TestAutoresearchLogExperimentTool"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: planned Go mechanism (B2) not implemented; hardens the OMP unverified keep (BugLedger (m)); no Go tests yet"
+      "hardens the OMP unverified keep (BugLedger (m)); witnesses: the keepS* guard fixture and the tool-path keep-gate blocks (dirty, exit, no-metric)"
     )
     (
       :id
@@ -124,13 +137,15 @@
       :ref
       "AR-LOG-ONCE:a28e52e7063f"
       :go
-      "planned B2: logExperimentTool finalizes a Logged run exactly once (coding/workflows/autoresearch_tools.go)"
+      "logExperimentGuard stage conjunct: only a Completed run logs (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchLogExperimentTool"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: planned Go mechanism (B2) not implemented; no Go tests yet"
+      "witness: the logged-run cannot-be-re-logged tool block (any status)"
     )
     (
       :id
@@ -142,13 +157,15 @@
       :ref
       "AR-MODE-EXCLUSIVITY:cf2899f4a0a2"
       :go
-      "planned B1: start guard refuses while teamwork/swarm active (coding/workflows/autoresearch.go)"
+      "no autoresearch effect writes the TeamworkActive/SwarmActive mirrors (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchEffectTraces"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending; one-way only (the Swarm/Teamwork start guards cannot see autoresearch in their own models); no Go tests yet"
+      "one-way only (the Swarm/Teamwork start guards cannot see autoresearch in their own models); witness: the happy-path trace asserts the flags stay off across start..stop"
     )
     (
       :id
@@ -160,13 +177,16 @@
       :ref
       "AR-MODE-EXCLUSIVITY-START:cd3d7c54a5e1"
       :go
-      "planned B1: start guard refuses while teamwork/swarm active (coding/workflows/autoresearch.go)"
+      "startAutoresearchGuard mode-flag conjuncts (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+        "TestAutoresearchControllerLifecycle"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending; hardening (Swarm deviation-4 class): the model REFUSES the start where Go would tear the other modes down; one-way (autoresearch-start direction); no Go tests yet"
+      "hardening (Swarm deviation-4 class): the model REFUSES the start where Go would tear the other modes down; one-way (autoresearch-start direction)"
     )
     (
       :id
@@ -178,13 +198,16 @@
       :ref
       "AR-NUDGE-BOUNDED:06a819cff7d3"
       :go
-      "planned B3: nudge counter capped at maxAutoresearchNudges in onAutoresearchBeforeSettle (coding/workflows/autoresearch.go)"
+      "continueLoopGuard nudge-cap conjunct in onAutoresearchBeforeSettle (coding/workflows/autoresearch.go, autoresearch_loop.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+        "TestAutoresearchBeforeSettleTable"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: µPi addition (OMP has no nudge budget); planned Go mechanism (B3) not implemented; no Go tests yet"
+      "µPi addition (OMP has no nudge budget); witnesses: the exhausted-budget guard block and the settle table's nudge-cap and below-cap cases"
     )
     (
       :id
@@ -196,13 +219,16 @@
       :ref
       "AR-ONE-PENDING:b7b8d0195912"
       :go
-      "planned B2: runExperimentTool refuses a second start while a run is Pending (coding/workflows/autoresearch_tools.go)"
+      "runExperimentGuard no-Pending-in-flight conjunct (coding/workflows/autoresearch.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+        "TestAutoresearchRunExperimentTool"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: planned Go mechanism (B2/B4) not implemented; hardens the OMP double-pending race (BugLedger (k)); no Go tests yet"
+      "hardens the OMP double-pending race (BugLedger (k)); witnesses: the dpS* guard fixture and the tool-path double-pending block"
     )
     (
       :id
@@ -214,13 +240,16 @@
       :ref
       "AR-RESUME-ARMED:f66313025a60"
       :go
-      "planned B3: continuation arming flags in onAutoresearchBeforeSettle (coding/workflows/autoresearch.go)"
+      "continueLoopGuard ArmedResume conjunct + the settle hook's armed check (coding/workflows/autoresearch.go, autoresearch_loop.go)"
       :tests
-      ()
+      (
+        "TestAutoresearchGuardFixtures"
+        "TestAutoresearchBeforeSettleTable"
+      )
       :status
-      "gap"
+      "covered"
       :reason
-      "Phase 2 pending: planned Go mechanism (B3) not implemented; conjunct 2 restated: an unarmed-to-armed transition passes through an arming event (InitExperiment, RunExperiment, RunComplete or LogExperiment); no Go tests yet"
+      "conjunct 2 restated: an unarmed-to-armed transition passes through an arming event (InitExperiment, RunExperiment, RunComplete or LogExperiment); witnesses: the saS* guard fixture (stale arm blocks) and the settle table's unarmed-quiet Stop 4"
     )
     (
       :id

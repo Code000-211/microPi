@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
 // µPi: /autoresearch B1 unit tests. Guard fixtures mirror the Model.lean demo
@@ -36,6 +37,17 @@ func openState() AutoresearchState {
 // and dup-id, logExperimentGuard incl. segment-scoped cap + keep-gate,
 // continueLoopGuard, clearAutoresearchGuard).
 func TestAutoresearchGuardFixtures(t *testing.T) {
+	// spec-coverage (B5): the subtests below mirror the Model.lean demo traces
+	// 1:1; the calls stay at the top level because the runtime catalog records
+	// t.Name() and subtest names would not match the static scan.
+	speccov.SatisfiesLeanClaim(t, "AR-ONE-PENDING:b7b8d0195912")
+	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
+	speccov.SatisfiesLeanClaim(t, "AR-KEEP-CLEAN:bf01a2b43c52")
+	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:f66313025a60")
+	speccov.SatisfiesLeanClaim(t, "AR-NUDGE-BOUNDED:06a819cff7d3")
+	speccov.SatisfiesLeanClaim(t, "AR-MODE-EXCLUSIVITY-START:cd3d7c54a5e1")
+	speccov.SatisfiesLeanClaim(t, "AR-BRANCH-SCOPED-CLEAR:bb0aab0e56a8")
+
 	base := openState()
 
 	t.Run("mode exclusivity (AR-MODE-EXCLUSIVITY)", func(t *testing.T) {
@@ -236,6 +248,13 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 // µPi: guards the effect functions against the Model.lean trace demos and
 // their purity contract (Go effects must not mutate the input state's slices).
 func TestAutoresearchEffectTraces(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "AR-BASELINE-STABLE:ebd0601aeb59")
+	// Weak-witness note (honest scope): the AR-MODE-EXCLUSIVITY witness below
+	// is single-trace/endpoint-only — it asserts TeamworkActive/SwarmActive
+	// stay false across the happy-path trace rather than pinning the property
+	// at every trace step.
+	speccov.SatisfiesLeanClaim(t, "AR-MODE-EXCLUSIVITY:cf2899f4a0a2")
+
 	t.Run("happy path", func(t *testing.T) {
 		s := AutoresearchState{}
 		s = startAutoresearchEffect(s, "minimize val_bpb")
@@ -278,6 +297,11 @@ func TestAutoresearchEffectTraces(t *testing.T) {
 		}
 		if len(s.Runs) != 1 || len(s.Sessions) != 1 {
 			t.Fatal("stop must keep the run ledger and session records (re-entry preserves the run count)")
+		}
+		// AR-MODE-EXCLUSIVITY (trace-level): no effect of an autoresearch run
+		// activates Teamwork or Swarm; the flags stay off across the whole trace.
+		if s.TeamworkActive || s.SwarmActive {
+			t.Fatalf("autoresearch effects must never activate another mode: teamwork=%v swarm=%v", s.TeamworkActive, s.SwarmActive)
 		}
 	})
 
@@ -496,11 +520,66 @@ func TestAutoresearchPersistenceRoundTrip(t *testing.T) {
 	}
 }
 
+// µPi: M6 pair-atomic persistence carry-forward. board.json + RESULTS.md are
+// two atomic writes, not atomic together: the view is written first and the
+// board last, so a crash between them leaves the view ahead of a stale board,
+// and an external edit or deletion can leave the view missing or stale. Any
+// such divergence is healed on the next load: readAutoresearchBoard
+// re-renders the view from the authoritative board. The two scenarios below
+// simulate the resulting missing/stale view states directly (they do not
+// reproduce a real mid-write crash).
+func TestAutoresearchArtifactPairHeal(t *testing.T) {
+	dir := t.TempDir()
+	st := &AutoresearchState{SessionOpened: true, Goal: "minimize val_bpb", MetricDirection: AutoresearchLower}
+	if err := writeAutoresearchArtifacts(dir, st); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	// Simulated divergence 1: RESULTS.md missing while board.json is present
+	// (e.g. deleted externally, or a write-order inversion that never landed
+	// the view). The read heals it from the board.
+	if err := os.Remove(filepath.Join(dir, "RESULTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readAutoresearchBoard(dir); !ok {
+		t.Fatal("readAutoresearchBoard failed")
+	}
+	healed, err := os.ReadFile(filepath.Join(dir, "RESULTS.md"))
+	if err != nil {
+		t.Fatalf("RESULTS.md must be regenerated on read: %v", err)
+	}
+	if !strings.Contains(string(healed), "minimize val_bpb") {
+		t.Fatalf("healed RESULTS.md missing the goal:\n%s", healed)
+	}
+
+	// Simulated divergence 2: RESULTS.md stale (an older state's view
+	// survived). The read re-renders it from the authoritative board.
+	st.Notes = "heal me"
+	if err := writeAutoresearchArtifacts(dir, st); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "RESULTS.md"), []byte("# stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readAutoresearchBoard(dir); !ok {
+		t.Fatal("readAutoresearchBoard failed")
+	}
+	healed2, err := os.ReadFile(filepath.Join(dir, "RESULTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(healed2), "heal me") {
+		t.Fatalf("stale RESULTS.md must be re-rendered from the board:\n%s", healed2)
+	}
+}
+
 // µPi: guards the B1 command lifecycle on a headless controller: start opens
 // the mode, restart is blocked, off stops the mode but keeps sessions and the
 // run ledger, and a teamwork-active controller refuses the start
 // (AR-MODE-EXCLUSIVITY).
 func TestAutoresearchControllerLifecycle(t *testing.T) {
+	speccov.SatisfiesLeanClaim(t, "AR-MODE-EXCLUSIVITY-START:cd3d7c54a5e1")
+
 	c := &Controller{}
 	if err := c.startAutoresearch("minimize val_bpb"); err != nil {
 		t.Fatalf("start: %v", err)

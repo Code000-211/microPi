@@ -12,6 +12,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
 // µPi B2: tool-surface tests for the autoresearch experiment tools
@@ -229,6 +230,9 @@ func TestAutoresearchRunExperimentTool(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
+	// spec-coverage (B5): the tool-path double-pending block below drives
+	// runExperimentGuard's no-Pending-in-flight conjunct (D1 hardening).
+	speccov.SatisfiesLeanClaim(t, "AR-ONE-PENDING:b7b8d0195912")
 	tool := runExperimentTool(nil)
 
 	t.Run("happy run completes with parsed metric", func(t *testing.T) {
@@ -390,6 +394,18 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
+	// spec-coverage (B5): the tool path drives the same guards the fixture
+	// subtests isolate below; calls stay at the top level (runtime catalog
+	// records t.Name(), subtest names would not match the static scan).
+	speccov.SatisfiesLeanClaim(t, "AR-LOG-ONCE:a28e52e7063f")
+	speccov.SatisfiesLeanClaim(t, "AR-KEEP-CLEAN:bf01a2b43c52")
+	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
+	// Weak-witness note (honest scope): the AR-CAP-BOUNDED-INITIAL witness
+	// below is base-case-only — the first log under a cap passes (the
+	// cap-auto-off case). The under-blocking direction (a cap check silently
+	// dropped) is not separately pinned here; the discriminating second-log-
+	// blocked witness lives under AR-CAP-BOUNDED.
+	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED-INITIAL:a3cf4880e36f")
 	tool := logExperimentTool(nil)
 
 	t.Run("happy keep logs and persists RESULTS.md", func(t *testing.T) {
@@ -532,6 +548,21 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
 		if err == nil || !strings.Contains(err.Error(), "earlier segment") {
 			t.Fatalf("want cross-segment block, got %v", err)
+		}
+	})
+
+	t.Run("logged run cannot be re-logged (AR-LOG-ONCE)", func(t *testing.T) {
+		// A Logged run is terminal: the guard's stage conjunct (run must be
+		// Completed) blocks any second log, whatever the status.
+		_, ctx, ctrl := autoresearchToolSetup(t, "")
+		_ = ctrl.startAutoresearch("g")
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r1", Segment: 0, Stage: AutoresearchStageLogged, LogStatus: AutoresearchKeep,
+			ExitCode: intPtr(0), ParsedMetric: intPtr(1),
+		})
+		_, err := autoresearchExec(t, ctx, tool, `{"status":"discard","run_id":"r1"}`)
+		if err == nil || !strings.Contains(err.Error(), "not completed") {
+			t.Fatalf("want logged-run block, got %v", err)
 		}
 	})
 

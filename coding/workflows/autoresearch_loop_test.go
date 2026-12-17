@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/internal/speccov"
 )
 
 // µPi B3: settle-loop tests for the autoresearch continuation hook. They pin
@@ -66,6 +67,12 @@ func arState(ctrl *Controller) AutoresearchState {
 // bumping the nudge), quiet on the Stop 1/2/4 and nudge-cap paths, and the
 // M8 settle-path cap backstop.
 func TestAutoresearchBeforeSettleTable(t *testing.T) {
+	// spec-coverage (B5): the decision-table cases below pin the settle hook
+	// against continueLoopGuard (Model.lean notes 7, 9, 10, 12); calls stay at
+	// the top level (runtime catalog records t.Name()).
+	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:f66313025a60")
+	speccov.SatisfiesLeanClaim(t, "AR-NUDGE-BOUNDED:06a819cff7d3")
+	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
 	cases := []struct {
 		name        string
 		outcome     extension.AgentActivityOutcome

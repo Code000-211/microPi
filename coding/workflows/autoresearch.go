@@ -579,7 +579,12 @@ func (c *Controller) autoresearchRunDir() string {
 }
 
 // writeAutoresearchArtifacts persists the state as board.json (control-state
-// replay, A0 anchor table §1) plus RESULTS.md, atomically.
+// replay, A0 anchor table §1) plus RESULTS.md. The two files are each written
+// atomically but not atomically together (M6): board.json is the authoritative
+// control state and RESULTS.md a derived view, so the view is written first and
+// the board last — a crash between the two writes leaves the VIEW ahead of a
+// stale board; readAutoresearchBoard heals any divergence (missing, stale or
+// ahead) by re-rendering the view from the authoritative board on the next load.
 func writeAutoresearchArtifacts(dir string, st *AutoresearchState) error {
 	if dir == "" || st == nil {
 		return nil
@@ -588,15 +593,19 @@ func writeAutoresearchArtifacts(dir string, st *AutoresearchState) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAtomicFile(filepath.Join(dir, "board.json"), raw); err != nil {
+	if err := writeAtomicFile(filepath.Join(dir, "RESULTS.md"), []byte(renderAutoresearchResultsMarkdown(st))); err != nil {
 		return err
 	}
-	return writeAtomicFile(filepath.Join(dir, "RESULTS.md"), []byte(renderAutoresearchResultsMarkdown(st)))
+	return writeAtomicFile(filepath.Join(dir, "board.json"), raw)
 }
 
 // readAutoresearchBoard loads a persisted board.json. PendingInput is not
 // persisted (transient user state); everything else — including the baseline,
 // whose single writer is NewSegment (AR-BASELINE-STABLE) — replays verbatim.
+// It also heals the M6 pair: RESULTS.md is derived from the board, so any
+// divergent view — missing, stale or ahead of the board (e.g. from a crash
+// between the pair's two writes or an external edit) — is re-rendered from
+// the authoritative board on read.
 func readAutoresearchBoard(dir string) (*AutoresearchState, bool) {
 	raw, err := os.ReadFile(filepath.Join(dir, "board.json"))
 	if err != nil {
@@ -607,6 +616,10 @@ func readAutoresearchBoard(dir string) (*AutoresearchState, bool) {
 		return nil, false
 	}
 	st.PendingInput = false
+	want := renderAutoresearchResultsMarkdown(&st)
+	if got, readErr := os.ReadFile(filepath.Join(dir, "RESULTS.md")); readErr != nil || string(got) != want {
+		_ = writeAtomicFile(filepath.Join(dir, "RESULTS.md"), []byte(want))
+	}
 	return &st, true
 }
 

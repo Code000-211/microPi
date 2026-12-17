@@ -14,7 +14,7 @@ Read more: [Overview](https://pi-in-go.dev/docs/latest/)
 
 ## PiG
 
-PiG is the Go implementation in this repository. The executable is `pig`. PiG follows the exact Pi build pinned in `.upstream/pin` (a release tag, or a pinned commit).
+PiG is the Go implementation in this repository. The executable is `pig`. PiG follows the exact Pi build its `internal/coding/pigversion` pins (the pin file `.upstream/pin` was retired with the parity machinery).
 
 Where you meet it: The `pig` executable and every page of this documentation.
 

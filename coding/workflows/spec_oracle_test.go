@@ -19,6 +19,13 @@ package workflows
 //   - depsSatisfied       -> depsSatisfied (teamwork_guards.go)
 //   - restartCapReached   -> restartCapReached (teamwork_guards.go)
 //
+// Mapped state-form events (slice B4): fixtures whose initial sort is
+// (AutoresearchState ...) run the Go guard/effect pair from autoresearch.go
+// through autoresearchOracleStep (autoresearch_guards.go) and compare the
+// resulting state csexp against the committed outcome — the Lean model and
+// the Go implementation on the same fixtures. A blocked guard compares as
+// bool false per the fixture README.
+//
 // Fixtures with no pure Go counterpart are skipped with a reason recorded in
 // specOracleSkippedClaims; any other unmapped event head fails the test so a
 // new fixture cannot silently drop out of differential coverage.
@@ -45,6 +52,27 @@ var specOracleMappedClaims = []string{
 	"deps-ok-after-dep-done",
 	"restart-cap-reached",
 	"restart-under-cap",
+	// Autoresearch state-form differential (slice B4): the Go guard/effect
+	// pair in autoresearch.go, mapped by autoresearch_guards.go.
+	"autoresearch-budget-stop",
+	"autoresearch-cap-block",
+	"autoresearch-cap-mode-off",
+	"autoresearch-clear-no-session-block",
+	"autoresearch-cross-branch-clear",
+	"autoresearch-cross-segment-log-block",
+	"autoresearch-double-pending-block",
+	"autoresearch-duplicate-run-id-block",
+	"autoresearch-happy-complete",
+	"autoresearch-happy-init",
+	"autoresearch-happy-keep",
+	"autoresearch-happy-run",
+	"autoresearch-happy-start",
+	"autoresearch-keep-gate-dirty-block",
+	"autoresearch-keep-gate-exit-block",
+	"autoresearch-keep-gate-no-metric-block",
+	"autoresearch-log-crash-dirty",
+	"autoresearch-nudge-cap-block",
+	"autoresearch-stale-arm-block",
 }
 
 // specOracleSkippedClaims lists fixtures with no pure Go counterpart; each
@@ -98,6 +126,26 @@ func TestSpecOracleDifferential(t *testing.T) {
 		wantCanonical := string(specsexp.Write(specsexp.List{specsexp.Symbol("outcome"), outcome}))
 		if got := string(specsexp.Write(expected)); got != wantCanonical {
 			t.Errorf("fixture %s: expected and committed outcome disagree (stale outcome file?)\nfixture expected: %s\noutcome file: %s", id, got, wantCanonical)
+		}
+
+		// B4 state-form differential (slice B4): fixtures whose initial sort is
+		// (AutoresearchState ...) run the Go guard/effect pair (autoresearch.go,
+		// mapped by autoresearch_guards.go) and compare the resulting state
+		// csexp against the committed outcome. A blocked guard compares as
+		// bool false per the fixture README.
+		if initialHead, _ := firstSymbol(initial); initialHead == "AutoresearchState" {
+			st, toState := decodeOracleAutoresearchState(t, id, initial)
+			goOutcome, err := autoresearchOracleStep(st, event, toState)
+			if err != nil {
+				t.Fatalf("fixture %s: autoresearch oracle step: %v", id, err)
+			}
+			goCanonical := string(specsexp.Write(goOutcome))
+			oracleCanonical := string(specsexp.Write(outcome))
+			if goCanonical != oracleCanonical {
+				t.Errorf("fixture %s: Go state-form outcome diverges from the committed Lean oracle\nGo:\n%s\noracle:\n%s", id, goCanonical, oracleCanonical)
+			}
+			covered[id] = true
+			continue
 		}
 
 		head, _ := event[0].(specsexp.Symbol)
@@ -320,6 +368,249 @@ func decodeOracleWatchdogRestarts(t *testing.T, fixtureID string, initial specse
 		t.Fatalf("fixture %s: restart probe initial must be a Watchdog sort, got %v", fixtureID, initial)
 	}
 	return int(oracleFieldInt(t, fixtureID, initial, "restartCount"))
+}
+
+// decodeOracleAutoresearchState decodes an initial (AutoresearchState ...)
+// sort (fixtures/README.md slice A8 encoding) into the Go AutoresearchState
+// plus the nested :toState term the differential carries through unchanged
+// (autoresearch_guards.go documents why no autoresearch event writes the
+// Teamwork sub-state). The orchestrator mode flags are read from the nested
+// :toState form into the Go environment mirrors (TeamworkActive/SwarmActive),
+// which the guards consult.
+func decodeOracleAutoresearchState(t *testing.T, fixtureID string, initial specsexp.List) (AutoresearchState, specsexp.Term) {
+	t.Helper()
+	if head, ok := firstSymbol(initial); !ok || head != "AutoresearchState" {
+		t.Fatalf("fixture %s: autoresearch differential requires an (AutoresearchState ...) initial sort, got %v", fixtureID, initial)
+	}
+	toState, ok := oracleField(initial, "toState")
+	if !ok {
+		t.Fatalf("fixture %s: AutoresearchState is missing :toState", fixtureID)
+	}
+	if head, ok := oracleTermHeadSymbol(toState); !ok || head != "State" {
+		t.Fatalf("fixture %s: :toState must be a (State ...) form, got %v", fixtureID, toState)
+	}
+	var st AutoresearchState
+	st.SessionOpened = oracleFieldBool(t, fixtureID, initial, "sessionOpened")
+	st.Goal = oracleFieldString(t, fixtureID, initial, "goal")
+	switch dir := oracleFieldSymbol(t, fixtureID, initial, "metricDirection"); dir {
+	case "Lower":
+		st.MetricDirection = AutoresearchLower
+	case "Higher":
+		st.MetricDirection = AutoresearchHigher
+	default:
+		t.Fatalf("fixture %s: :metricDirection must be Lower or Higher, got %q", fixtureID, dir)
+	}
+	st.MaxIterations = oracleDecodeOptNat(t, fixtureID, initial, "maxIterations")
+	st.Segment = int(oracleFieldInt(t, fixtureID, initial, "segment"))
+	st.Runs = oracleDecodeRuns(t, fixtureID, initial)
+	st.Baseline = oracleDecodeOptBaseline(t, fixtureID, initial, "baseline")
+	st.Notes = oracleFieldString(t, fixtureID, initial, "notes")
+	st.ArmedResume = oracleFieldBool(t, fixtureID, initial, "armedResume")
+	st.PendingInput = oracleFieldBool(t, fixtureID, initial, "pendingInput")
+	st.NudgeCount = int(oracleFieldInt(t, fixtureID, initial, "nudgeCount"))
+	st.BudgetStop = oracleFieldBool(t, fixtureID, initial, "budgetExhausted")
+	sessionsTerm, ok := oracleField(initial, "sessions")
+	if !ok {
+		t.Fatalf("fixture %s: AutoresearchState is missing :sessions", fixtureID)
+	}
+	sessionsList, ok := sessionsTerm.(specsexp.List)
+	if !ok {
+		t.Fatalf("fixture %s: :sessions must be a list, got %v", fixtureID, sessionsTerm)
+	}
+	for _, el := range sessionsList {
+		entry, ok := el.(specsexp.List)
+		if !ok {
+			t.Fatalf("fixture %s: sessions entry must be a list, got %v", fixtureID, el)
+		}
+		st.Sessions = append(st.Sessions, decodeOracleSession(t, fixtureID, entry))
+	}
+	st.ActiveBranch = oracleFieldString(t, fixtureID, initial, "activeBranch")
+	st.TeamworkActive, st.SwarmActive = decodeOracleOrchestratorFlags(t, fixtureID, toState)
+	return st, toState
+}
+
+// oracleDecodeRuns decodes the :runs list of an (AutoresearchState ...) form.
+func oracleDecodeRuns(t *testing.T, fixtureID string, initial specsexp.List) []AutoresearchRun {
+	t.Helper()
+	runsTerm, ok := oracleField(initial, "runs")
+	if !ok {
+		t.Fatalf("fixture %s: AutoresearchState is missing :runs", fixtureID)
+	}
+	runsList, ok := runsTerm.(specsexp.List)
+	if !ok {
+		t.Fatalf("fixture %s: :runs must be a list, got %v", fixtureID, runsTerm)
+	}
+	var runs []AutoresearchRun
+	for _, el := range runsList {
+		entry, ok := el.(specsexp.List)
+		if !ok {
+			t.Fatalf("fixture %s: runs entry must be a list, got %v", fixtureID, el)
+		}
+		runs = append(runs, decodeOracleRun(t, fixtureID, entry))
+	}
+	return runs
+}
+
+// decodeOracleRun decodes one (Run ...) record into the Go autoresearch
+// domain. Stage carries the Lean constructor casing (Pending/Completed/
+// Logged); LogStatus carries the lower-case Lean constructors, checksFailed
+// included (Go stores checks_failed).
+func decodeOracleRun(t *testing.T, fixtureID string, entry specsexp.List) AutoresearchRun {
+	t.Helper()
+	if head, ok := firstSymbol(entry); !ok || head != "Run" {
+		t.Fatalf("fixture %s: runs entry must be headed by Run, got %v", fixtureID, entry)
+	}
+	var r AutoresearchRun
+	r.ID = oracleFieldString(t, fixtureID, entry, "id")
+	r.Segment = int(oracleFieldInt(t, fixtureID, entry, "segment"))
+	switch stage := oracleFieldSymbol(t, fixtureID, entry, "stage"); stage {
+	case "Pending":
+		r.Stage = AutoresearchStagePending
+	case "Completed":
+		r.Stage = AutoresearchStageCompleted
+	case "Logged":
+		r.Stage = AutoresearchStageLogged
+	default:
+		t.Fatalf("fixture %s: :stage must be Pending/Completed/Logged, got %q", fixtureID, stage)
+	}
+	r.ExitCode = oracleDecodeOptNat(t, fixtureID, entry, "exitCode")
+	r.ParsedMetric = oracleDecodeOptInt(t, fixtureID, entry, "parsedMetric")
+	logStatus, ok := oracleField(entry, "logStatus")
+	if !ok {
+		t.Fatalf("fixture %s: Run is missing :logStatus", fixtureID)
+	}
+	switch tv := logStatus.(type) {
+	case specsexp.Symbol:
+		switch tv {
+		case "none":
+			r.LogStatus = ""
+		case "keep":
+			r.LogStatus = AutoresearchKeep
+		case "discard":
+			r.LogStatus = AutoresearchDiscard
+		case "crash":
+			r.LogStatus = AutoresearchCrash
+		case "checksFailed":
+			r.LogStatus = AutoresearchChecksFailed
+		default:
+			t.Fatalf("fixture %s: :logStatus must be none or keep/discard/crash/checksFailed, got %q", fixtureID, tv)
+		}
+	default:
+		t.Fatalf("fixture %s: :logStatus must be none or a LogStatus symbol, got %v", fixtureID, logStatus)
+	}
+	return r
+}
+
+// decodeOracleSession decodes one (Session ...) record.
+func decodeOracleSession(t *testing.T, fixtureID string, entry specsexp.List) AutoresearchSession {
+	t.Helper()
+	if head, ok := firstSymbol(entry); !ok || head != "Session" {
+		t.Fatalf("fixture %s: sessions entry must be headed by Session, got %v", fixtureID, entry)
+	}
+	return AutoresearchSession{
+		Branch: oracleFieldString(t, fixtureID, entry, "branch"),
+		Closed: oracleFieldBool(t, fixtureID, entry, "closed"),
+	}
+}
+
+// decodeOracleOrchestratorFlags reads the orchestrator mode flags out of the
+// nested :toState (State ...) form into the Go environment mirrors.
+func decodeOracleOrchestratorFlags(t *testing.T, fixtureID string, toState specsexp.Term) (teamworkActive, swarmActive bool) {
+	t.Helper()
+	toStateList, ok := toState.(specsexp.List)
+	if !ok {
+		t.Fatalf("fixture %s: :toState must be a list, got %v", fixtureID, toState)
+	}
+	orchTerm, ok := oracleField(toStateList, "orchestrator")
+	if !ok {
+		t.Fatalf("fixture %s: :toState State is missing :orchestrator", fixtureID)
+	}
+	orch, ok := orchTerm.(specsexp.List)
+	if !ok {
+		t.Fatalf("fixture %s: :orchestrator must be a list, got %v", fixtureID, orchTerm)
+	}
+	return oracleFieldBool(t, fixtureID, orch, "teamworkActive"),
+		oracleFieldBool(t, fixtureID, orch, "swarmActive")
+}
+
+func oracleFieldBool(t *testing.T, fixtureID string, l specsexp.List, key string) bool {
+	t.Helper()
+	v, ok := oracleField(l, key)
+	if !ok {
+		t.Fatalf("fixture %s: missing :%s", fixtureID, key)
+	}
+	b, ok := v.(specsexp.Bool)
+	if !ok {
+		t.Fatalf("fixture %s: :%s must be a bool, got %v", fixtureID, key, v)
+	}
+	return bool(b)
+}
+
+// oracleDecodeOptNat decodes an Option Nat field: the none symbol or a
+// non-negative integer (Lean fieldNat domain).
+func oracleDecodeOptNat(t *testing.T, fixtureID string, l specsexp.List, key string) *int {
+	t.Helper()
+	v, ok := oracleField(l, key)
+	if !ok {
+		t.Fatalf("fixture %s: missing :%s", fixtureID, key)
+	}
+	switch tv := v.(type) {
+	case specsexp.Symbol:
+		if tv == "none" {
+			return nil
+		}
+	case specsexp.Int:
+		if tv < 0 {
+			t.Fatalf("fixture %s: :%s must be none or a non-negative integer (Option Nat), got %d", fixtureID, key, tv)
+		}
+		i := int(tv)
+		return &i
+	}
+	t.Fatalf("fixture %s: :%s must be none or a non-negative integer, got %v", fixtureID, key, v)
+	return nil
+}
+
+// oracleDecodeOptInt decodes an Option Int field: the none symbol or an
+// integer (the metric proxy allows negatives).
+func oracleDecodeOptInt(t *testing.T, fixtureID string, l specsexp.List, key string) *int {
+	t.Helper()
+	v, ok := oracleField(l, key)
+	if !ok {
+		t.Fatalf("fixture %s: missing :%s", fixtureID, key)
+	}
+	switch tv := v.(type) {
+	case specsexp.Symbol:
+		if tv == "none" {
+			return nil
+		}
+	case specsexp.Int:
+		i := int(tv)
+		return &i
+	}
+	t.Fatalf("fixture %s: :%s must be none or an integer, got %v", fixtureID, key, v)
+	return nil
+}
+
+// oracleDecodeOptBaseline decodes the Option String :baseline field with the
+// M3 normalization (M-B1 challenger finding M3): the none symbol maps to Go's
+// "" baseline (Go represents Option String as "" = none), any string maps
+// verbatim. Lean's some "" is unrepresentable in Go and unpinned by fixtures.
+func oracleDecodeOptBaseline(t *testing.T, fixtureID string, l specsexp.List, key string) string {
+	t.Helper()
+	v, ok := oracleField(l, key)
+	if !ok {
+		t.Fatalf("fixture %s: missing :%s", fixtureID, key)
+	}
+	switch tv := v.(type) {
+	case specsexp.Symbol:
+		if tv == "none" {
+			return ""
+		}
+	case specsexp.String:
+		return string(tv)
+	}
+	t.Fatalf("fixture %s: :%s must be none or a string, got %v", fixtureID, key, v)
+	return ""
 }
 
 // firstSymbol returns the head symbol of a non-empty list term.

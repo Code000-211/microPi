@@ -12,8 +12,10 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
 	"github.com/MichaelKinsy/PiG/coding/fastxivext"
 	"github.com/MichaelKinsy/PiG/coding/memoryext"
+	"github.com/MichaelKinsy/PiG/coding/ollamacloudext"
 	"github.com/MichaelKinsy/PiG/coding/radianceext"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
+	"github.com/MichaelKinsy/PiG/coding/websearchext"
 	"github.com/MichaelKinsy/PiG/coding/workflows"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
 	"github.com/MichaelKinsy/PiG/internal/packagemanager"
@@ -26,6 +28,8 @@ var BuiltInNames = []string{
 	memoryext.ExtensionName,
 	radianceext.ExtensionName,
 	fastxivext.ExtensionName,
+	ollamacloudext.ExtensionName,
+	websearchext.ExtensionName,
 }
 
 // BuiltInExtensions returns microPi's native built-in extension factories for cli.MainOptions
@@ -37,6 +41,8 @@ func BuiltInExtensions() []extension.InlineExtension {
 		memoryext.InlineExtension(),
 		radianceext.InlineExtension(),
 		fastxivext.InlineExtension(),
+		ollamacloudext.InlineExtension(),
+		websearchext.InlineExtension(),
 	}
 }
 

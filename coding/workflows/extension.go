@@ -119,6 +119,9 @@ func Factory() extension.ExtensionFactory {
 			if res, handled := ctrl.onSwarmBeforeSettle(ctx, evt); handled {
 				return res, nil
 			}
+			if res, handled := ctrl.onAutoresearchBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
 			return extension.AgentBeforeSettleEventResult{}, nil
 		})
 

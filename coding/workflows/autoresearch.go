@@ -726,7 +726,11 @@ func (c *Controller) startAutoresearch(goal string) error {
 		return errors.New("/autoresearch cannot start while /teamwork or /swarm is active (mode exclusivity, AR-MODE-EXCLUSIVITY)")
 	}
 
-	branch, created, warn, err := ensureAutoresearchBranch(context.Background(), cwd, trimmedGoal)
+	// µPi M9: the branch gate's git calls run under a bounded context; the
+	// command path has no deadline of its own and a hung git must not hang it.
+	gitCtx, gitCancel := autoresearchGitContext(context.Background())
+	branch, created, warn, err := ensureAutoresearchBranch(gitCtx, cwd, trimmedGoal)
+	gitCancel()
 	if err != nil {
 		return err
 	}
@@ -772,7 +776,9 @@ func (c *Controller) startAutoresearch(goal string) error {
 // (stopAutoresearchEffect; anchor table §5).
 func (c *Controller) stopAutoresearch(reason string) {
 	c.mu.Lock()
-	if c.autoresearch == nil || !stopAutoresearchGuard(*c.autoresearch) {
+	// µPi M5: a disposed controller (session teardown) must not run the stop's
+	// side effects — tool sync and notify race shutdown — so bail before them.
+	if c.disposed || c.autoresearch == nil || !stopAutoresearchGuard(*c.autoresearch) {
 		c.mu.Unlock()
 		return
 	}
@@ -803,7 +809,10 @@ func (c *Controller) clearAutoresearch() error {
 	if cwd == "" {
 		return errors.New("/autoresearch clear requires a session workspace to resolve the current branch")
 	}
-	branch, err := currentGitBranch(context.Background(), cwd)
+	// µPi M9: bounded git context, same rationale as startAutoresearch.
+	gitCtx, gitCancel := autoresearchGitContext(context.Background())
+	branch, err := currentGitBranch(gitCtx, cwd)
+	gitCancel()
 	if err != nil {
 		return fmt.Errorf("/autoresearch clear: %w", err)
 	}

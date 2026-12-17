@@ -23,6 +23,7 @@ type AskQuestionsComponent struct {
 	writeIns      []string
 	skipped       []bool
 	editingWrite  bool
+	writeEditor   *tui.Editor
 	countdownSecs int
 	countdown     *tui.CountdownTimer
 	done          bool
@@ -37,11 +38,28 @@ func NewAskQuestionsComponent(req extension.AskQuestionsRequest) *AskQuestionsCo
 	for i := range sel {
 		sel[i] = make(map[int]bool)
 	}
+	ed := tui.NewEditor()
 	c := &AskQuestionsComponent{
-		req:      req,
-		selected: sel,
-		writeIns: make([]string, n),
-		skipped:  make([]bool, n),
+		req:         req,
+		selected:    sel,
+		writeIns:    make([]string, n),
+		skipped:     make([]bool, n),
+		writeEditor: ed,
+	}
+	// µPi: reuse the full multi-line wrapping tui.Editor for "Other" write-in answers so cursor
+	// movement, word jumps, kill-ring, paste, and line wrapping match the main user prompt.
+	ed.OnSubmit = func(text string) {
+		if !c.editingWrite {
+			return
+		}
+		c.writeIns[c.step] = text
+		c.editingWrite = false
+		c.writeEditor.SetFocused(false)
+		if q, ok := c.currentQuestion(); ok && !q.MultiSelect && strings.TrimSpace(text) != "" {
+			c.selected[c.step] = make(map[int]bool)
+			c.skipped[c.step] = false
+			c.advanceStep()
+		}
 	}
 	if n == 0 {
 		c.done = true
@@ -50,7 +68,12 @@ func NewAskQuestionsComponent(req extension.AskQuestionsRequest) *AskQuestionsCo
 }
 
 // SetFocused implements tui.Focusable.
-func (c *AskQuestionsComponent) SetFocused(focused bool) { c.focused = focused }
+func (c *AskQuestionsComponent) SetFocused(focused bool) {
+	c.focused = focused
+	if c.writeEditor != nil {
+		c.writeEditor.SetFocused(focused && c.editingWrite)
+	}
+}
 
 // Invalidate implements tui.Component.
 func (c *AskQuestionsComponent) Invalidate() {}
@@ -142,8 +165,19 @@ func (c *AskQuestionsComponent) rowIndices(q extension.AskQuestionItem) (writeIn
 	return writeInIdx, skipIdx, confirmIdx, next
 }
 
+func (c *AskQuestionsComponent) startWriteEdit() {
+	c.editingWrite = true
+	if c.writeEditor != nil {
+		c.writeEditor.SetText(c.writeIns[c.step])
+		c.writeEditor.SetFocused(true)
+	}
+}
+
 func (c *AskQuestionsComponent) advanceStep() {
 	c.editingWrite = false
+	if c.writeEditor != nil {
+		c.writeEditor.SetFocused(false)
+	}
 	if c.step+1 >= len(c.req.Questions) {
 		c.done = true
 		return
@@ -180,28 +214,18 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 	writeInIdx, skipIdx, confirmIdx, total := c.rowIndices(q)
 
 	if c.editingWrite {
-		switch {
-		case kb.Matches(data, tui.KBSelectCancel):
-			c.editingWrite = false
-		case kb.Matches(data, tui.KBSelectConfirm):
-			c.editingWrite = false
-			if !q.MultiSelect && strings.TrimSpace(c.writeIns[c.step]) != "" {
-				c.selected[c.step] = make(map[int]bool)
-				c.skipped[c.step] = false
-				c.advanceStep()
+		if kb.Matches(data, tui.KBSelectCancel) {
+			if c.writeEditor != nil {
+				c.writeIns[c.step] = c.writeEditor.GetExpandedText()
+				c.writeEditor.SetFocused(false)
 			}
-		case kb.Matches(data, tui.KBEditorDeleteCharBack) || tui.MatchesKeyID(data, "backspace"):
-			r := []rune(c.writeIns[c.step])
-			if len(r) > 0 {
-				c.writeIns[c.step] = string(r[:len(r)-1])
-			}
-		default:
-			cleaned := stripBracketedPaste(data)
-			cleaned = strings.ReplaceAll(cleaned, "\r\n", " ")
-			cleaned = strings.ReplaceAll(cleaned, "\n", " ")
-			cleaned = strings.ReplaceAll(cleaned, "\r", " ")
-			if len(cleaned) > 0 && cleaned[0] >= 0x20 && cleaned[0] != 0x7f {
-				c.writeIns[c.step] += cleaned
+			c.editingWrite = false
+			return
+		}
+		if c.writeEditor != nil {
+			c.writeEditor.HandleInput(data)
+			if c.editingWrite {
+				c.writeIns[c.step] = c.writeEditor.GetExpandedText()
 			}
 		}
 		return
@@ -227,7 +251,7 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 			toggleOption(c.selected[c.step], c.cursor)
 			c.skipped[c.step] = false
 		} else if c.cursor == writeInIdx {
-			c.editingWrite = true
+			c.startWriteEdit()
 		}
 	case kb.Matches(data, tui.KBSelectConfirm):
 		switch {
@@ -237,7 +261,7 @@ func (c *AskQuestionsComponent) HandleInput(data string) {
 			c.skipped[c.step] = true
 			c.advanceStep()
 		case c.cursor == writeInIdx:
-			c.editingWrite = true
+			c.startWriteEdit()
 		case c.cursor == confirmIdx:
 			c.skipped[c.step] = false
 			c.advanceStep()
@@ -302,7 +326,27 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 	lines := []string{
 		rule,
 		widthx.TruncateToWidth(" "+t.Fg("accent", t.Bold(header)), width, "...", true),
-		widthx.TruncateToWidth(" "+t.Bold(q.Question), width, "...", true),
+	}
+	// µPi: render optional global and per-question context wrapped above the question.
+	ctxText := strings.TrimSpace(c.req.Context)
+	if qCtx := strings.TrimSpace(q.Context); qCtx != "" {
+		if ctxText != "" && ctxText != qCtx {
+			ctxText += "\n" + qCtx
+		} else {
+			ctxText = qCtx
+		}
+	}
+	if ctxText != "" {
+		ctxPrefix := " " + t.Fg("border", "│") + " "
+		ctxWrapWidth := max(1, width-3)
+		for _, cLine := range widthx.WrapTextWithAnsi(ctxText, ctxWrapWidth) {
+			lines = append(lines, widthx.TruncateToWidth(ctxPrefix+t.Fg("muted", cLine), width, "...", true))
+		}
+	}
+	// µPi: word-wrap long question text instead of truncating to a single line.
+	qWrapWidth := max(1, width-1)
+	for _, qLine := range widthx.WrapTextWithAnsi(q.Question, qWrapWidth) {
+		lines = append(lines, widthx.TruncateToWidth(" "+t.Bold(qLine), width, "...", true))
 	}
 	if q.MultiSelect {
 		lines = append(lines, widthx.TruncateToWidth(" "+t.Fg("muted", "Select one or more options (Space to toggle, Enter to confirm)"), width, "...", true))
@@ -323,14 +367,24 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 			}
 		}
 		label := opt.Label
-		if opt.Recommended {
+		if opt.Recommended && !strings.Contains(strings.ToLower(label), "(recommended)") {
 			label += " " + t.Fg("success", "(Recommended)")
 		}
 		if opt.Description != "" {
 			label += " " + t.Fg("muted", "— "+opt.Description)
 		}
-		row := fmt.Sprintf(" %s %s%s", pointer, t.Fg("muted", prefix), label)
-		lines = append(lines, widthx.TruncateToWidth(row, width, "...", true))
+		lead := fmt.Sprintf(" %s %s", pointer, t.Fg("muted", prefix))
+		leadW := widthx.VisibleWidth(lead)
+		optWrapWidth := max(1, width-leadW)
+		wrapped := widthx.WrapTextWithAnsi(label, optWrapWidth)
+		indent := strings.Repeat(" ", leadW)
+		for li, part := range wrapped {
+			if li == 0 {
+				lines = append(lines, widthx.TruncateToWidth(lead+part, width, "...", true))
+			} else {
+				lines = append(lines, widthx.TruncateToWidth(indent+part, width, "...", true))
+			}
+		}
 	}
 
 	if writeInIdx >= 0 {
@@ -339,16 +393,25 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 			pointer = t.Fg("accent", "›")
 		}
 		val := c.writeIns[c.step]
-		var body string
 		switch {
-		case c.editingWrite:
-			body = t.Fg("accent", "Other: ") + val + "█"
+		case c.editingWrite && c.writeEditor != nil:
+			lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, t.Fg("accent", "Other (editing — full editor, Enter to apply, Esc to leave):")), width, "...", true))
+			lines = append(lines, c.writeEditor.Render(width)...)
 		case val != "":
-			body = "Other: " + t.Fg("accent", val)
+			lead := fmt.Sprintf(" %s %s", pointer, "Other: ")
+			leadW := widthx.VisibleWidth(lead)
+			wrapped := widthx.WrapTextWithAnsi(t.Fg("accent", val), max(1, width-leadW))
+			indent := strings.Repeat(" ", leadW)
+			for li, part := range wrapped {
+				if li == 0 {
+					lines = append(lines, widthx.TruncateToWidth(lead+part, width, "...", true))
+				} else {
+					lines = append(lines, widthx.TruncateToWidth(indent+part, width, "...", true))
+				}
+			}
 		default:
-			body = t.Fg("muted", "Other (type custom answer)")
+			lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, t.Fg("muted", "Other (type custom answer)")), width, "...", true))
 		}
-		lines = append(lines, widthx.TruncateToWidth(fmt.Sprintf(" %s %s", pointer, body), width, "...", true))
 	}
 
 	if confirmIdx >= 0 {

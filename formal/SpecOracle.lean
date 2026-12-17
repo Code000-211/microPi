@@ -137,11 +137,17 @@ private def encodeOptStr (o : Option String) : Sexp.Sexp :=
   | none => .sym "none"
   | some s => .str s
 
-/-- Option Nat encoding: `none` symbol or an integer (hub waiter `deadline`). -/
+/-- Option Nat / Option Int encodings (slice A8): `none` symbol or an
+integer (hub waiter `deadline`; `maxIterations`, `exitCode`, `parsedMetric`). -/
 private def encodeOptNat (o : Option Nat) : Sexp.Sexp :=
   match o with
   | none => .sym "none"
   | some n => .int (Int.ofNat n)
+
+private def encodeOptInt (o : Option Int) : Sexp.Sexp :=
+  match o with
+  | none => .sym "none"
+  | some n => .int n
 
 private def encodeStringList (xs : List String) : Sexp.Sexp :=
   .list ((xs.map (fun s => Sexp.Sexp.str s)).toArray)
@@ -224,6 +230,51 @@ private def encodeHubState (s : Hub.State) : Sexp.Sexp :=
     .kw "waiters", .list ((s.waiters.map encodeHubWaiter).toArray),
     .kw "messages", .list ((s.messages.map encodeHubMessage).toArray)]
 
+/-! ## Autoresearch encoders (slice A8; `Autoresearch/Model.lean` constructors,
+README field order and constructor casing — LogStatus constructors are
+lower-case, so the status symbols are `keep|discard|crash|checksFailed`) -/
+
+private def encodeMetricDirection (d : Autoresearch.MetricDirection) : Sexp.Sexp :=
+  .sym <| match d with | .Lower => "Lower" | .Higher => "Higher"
+
+private def encodeRunStage (s : Autoresearch.RunStage) : Sexp.Sexp :=
+  .sym <| match s with
+    | .Pending => "Pending" | .Completed => "Completed" | .Logged => "Logged"
+
+private def encodeLogStatus (s : Autoresearch.LogStatus) : Sexp.Sexp :=
+  .sym <| match s with
+    | Autoresearch.LogStatus.keep => "keep"
+    | Autoresearch.LogStatus.discard => "discard"
+    | Autoresearch.LogStatus.crash => "crash"
+    | Autoresearch.LogStatus.checksFailed => "checksFailed"
+
+private def encodeRun (r : Autoresearch.Run) : Sexp.Sexp :=
+  .list #[.sym "Run", .kw "id", .str r.id, .kw "segment", .int (Int.ofNat r.segment),
+    .kw "stage", encodeRunStage r.stage, .kw "exitCode", encodeOptNat r.exitCode,
+    .kw "parsedMetric", encodeOptInt r.parsedMetric,
+    .kw "logStatus", match r.logStatus with
+      | none => .sym "none" | some s => encodeLogStatus s]
+
+private def encodeSession (x : Autoresearch.Session) : Sexp.Sexp :=
+  .list #[.sym "Session", .kw "branch", .str x.branch, .kw "closed", .bool x.closed]
+
+/-- `(AutoresearchState :toState <State form> ...)` — mirrors the fixture
+encoder in `Fixtures.decodeAutoresearchState`. -/
+private def encodeAutoresearchState (s : Autoresearch.State) : Sexp.Sexp :=
+  .list #[.sym "AutoresearchState", .kw "toState", encodeState s.toState,
+    .kw "sessionOpened", .bool s.sessionOpened, .kw "goal", .str s.goal,
+    .kw "metricDirection", encodeMetricDirection s.metricDirection,
+    .kw "maxIterations", encodeOptNat s.maxIterations,
+    .kw "segment", .int (Int.ofNat s.segment),
+    .kw "runs", .list ((s.runs.map encodeRun).toArray),
+    .kw "baseline", encodeOptStr s.baseline,
+    .kw "notes", .str s.notes, .kw "armedResume", .bool s.armedResume,
+    .kw "pendingInput", .bool s.pendingInput,
+    .kw "nudgeCount", .int (Int.ofNat s.nudgeCount),
+    .kw "budgetExhausted", .bool s.budgetExhausted,
+    .kw "sessions", .list ((s.sessions.map encodeSession).toArray),
+    .kw "activeBranch", .str s.activeBranch]
+
 /-- Encode an initial/expected sort value back into its c-sexp sort form. -/
 private def encodeSort (sv : Fixtures.SortVal) : Sexp.Sexp := match sv with
   | .ledger ls => .list (#[Sexp.Sexp.sym "Ledger"] ++ (ls.map encodeGateEntry).toArray)
@@ -231,6 +282,7 @@ private def encodeSort (sv : Fixtures.SortVal) : Sexp.Sexp := match sv with
   | .watchdog wd => encodeWatchdog wd
   | .state s => encodeState s
   | .hub s => encodeHubState s
+  | .autoresearchState s => encodeAutoresearchState s
 
 /-! ## Evaluation: the real model functions -/
 
@@ -320,6 +372,54 @@ private def hubEvalOutcome (st : Hub.State) (n : String)
       else pure (encodeHubState (Hub.claimEffect st claimer scope byR))
   | _ => .error s!"unknown Hub event {n}"
 
+private def requireAutoresearchState (sv : Fixtures.SortVal) (name : String) :
+    Except String Autoresearch.State :=
+  match sv with
+  | .autoresearchState s => .ok s
+  | _ => .error s!"event {name}: requires an (AutoresearchState ...) initial sort"
+
+/-- Evaluate one autoresearch event: a blocked guard yields `.bool false`
+(README: never a sort form), otherwise the canonical effect state. -/
+private def arOutcome (sv : Fixtures.SortVal) (name : String)
+    (guard : Autoresearch.State → Bool)
+    (effect : Autoresearch.State → Autoresearch.State) : Except String Sexp.Sexp := do
+  let st ← requireAutoresearchState sv name
+  if guard st = false then
+    pure (.bool false)
+  else
+    pure (encodeAutoresearchState (effect st))
+
+-- Event-argument decoders for the autoresearch events (constructor fields;
+-- mirrors `Fixtures.lean`, whose equivalents are private).
+private def decodeMetricDirection (s : String) : Except String Autoresearch.MetricDirection :=
+  match s with
+  | "Lower" => .ok .Lower
+  | "Higher" => .ok .Higher
+  | _ => .error s!"unknown MetricDirection symbol {s}"
+
+private def decodeLogStatus (s : String) : Except String Autoresearch.LogStatus :=
+  match s with
+  | "keep" => .ok .keep
+  | "discard" => .ok .discard
+  | "crash" => .ok .crash
+  | "checksFailed" => .ok .checksFailed
+  | _ => .error s!"unknown LogStatus symbol {s}"
+
+private def decodeOptNat (t : Sexp.Sexp) : Except String (Option Nat) :=
+  match t with
+  | .sym "none" => .ok none
+  | .int n =>
+      match n.toNat? with
+      | some k => .ok (some k)
+      | none => .error s!"Option Nat: negative integer {n}"
+  | _ => .error "Option Nat: expected `none` or a non-negative integer"
+
+private def decodeOptInt (t : Sexp.Sexp) : Except String (Option Int) :=
+  match t with
+  | .sym "none" => .ok none
+  | .int n => .ok (some n)
+  | _ => .error "Option Int: expected `none` or an integer"
+
 /-- Evaluate one fixture's probe/event through the real Lean model functions and
 return the outcome as a c-sexp term: `.bool` for guard probes and blocked
 events, the canonical sort form for a deterministic transition's effect
@@ -346,6 +446,42 @@ private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
   | "restartCapReached" => do
       let wd ← requireWatchdog sv evName
       pure (.bool (restartCapReached { initialState with watchdog := wd }))
+  | "StartAutoresearch" => do
+      let g ← fieldStr args "goal"
+      arOutcome sv evName Autoresearch.startAutoresearchGuard
+        (Autoresearch.startAutoresearchEffect · g)
+  | "InitExperiment" => do
+      let ds ← fieldSym args "direction"
+      let d ← decodeMetricDirection ds
+      let capT ← field args "cap"
+      let cap ← decodeOptNat capT
+      arOutcome sv evName Autoresearch.initExperimentGuard
+        (Autoresearch.initExperimentEffect · d cap)
+  | "RunExperiment" => do
+      let rid ← fieldStr args "runId"
+      arOutcome sv evName (Autoresearch.runExperimentGuard · rid)
+        (Autoresearch.runExperimentEffect · rid)
+  | "RunComplete" => do
+      let rid ← fieldStr args "runId"
+      let ec ← fieldNat args "exitCode"
+      let pmT ← field args "parsedMetric"
+      let pm ← decodeOptInt pmT
+      arOutcome sv evName (Autoresearch.runCompleteGuard · rid)
+        (Autoresearch.runCompleteEffect · rid ec pm)
+  | "LogExperiment" => do
+      let rid ← fieldStr args "runId"
+      let ss ← fieldSym args "status"
+      let st ← decodeLogStatus ss
+      arOutcome sv evName (Autoresearch.logExperimentGuard · rid st)
+        (Autoresearch.logExperimentEffect · rid st)
+  | "ContinueLoop" =>
+      arOutcome sv evName Autoresearch.continueLoopGuard Autoresearch.continueLoopEffect
+  | "BudgetExhausted" =>
+      arOutcome sv evName Autoresearch.budgetExhaustedGuard Autoresearch.budgetExhaustedEffect
+  | "ClearAutoresearch" => do
+      let br ← fieldStr args "branch"
+      arOutcome sv evName (Autoresearch.clearAutoresearchGuard · br)
+        (Autoresearch.clearAutoresearchEffect · br)
   | n => do
       -- Hub model event ('Hardened wait' S4/T4): deterministic Hub.stepCase path.
       match n with

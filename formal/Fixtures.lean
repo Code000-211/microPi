@@ -22,6 +22,7 @@ import Teamwork.Model.State
 import Hub.State
 import Hub.Transition
 import Teamwork.Model.Transition
+import Autoresearch.Model
 
 open Teamwork.Model
 
@@ -164,8 +165,11 @@ def decodeHubReporter (s : String) : Except String Hub.Reporter :=
   | "Message" => .ok .Message
   | _ => .error s!"unknown Hub.Reporter symbol {s}"
 
+/-! ## Autoresearch decoders (slice A8; `Autoresearch/Model.lean` constructors) -/
+
 /-- Option Nat encoding: `none` symbol or a bare non-negative integer
-(the README's Option String rule extended to Nat; hub waiter `deadline`). -/
+(the README's Option String rule extended to Nat; hub waiter `deadline`,
+`maxIterations`, `exitCode`). -/
 private def decodeOptNat (t : Sexp.Sexp) : Except String (Option Nat) :=
   match t with
   | .sym "none" => .ok none
@@ -174,6 +178,75 @@ private def decodeOptNat (t : Sexp.Sexp) : Except String (Option Nat) :=
       | some k => .ok (some k)
       | none => .error s!"Option Nat: negative integer {n}"
   | _ => .error "Option Nat: expected `none` or a non-negative integer"
+
+/-- Option Int encoding: `none` symbol or a bare integer (`parsedMetric`; real
+metrics are floats, the model stores the Int proxy — negative values allowed). -/
+private def decodeOptInt (t : Sexp.Sexp) : Except String (Option Int) :=
+  match t with
+  | .sym "none" => .ok none
+  | .int n => .ok (some n)
+  | _ => .error "Option Int: expected `none` or an integer"
+
+private def decodeMetricDirection (s : String) : Except String Autoresearch.MetricDirection :=
+  match s with
+  | "Lower" => .ok .Lower
+  | "Higher" => .ok .Higher
+  | _ => .error s!"unknown MetricDirection symbol {s}"
+
+private def decodeRunStage (s : String) : Except String Autoresearch.RunStage :=
+  match s with
+  | "Pending" => .ok .Pending
+  | "Completed" => .ok .Completed
+  | "Logged" => .ok .Logged
+  | _ => .error s!"unknown RunStage symbol {s}"
+
+-- LogStatus constructors are lower-case in Lean; fixtures use the exact
+-- constructor casing (README rule), so the symbols are `keep|discard|crash|checksFailed`.
+private def decodeLogStatus (s : String) : Except String Autoresearch.LogStatus :=
+  match s with
+  | "keep" => .ok .keep
+  | "discard" => .ok .discard
+  | "crash" => .ok .crash
+  | "checksFailed" => .ok .checksFailed
+  | _ => .error s!"unknown LogStatus symbol {s}"
+
+def decodeRun (t : Sexp.Sexp) : Except String Autoresearch.Run :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "Run"
+      let id ← fieldStr items "id"
+      let sg ← fieldNat items "segment"
+      let stg ← fieldSym items "stage"
+      let st ← decodeRunStage stg
+      let ecT ← field items "exitCode"
+      let ec ← decodeOptNat ecT
+      let pmT ← field items "parsedMetric"
+      let pm ← decodeOptInt pmT
+      let lsT ← field items "logStatus"
+      let ls ← match lsT with
+        | .sym "none" => pure (none : Option Autoresearch.LogStatus)
+        | _ => do
+            let lsSym ← fieldSymOf lsT "logStatus"
+            pure (some (← decodeLogStatus lsSym))
+      pure { id := id, segment := sg, stage := st, exitCode := ec,
+             parsedMetric := pm, logStatus := ls }
+  | _ => .error "Run: expected a list"
+where
+  /-- `fieldSym` on a term we already have (not an items array). -/
+  fieldSymOf (t : Sexp.Sexp) (name : String) : Except String String :=
+    match t with
+    | .sym s => .ok s
+    | _ => .error s!"field :{name}: expected a symbol"
+
+def decodeSession (t : Sexp.Sexp) : Except String Autoresearch.Session :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "Session"
+      let br ← fieldStr items "branch"
+      let c ← fieldBool items "closed"
+      pure { branch := br, closed := c }
+  | _ => .error "Session: expected a list"
+
 
 /-! ## Record decoders (keyword fields mirror State.lean declaration order) -/
 
@@ -381,6 +454,43 @@ def decodeHubState (t : Sexp.Sexp) : Except String Hub.State :=
         | _ => .error "messages: expected a list"
       pure { jobs := jbs.toList, waiters := wts.toList, messages := msgs.toList }
   | _ => .error "HubState: expected a list"
+/-- `(AutoresearchState :toState <State form> ...)` — the inherited Teamwork
+state is nested under `:toState` and decoded with the existing `decodeState`;
+the autoresearch fields follow in `Autoresearch.State` declaration order. -/
+def decodeAutoresearchState (t : Sexp.Sexp) : Except String Autoresearch.State :=
+  match t with
+  | .list items => do
+      let _ ← checkHead items "AutoresearchState"
+      let tsT ← field items "toState"
+      let tw ← decodeState tsT
+      let so ← fieldBool items "sessionOpened"
+      let g ← fieldStr items "goal"
+      let ds ← fieldSym items "metricDirection"
+      let d ← decodeMetricDirection ds
+      let capT ← field items "maxIterations"
+      let cap ← decodeOptNat capT
+      let sg ← fieldNat items "segment"
+      let runsT ← field items "runs"
+      let rs ← match runsT with
+        | .list xs => do pure (← xs.mapM decodeRun)
+        | _ => .error "runs: expected a list"
+      let blT ← field items "baseline"
+      let bl ← decodeOptStr blT
+      let nt ← fieldStr items "notes"
+      let ar ← fieldBool items "armedResume"
+      let pi ← fieldBool items "pendingInput"
+      let nc ← fieldNat items "nudgeCount"
+      let be ← fieldBool items "budgetExhausted"
+      let sessT ← field items "sessions"
+      let ss ← match sessT with
+        | .list xs => do pure (← xs.mapM decodeSession)
+        | _ => .error "sessions: expected a list"
+      let ab ← fieldStr items "activeBranch"
+      pure { toState := tw, sessionOpened := so, goal := g, metricDirection := d,
+             maxIterations := cap, segment := sg, runs := rs.toList, baseline := bl,
+             notes := nt, armedResume := ar, pendingInput := pi, nudgeCount := nc,
+             budgetExhausted := be, sessions := ss.toList, activeBranch := ab }
+  | _ => .error "AutoresearchState: expected a list"
 
 /-! ## Initial sorts and fixture evaluation -/
 
@@ -391,6 +501,7 @@ inductive SortVal where
   | watchdog (wd : Watchdog)
   | state (s : State)
   | hub (s : Hub.State)
+  | autoresearchState (s : Autoresearch.State)
 
 def decodeSort (name : String) (t : Sexp.Sexp) : Except String SortVal :=
   match name with
@@ -411,7 +522,8 @@ def decodeSort (name : String) (t : Sexp.Sexp) : Except String SortVal :=
   | "Watchdog" => SortVal.watchdog <$> decodeWatchdog t
   | "State" => SortVal.state <$> decodeState t
   | "HubState" => SortVal.hub <$> decodeHubState t
-  | n => .error s!"unknown initial sort {n} (pinned: Ledger, Tasks, Watchdog, State, HubState)"
+  | "AutoresearchState" => SortVal.autoresearchState <$> decodeAutoresearchState t
+  | n => .error s!"unknown initial sort {n} (pinned: Ledger, Tasks, Watchdog, State, HubState, AutoresearchState)"
 
 private def requireLedger (sv : SortVal) (name : String) : Except String (List GateEntry) :=
   match sv with
@@ -428,6 +540,13 @@ private def requireWatchdog (sv : SortVal) (name : String) : Except String Watch
   | .watchdog wd => .ok wd
   | _ => .error s!"probe {name}: requires a (Watchdog ...) initial sort"
 
+private def requireAutoresearchState (sv : SortVal) (name : String) :
+    Except String Autoresearch.State :=
+  match sv with
+  | .autoresearchState s => .ok s
+  | _ => .error s!"event {name}: requires an (AutoresearchState ...) initial sort"
+
+
 private def checkBoolOutcome (expected : Sexp.Sexp) (r : Bool) : Except String Unit :=
   match expected with
   | .list #[.sym "outcome", .bool b] =>
@@ -441,6 +560,29 @@ private def decodeExpectedSort (sortName : String) (expected : Sexp.Sexp) : Exce
   match expected with
   | .list #[.sym "outcome", body] => decodeSort sortName body
   | _ => .error "transition fixtures must expect (outcome <sort-form>) or (outcome false)"
+
+/-- Verify one autoresearch fixture: `(outcome false)` pins a blocked guard
+(README: no transition allowed); otherwise the guard must hold and the
+expected `(AutoresearchState ...)` must equal the model's effect result. -/
+private def arApply (sv : SortVal) (evName sortName : String) (expected : Sexp.Sexp)
+    (guard : Autoresearch.State → Bool)
+    (effect : Autoresearch.State → Autoresearch.State) : Except String Unit := do
+  let st ← requireAutoresearchState sv evName
+  match expected with
+  | .list #[.sym "outcome", .bool false] =>
+      if guard st = false then .ok ()
+      else .error s!"{evName}: guard holds; a transition fixture must expect the resulting (AutoresearchState ...)"
+  | _ => do
+      let _ ← ensure (guard st = true)
+        s!"{evName}: guard blocked; a blocked-event fixture must expect (outcome false)"
+      let expSv ← decodeExpectedSort sortName expected
+      match expSv with
+      | .autoresearchState expSt =>
+          if effect st != expSt then
+            .error s!"{evName}: model outcome does not match the fixture's expected state"
+          else
+            .ok ()
+      | _ => .error s!"{evName}: expected outcome must be an (AutoresearchState ...)"
 
 private def subForm (items : Array Sexp.Sexp) (i : Nat) (name : String) : Except String Sexp.Sexp :=
   match (items[i]? : Option Sexp.Sexp) with
@@ -550,6 +692,44 @@ private def evalFixture (sv : SortVal) (sortName evName : String)
   | "restartCapReached" => do
       let wd ← requireWatchdog sv evName
       checkBoolOutcome expected (restartCapReached { initialState with watchdog := wd })
+  | "StartAutoresearch" => do
+      let g ← fieldStr args "goal"
+      arApply sv evName sortName expected Autoresearch.startAutoresearchGuard
+        (Autoresearch.startAutoresearchEffect · g)
+  | "InitExperiment" => do
+      let ds ← fieldSym args "direction"
+      let d ← decodeMetricDirection ds
+      let capT ← field args "cap"
+      let cap ← decodeOptNat capT
+      arApply sv evName sortName expected Autoresearch.initExperimentGuard
+        (Autoresearch.initExperimentEffect · d cap)
+  | "RunExperiment" => do
+      let rid ← fieldStr args "runId"
+      arApply sv evName sortName expected (Autoresearch.runExperimentGuard · rid)
+        (Autoresearch.runExperimentEffect · rid)
+  | "RunComplete" => do
+      let rid ← fieldStr args "runId"
+      let ec ← fieldNat args "exitCode"
+      let pmT ← field args "parsedMetric"
+      let pm ← decodeOptInt pmT
+      arApply sv evName sortName expected (Autoresearch.runCompleteGuard · rid)
+        (Autoresearch.runCompleteEffect · rid ec pm)
+  | "LogExperiment" => do
+      let rid ← fieldStr args "runId"
+      let ss ← fieldSym args "status"
+      let st ← decodeLogStatus ss
+      arApply sv evName sortName expected (Autoresearch.logExperimentGuard · rid st)
+        (Autoresearch.logExperimentEffect · rid st)
+  | "ContinueLoop" =>
+      arApply sv evName sortName expected Autoresearch.continueLoopGuard
+        Autoresearch.continueLoopEffect
+  | "BudgetExhausted" =>
+      arApply sv evName sortName expected Autoresearch.budgetExhaustedGuard
+        Autoresearch.budgetExhaustedEffect
+  | "ClearAutoresearch" => do
+      let br ← fieldStr args "branch"
+      arApply sv evName sortName expected (Autoresearch.clearAutoresearchGuard · br)
+        (Autoresearch.clearAutoresearchEffect · br)
   | n => do
       -- Hub model event ('Hardened wait' S4/T4): requires a (HubState ...) sort.
       match n with
@@ -629,7 +809,16 @@ def pinnedFixtureIds : Array String :=
     "deps-ok-after-dep-done", "restart-under-cap", "restart-cap-reached",
     "gate-record-approve",
     "hub-incident-post-fix", "hub-bug-a", "hub-bug-b",
-    "hub-f5-reporter-blocked"]
+    "hub-f5-reporter-blocked",
+    "autoresearch-happy-start", "autoresearch-happy-init", "autoresearch-happy-run",
+    "autoresearch-happy-complete", "autoresearch-happy-keep", "autoresearch-cap-mode-off",
+    "autoresearch-cap-block", "autoresearch-keep-gate-dirty-block",
+    "autoresearch-keep-gate-exit-block",
+    "autoresearch-keep-gate-no-metric-block", "autoresearch-log-crash-dirty",
+    "autoresearch-double-pending-block", "autoresearch-duplicate-run-id-block",
+    "autoresearch-cross-segment-log-block", "autoresearch-cross-branch-clear",
+    "autoresearch-clear-no-session-block", "autoresearch-nudge-cap-block",
+    "autoresearch-budget-stop", "autoresearch-stale-arm-block"]
 
 /-- Parse, schema-check, and model-verify every fixture; throw on any failure. -/
 def runCorpus : IO Unit := do

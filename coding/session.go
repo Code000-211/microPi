@@ -2671,6 +2671,7 @@ func (s *Session) QueueSteer(text string, images []ai.ImageContent) {
 	s.emitQueueUpdate()
 	s.agent.Steer(s.QueuedUserMessage(text, images))
 	s.wakeScopedWaiters()
+	s.backgroundForegroundTools()
 }
 
 // QueueFollowUp admits already-processed input after the active turn. Modes that own input dispatch use this boundary to avoid running handlers twice.
@@ -2691,6 +2692,33 @@ func (s *Session) wakeScopedWaiters() {
 	if s.backgroundJobs != nil {
 		s.backgroundJobs.WakeAgent(s.hubAgentID)
 	}
+}
+
+// backgroundForegroundTools moves any running foreground tool call owned by this session into
+// the background so a steering message is delivered immediately without killing the command.
+// µPi: steering-triggered backgrounding of running foreground tool calls.
+func (s *Session) backgroundForegroundTools() int {
+	if s.backgroundJobs == nil {
+		return 0
+	}
+	return s.backgroundJobs.RequestBackground(s.hubAgentID)
+}
+
+// HasForegroundTools reports whether this session currently has a running backgroundable
+// foreground tool call (such as a foreground bash command).
+// µPi: steering-triggered backgrounding of running foreground tool calls.
+func (s *Session) HasForegroundTools() bool {
+	if s.backgroundJobs == nil {
+		return false
+	}
+	return s.backgroundJobs.HasForeground(s.hubAgentID)
+}
+
+// BackgroundRunningTools signals any running foreground tool calls owned by this session to
+// move to the background immediately and returns how many were signaled.
+// µPi: steering-triggered backgrounding of running foreground tool calls.
+func (s *Session) BackgroundRunningTools() int {
+	return s.backgroundForegroundTools()
 }
 
 // QueuedUserMessage is the user message QueueSteer and QueueFollowUp admit. A message with images is marked, and its images are

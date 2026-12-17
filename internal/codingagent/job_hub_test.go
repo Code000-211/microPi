@@ -406,3 +406,101 @@ func TestJobHubSubagentTreeAndMessage(t *testing.T) {
 		t.Fatalf("kill count = %d, want 1", killed.Load())
 	}
 }
+
+// µPi: guards that the minimized bottom Hub dock stays hidden (0 lines) when empty, appears
+// as soon as any job or subagent exists (running or ended), and hides while the hub is expanded.
+func TestJobHubDockHiddenWhenEmptyAndShownWhenAnyJobExists(t *testing.T) {
+	mgr := jobs.NewManager()
+	expanded := false
+	dock := NewJobHubDockComponent(mgr, func() string { return "alt+j" }, func() bool { return expanded })
+
+	if lines := dock.Render(100); len(lines) != 0 {
+		t.Fatalf("empty dock rendered %d lines, want 0", len(lines))
+	}
+
+	h := mgr.Add(jobs.JobSpec{
+		IDPrefix:  "sa",
+		Kind:      jobs.KindSubagent,
+		Role:      "Researcher",
+		AgentType: "research",
+		Command:   "Inspect hub",
+	}, time.Now())
+
+	lines := dock.Render(100)
+	if len(lines) != 1 {
+		t.Fatalf("dock with active subagent rendered %d lines, want 1", len(lines))
+	}
+	plain := widthx.StripAnsi(lines[0])
+	if !strings.Contains(plain, "▲ HUB") || !strings.Contains(plain, "sa1") || !strings.Contains(plain, "Researcher") || !strings.Contains(plain, "(alt+j expand)") {
+		t.Fatalf("unexpected dock line: %q", plain)
+	}
+
+	// Still shown once ended (any job/subagent exists in the session).
+	code := 0
+	h.End(jobs.StatusDone, &code, "")
+	if lines := dock.Render(100); len(lines) != 1 {
+		t.Fatalf("dock with ended subagent rendered %d lines, want 1", len(lines))
+	}
+
+	// Hidden while the hub drawer is expanded.
+	expanded = true
+	if lines := dock.Render(100); len(lines) != 0 {
+		t.Fatalf("dock while expanded rendered %d lines, want 0", len(lines))
+	}
+}
+
+// µPi: guards direct inline chat typing inside an open subagent chat view (including j/k/x/m letters)
+// and Alt+J toggle minimizing the hub via OnClose.
+func TestJobHubDirectSubagentChatAndAltJToggle(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	tui.SetThemeByName("dark")
+	_ = DefaultKeybindingsManager()
+
+	mgr := jobs.NewManager()
+	var delivered []string
+	mgr.Add(jobs.JobSpec{
+		IDPrefix:  "sa",
+		Kind:      jobs.KindSubagent,
+		Role:      "Researcher",
+		AgentType: "research",
+		Command:   "Check tests",
+		Output:    func() string { return "line 1\nline 2\n" },
+		Deliver: func(msg jobs.HubMessage) error {
+			delivered = append(delivered, msg.From+":"+msg.Body)
+			return nil
+		},
+	}, time.Now())
+
+	closed := 0
+	hub := NewJobHubComponent(mgr, JobHubOptions{
+		Rows:    func() int { return 16 },
+		OnClose: func() { closed++ },
+	})
+	defer hub.Dispose()
+
+	// Enter opens the subagent's direct chat view.
+	hub.HandleInput("\r")
+	lines := hub.Render(100)
+	plain := make([]string, len(lines))
+	for i, l := range lines {
+		plain[i] = widthx.StripAnsi(l)
+	}
+	if !jobHubHasLine(plain, "sa1 ❯ ") {
+		t.Fatalf("expected inline chat prompt 'sa1 ❯ ' in subagent view:\n%s", strings.Join(plain, "\n"))
+	}
+
+	// Type directly without pressing 'm' first (includes j/k/x/m characters).
+	hub.HandleInput("fix ")
+	hub.HandleInput("jmxk")
+	hub.HandleInput("\r")
+	if len(delivered) != 1 || delivered[0] != "root:fix jmxk" {
+		t.Fatalf("delivered = %v, want [root:fix jmxk]", delivered)
+	}
+
+	// Alt+J minimizes the hub directly from inside the chat view.
+	hub.HandleInput("\x1bj")
+	if closed != 1 {
+		t.Fatalf("Alt+J closed=%d, want 1", closed)
+	}
+}

@@ -824,6 +824,10 @@ func (m *InteractiveMode) steerMessageWithImages(text string, images []ai.ImageC
 	msg := m.queuedUserMessage(text, images)
 	m.agent.Steer(msg)
 	m.wakeUserInput()
+	// µPi: steering while a foreground tool call is running moves it to the background so steering delivers immediately.
+	if m.opts.BackgroundJobs != nil {
+		m.opts.BackgroundJobs.RequestBackground("")
+	}
 	m.updatePendingMessagesDisplay()
 }
 

@@ -585,8 +585,15 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		doneCh <- shellExecDone{result: result, stateDump: stateDump, err: err}
 	}()
 
+	// µPi: register this foreground shell call so an incoming steering message moves it
+	// to the background immediately instead of blocking steering delivery or killing the process.
+	bgCh, unregisterBg := cfg.backgroundJobs.RegisterForeground(cfg.ownerAgentID)
+	defer unregisterBg()
+
 	var timer <-chan time.Time
 	spawnedCh := (<-chan struct{})(spawned)
+	isSpawned := false
+	bgRequested := false
 	for {
 		select {
 		case done := <-doneCh:
@@ -598,9 +605,29 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 			return finish(done.result, done.stateDump, done.err, startedAt)
 		case <-spawnedCh:
 			spawnedCh = nil
+			isSpawned = true
+			if bgRequested {
+				backgrounded.Store(true)
+				return moveToBackground(moveToBackgroundParams{
+					cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
+					updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
+					background: background, timeout: p.Timeout, after: after, steered: true,
+				}), nil
+			}
 			t := time.NewTimer(time.Duration(after * float64(time.Second)))
 			defer t.Stop()
 			timer = t.C
+		case <-bgCh:
+			bgCh = nil
+			bgRequested = true
+			if isSpawned {
+				backgrounded.Store(true)
+				return moveToBackground(moveToBackgroundParams{
+					cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
+					updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
+					background: background, timeout: p.Timeout, after: after, steered: true,
+				}), nil
+			}
 		case <-timer:
 			backgrounded.Store(true)
 			return moveToBackground(moveToBackgroundParams{
@@ -633,6 +660,7 @@ type moveToBackgroundParams struct {
 	background      bool
 	timeout         *float64
 	after           float64
+	steered         bool
 }
 
 // moveToBackground is microPi's moveToBackground: a command still running at its time to go to the background is kept
@@ -692,6 +720,8 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 	switch {
 	case p.background:
 		status = "Started in the background as job " + id + stop + "."
+	case p.steered:
+		status = "Steering message received while command was running: " + MovedToBackgroundNote + " " + id + stop + ", not stopped."
 	case atTimeout:
 		status = "Command still running at its timeout of " + jsNumber(*p.timeout) + " seconds: " + MovedToBackgroundNote + " " + id + stop + ", not stopped."
 	default:

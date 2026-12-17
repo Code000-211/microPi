@@ -56,6 +56,8 @@ func (s *Session) Steer(ctx context.Context, text string, images []ai.ImageConte
 	if s.backgroundJobs != nil {
 		s.backgroundJobs.WakeAgent(s.hubAgentID)
 	}
+	// µPi: move any running foreground tool call to the background so steering delivers immediately.
+	s.backgroundForegroundTools()
 	return s.queueUserInput(ctx, text, images, extension.DeliverAsSteer, options)
 }
 

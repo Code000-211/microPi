@@ -190,6 +190,12 @@ type waiterEntry struct {
 	scope JobScope
 }
 
+type foregroundEntry struct {
+	owner string
+	ch    chan struct{}
+	once  sync.Once
+}
+
 // Manager tracks background bash jobs, subagents, and hub mailbox messages for a session.
 type Manager struct {
 	mu           sync.Mutex
@@ -199,6 +205,7 @@ type Manager struct {
 	listeners    map[int]func(Event)
 	nextLisID    int
 	waiters      map[*waiterEntry]struct{}
+	foreground   map[*foregroundEntry]struct{}
 	count        int
 	subCount     int
 	messages     []HubMessage
@@ -757,6 +764,58 @@ func (m *Manager) WakeAgent(agentID string) {
 	}
 	m.mu.Unlock()
 	notifyWaiters(waiters, OutcomeWoken)
+}
+
+// RegisterForeground registers an active backgroundable foreground tool call owned by agentID
+// ("" for the root session, a subagent's instance ID otherwise). The returned channel is closed
+// when RequestBackground(agentID) is called (for example, when a steering message arrives).
+// µPi: steering-triggered backgrounding of running foreground tool calls.
+func (m *Manager) RegisterForeground(agentID string) (<-chan struct{}, func()) {
+	entry := &foregroundEntry{owner: agentID, ch: make(chan struct{})}
+	m.mu.Lock()
+	if m.foreground == nil {
+		m.foreground = make(map[*foregroundEntry]struct{})
+	}
+	m.foreground[entry] = struct{}{}
+	m.mu.Unlock()
+	return entry.ch, func() {
+		m.mu.Lock()
+		delete(m.foreground, entry)
+		m.mu.Unlock()
+	}
+}
+
+// RequestBackground signals every active foreground tool call owned by agentID to move to the
+// background immediately so a steering message can be delivered without killing the command.
+// Returns the number of foreground calls signaled.
+// µPi: steering-triggered backgrounding of running foreground tool calls.
+func (m *Manager) RequestBackground(agentID string) int {
+	m.mu.Lock()
+	var targets []*foregroundEntry
+	for e := range m.foreground {
+		if e.owner == agentID {
+			targets = append(targets, e)
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range targets {
+		e.once.Do(func() { close(e.ch) })
+	}
+	return len(targets)
+}
+
+// HasForeground reports whether at least one backgroundable foreground tool call owned by
+// agentID is currently running.
+// µPi: steering-triggered backgrounding of running foreground tool calls.
+func (m *Manager) HasForeground(agentID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for e := range m.foreground {
+		if e.owner == agentID {
+			return true
+		}
+	}
+	return false
 }
 
 // Subscribe registers a listener for job start/update/end/message events and returns an unsubscribe function.

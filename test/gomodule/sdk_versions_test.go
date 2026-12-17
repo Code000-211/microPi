@@ -89,6 +89,11 @@ func TestRustSDKAcceptsEveryPinnedRequirement(t *testing.T) {
 	seen := 0
 	for _, file := range files {
 		file = strings.ReplaceAll(file, "\\", "/")
+		// git ls-files lists the index, so a file deleted from the working tree but not yet committed is
+		// still "tracked"; it is not a committed record to check.
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(file))); err != nil {
+			continue
+		}
 		switch path.Base(file) {
 		case "Cargo.lock":
 			if match := lockEntry.FindStringSubmatch(read(file)); match != nil {

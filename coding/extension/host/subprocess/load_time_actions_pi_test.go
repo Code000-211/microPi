@@ -37,7 +37,7 @@ const factory = (await import(pathToFileURL(factoryPath).href)).default;
 const ext = await loadExtensionFromFactory(factory, process.cwd(), createEventBus(), createExtensionRuntime(), "<inline:1>");
 await new Promise((done) => process.stdout.write([...ext.commands.values()][0].description + "\n", done));
 process.exit(0);`
-	piOut, err := exec.Command(node, "--input-type=module", "--eval", script, dist, factory).Output()
+	piOut, err := exec.CommandContext(t.Context(), node, "--input-type=module", "--eval", script, dist, factory).Output()
 	if err != nil {
 		t.Fatalf("Pi loader: %v", err)
 	}

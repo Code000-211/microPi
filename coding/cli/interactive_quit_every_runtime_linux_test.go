@@ -3,7 +3,9 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -228,4 +230,45 @@ func TestInteractiveHeldQuitOfANativeCommandEndsOnTheKeyAndTheSignalsPiEnds(t *t
 			}
 		})
 	}
+}
+
+type rpcSettlePeer struct {
+	t  *testing.T
+	ln net.Listener
+}
+
+func newRPCSettlePeer(t *testing.T) *rpcSettlePeer {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return &rpcSettlePeer{t: t, ln: ln}
+}
+
+func (p *rpcSettlePeer) addr() string { return p.ln.Addr().String() }
+
+// accept returns the connection of the next waiting handler once it announced itself, so the handler is known to be inside its wait.
+func (p *rpcSettlePeer) accept() net.Conn {
+	p.t.Helper()
+	deadline := time.Now().Add(testbudget.Wait(p.t))
+	if tcp, ok := p.ln.(*net.TCPListener); ok {
+		_ = tcp.SetDeadline(deadline)
+	}
+	conn, err := p.ln.Accept()
+	if err != nil {
+		p.t.Fatalf("no handler dialed the peer: %v", err)
+	}
+	p.t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetReadDeadline(deadline)
+	if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || line != "waiting\n" {
+		p.t.Fatalf("handler announced %q, %v; want \"waiting\"", line, err)
+	}
+	return conn
+}
+
+func buildRustSettleWait(t *testing.T) string {
+	t.Helper()
+	return buildRustSDKFixture(t, "rpc-settle-wait-rs")
 }

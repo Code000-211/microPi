@@ -33,7 +33,7 @@ func TestJSONModeShutdownHandlerOutputIsNotWrittenInEverySDK(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				requireSDKFixtureToolchain(t, sdk)
 				sessions := t.TempDir()
-				args := []string{"--mode", "json", "--model", "test-faux/faux-1", "-e", filepath.Join(root, "test", "parity", "testdata", "shutdown-writer", sdk), "What is 20+22?"}
+				args := []string{"--mode", "json", "--model", "test-faux/faux-1", "-e", shutdownWriterFixture(t, sdk), "What is 20+22?"}
 				if noSession {
 					args = append([]string{"--no-session"}, args...)
 				} else {
@@ -82,7 +82,7 @@ func TestJSONModeShutdownDetachKeepsQueuedLinesForASlowReader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), probeWait(t, 10*time.Minute))
 	defer cancel()
 	cmd := shutdownWriterCommand(ctx, t, binary, root, "--mode", "json", "--model", "test-faux/faux-1", "--session-dir", sessions,
-		"-e", filepath.Join(root, "test", "parity", "testdata", "shutdown-writer", "node-big"), "What is 20+22?")
+		"-e", shutdownWriterFixture(t, "node-big"), "What is 20+22?")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	pipe, err := cmd.StdoutPipe()
@@ -129,7 +129,7 @@ func TestJSONModeShutdownHandlerErrorStillReportsOnStderr(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), probeWait(t, 10*time.Minute))
 	defer cancel()
 	cmd := shutdownWriterCommand(ctx, t, binary, root, "--mode", "json", "--model", "test-faux/faux-1", "--no-session",
-		"-e", filepath.Join(root, "test", "parity", "testdata", "shutdown-writer", "node-throw"), "What is 20+22?")
+		"-e", shutdownWriterFixture(t, "node-throw"), "What is 20+22?")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -148,6 +148,16 @@ func shutdownWriterRoot(t *testing.T) (root, binary string) {
 		t.Fatal(err)
 	}
 	return root, buildPigBinaryForSignalTest(t)
+}
+
+// shutdownWriterFixture is the absolute path of one shutdown-writer extension fixture under this package's testdata.
+func shutdownWriterFixture(t *testing.T, sdk string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("testdata", "shutdown-writer", sdk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func shutdownWriterCommand(ctx context.Context, t *testing.T, binary, root string, args ...string) *exec.Cmd {

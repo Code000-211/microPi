@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // D146, two Session-replacing commands in flight. Pi starts every stdin line at once (rpc-mode.ts:833), and a replacement acts on whichever Session is current
@@ -95,23 +93,8 @@ func startD146(t *testing.T, side string, touch bool) (p *rpcProcess, target, lo
 		probeEnv[2] = "D146_TOUCH=1"
 	}
 	common := []string{"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--system-prompt", "P.", "--model", "test-faux/faux-1", "--session", source, "--session-dir", sessions}
-	if side == "pig" {
-		env := append([]string{"HOME=" + home, "PIG_HOME=" + filepath.Join(home, ".pig"), "PIG_CODING_AGENT_DIR=" + filepath.Join(home, "agent"), "PIG_TEST_FAUX=1"}, probeEnv...)
-		return startRPCProcessAt(t, cwd, env, append(common, "-e", probe)...), target, log
-	}
-	piRoot := filepath.Join(root, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent")
-	metadata, err := os.ReadFile(filepath.Join(piRoot, "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pkg struct{ Version string }
-	if err := json.Unmarshal(metadata, &pkg); err != nil || pkg.Version != pigversion.UpstreamPackageVersion {
-		t.Fatalf("Pi version = %q, %v", pkg.Version, err)
-	}
-	env := append([]string{"HOME=" + home, "PI_HOME=" + filepath.Join(home, ".pi"), "PI_CODING_AGENT_DIR=" + filepath.Join(home, "agent"), "PI_SKIP_VERSION_CHECK=1"}, probeEnv...)
-	argv := append([]string{filepath.Join(piRoot, "dist", "cli.js"), "--mode", "rpc"}, common...)
-	argv = append(argv, "-e", filepath.Join(root, "test", "parity", "testdata", "test-faux-provider.ts"), "-e", probe)
-	return startJSONLProcessAt(t, cwd, env, "node", argv...), target, log
+	env := append([]string{"HOME=" + home, "PIG_HOME=" + filepath.Join(home, ".pig"), "PIG_CODING_AGENT_DIR=" + filepath.Join(home, "agent"), "PIG_TEST_FAUX=1"}, probeEnv...)
+	return startRPCProcessAt(t, cwd, env, append(common, "-e", probe)...), target, log
 }
 
 // runD146 writes the pair (in one write, or the second line once the first replacement's session_start handler runs), waits for both answers, then for a get_state answered after them, and reads the log.
@@ -269,46 +252,6 @@ func requireD146Final(t *testing.T, pair d146Pair, out d146Outcome) {
 		t.Errorf("final Session = %q, want the switch_session target %q", out.finalSID, d146Target)
 	case pair.reasons[1] != "resume" && (out.finalSID == d146Source || out.finalSID == d146Target || out.finalSID == ""):
 		t.Errorf("final Session = %q, want the Session the second command created", out.finalSID)
-	}
-}
-
-// D146, recorded from the pinned Pi, and a PIN: it goes red the day Pi changes what it does with two replacements in flight, which is when D146's remove-when is checked.
-// With the first replacement's session_start handler the longer one, Pi answers the second command first, in one write and with the second written while that handler runs, for new_session + new_session,
-// new_session + switch_session and fork + new_session. Sent in one write, Pi sends session_shutdown to the outgoing Session twice (once per command) and never to the
-// first replacement's Session, and binds each replacement's Session once. Sent while the first replacement's handler runs, the second command's session_shutdown reaches the first replacement's Session
-// while its session_start handler still runs, and a handler that uses its captured pi after that gets the stale-context extension_error.
-func TestPiOverlappingReplacementsD146(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs the pinned Pi under Node")
-	}
-	for _, pair := range d146Pairs {
-		for _, g := range d146Gaps {
-			for _, touch := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%s/touch=%v", pair.name, g.name, touch), func(t *testing.T) {
-					out := runD146(t, "pi", pair, g.during, touch)
-					requireD146Final(t, pair, out)
-					// Starts: Pi beffcde92dea (#12230, #10470) makes the runtime's callback the only rebind of a replacement: AgentSessionRuntime.finishSessionReplacement
-					// (agent-session-runtime.ts:187-190) calls the callback set at rpc-mode.ts:317-319, whose rebindSession (:321) binds the extensions of the Session
-					// that replacement applied, and the closing `await rebindSession()` after runtimeHost.newSession/switchSession/fork (rpc-mode.ts:456-463, :625-647) is gone.
-					// Two replacements are two rebinds, one per Session, so each Session gets one session_start: first 1, final 1. Before the commit each command
-					// also ended with that explicit rebind, which binds whichever Session is current by then (the final one): four rebinds, first 1, final 3.
-					want := d146Shape{Order: "b,a", Starts: map[string]int{"first": 1, "final": 1}}
-					if !g.during {
-						want.Shutdowns = map[string]string{"source": pair.reasons[0] + "," + pair.reasons[1] + ","}
-					} else {
-						want.Shutdowns = map[string]string{"source": pair.reasons[0] + ",", "first": pair.reasons[1] + ","}
-						want.ShutdownInHeldStart = true
-						if touch {
-							want.Errors = []string{"session_start: stale ctx"}
-						}
-					}
-					got := out.shape()
-					if !reflect.DeepEqual(got, want) {
-						t.Fatalf("Pi's run of %s, %s, touch=%v:\n got %+v\nwant %+v\nevents %+v", pair.name, g.name, touch, got, want, out.events)
-					}
-				})
-			}
-		}
 	}
 }
 

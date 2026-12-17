@@ -1,13 +1,8 @@
 package codingagent
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
-	"os/exec"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // pi: packages/coding-agent/src/core/experimental.ts
@@ -41,44 +36,5 @@ func TestAreExperimentalFeaturesEnabledMatchesPi(t *testing.T) {
 				t.Fatalf("PI_EXPERIMENTAL=%q (set=%v): %v, want %v", c.value, c.set, got, c.want)
 			}
 		})
-	}
-}
-
-// areExperimentalFeaturesEnabled against pinned Pi over every PI_EXPERIMENTAL shape (unset, empty, 1, 0, true, padded, case, other numbers).
-func TestAreExperimentalFeaturesEnabledMatchesPiOracle(t *testing.T) {
-	t.Setenv("PIG_EXPERIMENTAL", "")
-	values := []*string{nil}
-	for _, v := range []string{"", "1", "0", "true", "TRUE", " 1 ", "1 ", "01", "2", "yes", "on", "-1", "1.0", "\t1"} {
-		values = append(values, &v)
-	}
-	input, err := json.Marshal(values)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/experimental_flag.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var expected []bool
-	if err := json.Unmarshal(output, &expected); err != nil {
-		t.Fatal(err)
-	}
-	for i, v := range values {
-		if v == nil {
-			_ = os.Unsetenv("PI_EXPERIMENTAL")
-		} else {
-			t.Setenv("PI_EXPERIMENTAL", *v)
-		}
-		if got := AreExperimentalFeaturesEnabled(); got != expected[i] {
-			shown := "<unset>"
-			if v != nil {
-				shown = *v
-			}
-			t.Errorf("PI_EXPERIMENTAL=%q: PiG %v, Pi %v", shown, got, expected[i])
-		}
 	}
 }

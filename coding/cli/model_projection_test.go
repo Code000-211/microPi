@@ -110,3 +110,22 @@ func TestHeadlessModelCatalogUsesCompleteProjection(t *testing.T) {
 		t.Errorf("serialized cost = %#v", got["cost"])
 	}
 }
+
+func newModelRegistryTestSession(t *testing.T, services *coding.AgentSessionServices) *coding.Session {
+	t.Helper()
+	model, err := coding.BuildModel("openai/gpt-5.4", services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := coding.NewRuntime(coding.RuntimeOptions{Services: services})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	session, err := runtime.New(coding.SessionStartOptions{Model: model, NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}

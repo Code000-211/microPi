@@ -1158,7 +1158,7 @@ func TestXrefEventBusInspectProxyBoundaryIsStated(t *testing.T) {
 func nodeMajorVersion(t *testing.T) int {
 	t.Helper()
 	nodeCellRequireNode(t)
-	out, err := exec.Command("node", "--version").Output()
+	out, err := exec.CommandContext(t.Context(), "node", "--version").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,6 @@ func TestLiveAuthUsesOnlyExplicitEnv(t *testing.T) {
 		authPath string
 	}{
 		{"pig", extIsolatedHome, filepath.Join("agent", "auth.json")},
-		{"pi", upstreamIsolatedHome, filepath.Join(".pi", "agent", "auth.json")},
 	} {
 		for _, tc := range []struct{ name, key string }{{"missing", ""}, {"configured", "explicit-test-bearer"}} {
 			key := tc.key

@@ -1,4 +1,0 @@
----
-description: prompt Zprompt
----
-body

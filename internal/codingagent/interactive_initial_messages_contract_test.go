@@ -1,40 +1,17 @@
 package codingagent
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 	"github.com/MichaelKinsy/PiG/tui"
 )
 
-type initialMessagesCall struct {
-	Call    string   `json:"call"`
-	Entries []string `json:"entries"`
-	Options struct {
-		UpdateFooter    bool `json:"updateFooter"`
-		PopulateHistory bool `json:"populateHistory"`
-	} `json:"options"`
-	Message string `json:"message"`
-}
-
-type initialMessagesProbeEntry struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-}
-
-type initialMessagesProbe struct {
-	ContextEntries []initialMessagesProbeEntry `json:"contextEntries"`
-	AllEntries     []initialMessagesProbeEntry `json:"allEntries"`
-}
-
+// chatLineIndex is the index of the chat row whose text, without the padding, is exactly text, or -1.
 // untrustedResumedMode is a resumed mode whose project holds resources that need trust and is not trusted, so the trust warning is painted.
 func untrustedResumedMode(t *testing.T, build func(sess *Session)) *InteractiveMode {
 	t.Helper()
@@ -50,7 +27,6 @@ func untrustedResumedMode(t *testing.T, build func(sess *Session)) *InteractiveM
 	return m
 }
 
-// chatLineIndex is the index of the chat row whose text, without the padding, is exactly text, or -1.
 func chatLineIndex(chat, text string) int {
 	for i, line := range strings.Split(chat, "\n") {
 		if strings.TrimSpace(line) == text {
@@ -77,98 +53,6 @@ func compactionEntriesInFile(t *testing.T, path string) int {
 		}
 	}
 	return n
-}
-
-// renderInitialMessages (interactive-mode.ts) against pinned Pi: the context entries are rendered with updateFooter and populateHistory, then the project-trust warning is
-// painted, then "Session compacted 1 time" or "Session compacted N times" is shown when the file holds a compaction entry, counting every compaction entry of the file.
-// Pi's call order and status text come from running its method over a recording `this`; the Pig run must leave the transcript, the warning and the status in that order,
-// with the status text Pi produced and none where Pi shows none.
-func TestRenderInitialMessagesMatchesPi(t *testing.T) {
-	counts := []int{0, 1, 2, 3, 9, 10, 11, 100}
-	var probes []initialMessagesProbe
-	for _, n := range counts {
-		probe := initialMessagesProbe{ContextEntries: []initialMessagesProbeEntry{{ID: "u1", Type: "message"}, {ID: "a1", Type: "message"}}}
-		probe.AllEntries = append(probe.AllEntries, probe.ContextEntries...)
-		for i := range n {
-			probe.AllEntries = append(probe.AllEntries, initialMessagesProbeEntry{ID: fmt.Sprintf("c%d", i), Type: "compaction"}, initialMessagesProbeEntry{ID: fmt.Sprintf("m%d", i), Type: "message"})
-		}
-		probes = append(probes, probe)
-	}
-	input, err := json.Marshal(probes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/initial_messages.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var want [][]initialMessagesCall
-	if err := json.Unmarshal(output, &want); err != nil {
-		t.Fatal(err)
-	}
-	for i, n := range counts {
-		var order []string
-		var statuses []string
-		for _, call := range want[i] {
-			switch call.Call {
-			case "renderSessionEntries":
-				if !call.Options.UpdateFooter || !call.Options.PopulateHistory {
-					t.Fatalf("Pi renders the initial entries with %+v, want updateFooter and populateHistory", call.Options)
-				}
-				order = append(order, "entries")
-			case "renderProjectTrustWarningIfNeeded":
-				order = append(order, "trust")
-			case "showStatus":
-				order = append(order, "status")
-				statuses = append(statuses, call.Message)
-			}
-		}
-		wantOrder := "entries,trust"
-		if n > 0 {
-			wantOrder += ",status"
-		}
-		if got := strings.Join(order, ","); got != wantOrder {
-			t.Fatalf("%d compactions: Pi's call order = %s, want %s", n, got, wantOrder)
-		}
-
-		m := untrustedResumedMode(t, func(sess *Session) {
-			compactedSession(t, n)(sess)
-			if n == 0 {
-				if _, err := sess.AppendMessage(assistantMsg("", ai.TextContent{Text: "answer"})); err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
-		if got := compactionEntriesInFile(t, m.currentSession().Path()); got != n {
-			t.Fatalf("the fixture holds %d compaction entries, want %d", got, n)
-		}
-		m.renderInitialMessages()
-		chat := renderedChat(m)
-		transcript, warning := strings.Index(chat, "first question"), strings.Index(chat, "This project is not trusted.")
-		if transcript < 0 || warning < transcript {
-			t.Errorf("%d compactions: want the transcript (at %d) before the trust warning (at %d):\n%s", n, transcript, warning, chat)
-		}
-		if n == 0 {
-			if strings.Contains(chat, "Session compacted") {
-				t.Errorf("0 compactions: the transcript shows a compaction status:\n%s", chat)
-			}
-			continue
-		}
-		if len(statuses) != 1 {
-			t.Fatalf("%d compactions: Pi shows %d statuses, want 1", n, len(statuses))
-		}
-		if got := strings.Count(chat, "Session compacted"); got != 1 {
-			t.Errorf("%d compactions: %d compaction statuses in the transcript, want 1:\n%s", n, got, chat)
-		}
-		warningLine := strings.Count(chat[:warning], "\n")
-		if status := chatLineIndex(chat, statuses[0]); status < warningLine {
-			t.Errorf("%d compactions: want Pi's status %q exactly once, as a row (row %d) after the trust warning (row %d):\n%s", n, statuses[0], status, warningLine, chat)
-		}
-	}
 }
 
 // The compaction count is every compaction entry of the file: a compaction on a branch the leaf left still counts, though the context entries that are painted

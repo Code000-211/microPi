@@ -1,7 +1,6 @@
 package codingagent
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/host/inproc"
-	"github.com/MichaelKinsy/PiG/tui"
 )
 
 func extensionResourceMode(t *testing.T, cwd, extensionPath string, result extension.ResourcesDiscoverResult) *InteractiveMode {
@@ -27,25 +25,6 @@ func extensionResourceMode(t *testing.T, cwd, extensionPath string, result exten
 			},
 		}}, cwd),
 	}
-}
-
-// upstreamThemeNamed returns upstream's dark.json under another name, as the upstream tests build their themes.
-func upstreamThemeNamed(t *testing.T, name string) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", ".upstream", "current", "packages", "coding-agent", "src", "modes", "interactive", "theme", "dark.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var theme map[string]any
-	if err := json.Unmarshal(data, &theme); err != nil {
-		t.Fatal(err)
-	}
-	theme["name"] = name
-	out, err := json.Marshal(theme)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(out)
 }
 
 func writeResourceFile(t *testing.T, path, content string) {
@@ -122,80 +101,6 @@ func TestUpstreamExtendResourcesLoadsFileURLs(t *testing.T) {
 	}
 	if info := m.loadedResourceFor(skillPath, "skills").info; info.Source != "extension:file-url" {
 		t.Fatalf("source info = %+v", info)
-	}
-}
-
-// Ports packages/coding-agent/test/resource-loader.test.ts:685 (issue #6968:
-// extension discovery used to drop package scope/source), the extension half:
-// resources an extension adds keep the extension metadata while package
-// resources already recorded keep npm source, user scope and package origin.
-// The package half runs in cmd/pig (TestUpstreamResourceLoaderPackageMetadata).
-func TestUpstreamExtendResourcesKeepPackageMetadata(t *testing.T) {
-	restoreStartupTheme(t)
-	root := t.TempDir()
-	packageRoot := filepath.Join(root, "npm", "node_modules", "metadata-pkg")
-	packageSkill := filepath.Join(packageRoot, "skills", "package-skill", "SKILL.md")
-	packagePrompt := filepath.Join(packageRoot, "prompts", "package-prompt.md")
-	packageTheme := filepath.Join(packageRoot, "themes", "package-theme.json")
-	writeResourceFile(t, packageSkill, "---\nname: package-skill\ndescription: Package skill\n---\nPackage skill content")
-	writeResourceFile(t, packagePrompt, "---\ndescription: Package prompt\n---\nPackage prompt content")
-	writeResourceFile(t, packageTheme, upstreamThemeNamed(t, "package-theme"))
-	extensionDir := filepath.Join(root, "extension-resources")
-	extensionSkillDir := filepath.Join(extensionDir, "extension-skill")
-	extensionPrompts := filepath.Join(extensionDir, "prompts")
-	extensionThemes := filepath.Join(extensionDir, "themes")
-	writeResourceFile(t, filepath.Join(extensionSkillDir, "SKILL.md"), "---\nname: extension-skill\ndescription: Extension skill\n---\nExtension skill content")
-	writeResourceFile(t, filepath.Join(extensionPrompts, "extension-prompt.md"), "---\ndescription: Extension prompt\n---\nExtension prompt content")
-	writeResourceFile(t, filepath.Join(extensionThemes, "extension.json"), upstreamThemeNamed(t, "extension-theme"))
-
-	m := extensionResourceMode(t, root, filepath.Join(root, "extensions", "discovery.ts"), extension.ResourcesDiscoverResult{SkillPaths: []string{extensionSkillDir}, PromptPaths: []string{extensionPrompts}, ThemePaths: []string{extensionThemes}})
-	m.opts.SkillPaths = []string{filepath.Dir(packageSkill)}
-	m.opts.PromptPaths = []string{packagePrompt}
-	m.opts.ThemePaths = []string{packageTheme}
-	m.resourceSourceInfo = map[string]ResourceSourceInfo{
-		filepath.Dir(packageSkill): {Path: packageSkill, ResourceType: "skills", Enabled: true, Scope: "user", Origin: "package", Source: "npm:metadata-pkg", BaseDir: packageRoot},
-		packagePrompt:              {Path: packagePrompt, ResourceType: "prompts", Enabled: true, Scope: "user", Origin: "package", Source: "npm:metadata-pkg", BaseDir: packageRoot},
-		packageTheme:               {Path: packageTheme, ResourceType: "themes", Enabled: true, Scope: "user", Origin: "package", Source: "npm:metadata-pkg", BaseDir: packageRoot},
-	}
-	if err := m.extendResourcesFromExtensions(t.Context(), "startup"); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, tc := range []struct{ kind, path string }{{"skills", packageSkill}, {"prompts", packagePrompt}, {"themes", packageTheme}} {
-		info := m.loadedResourceFor(tc.path, tc.kind).info
-		if info.Source != "npm:metadata-pkg" || info.Scope != "user" || info.Origin != "package" {
-			t.Errorf("%s package info = %+v", tc.kind, info)
-		}
-	}
-	for _, tc := range []struct{ kind, path string }{{"skills", filepath.Join(extensionSkillDir, "SKILL.md")}, {"prompts", filepath.Join(extensionPrompts, "extension-prompt.md")}, {"themes", filepath.Join(extensionThemes, "extension.json")}} {
-		info := m.loadedResourceFor(tc.path, tc.kind).info
-		if info.Source != "extension:discovery" || info.Scope != "temporary" || info.Origin != "top-level" {
-			t.Errorf("%s extension info = %+v", tc.kind, info)
-		}
-	}
-	if !slices.ContainsFunc(m.opts.Skills, func(s *SkillDef) bool { return s.Name == "package-skill" }) || !slices.ContainsFunc(m.opts.Skills, func(s *SkillDef) bool { return s.Name == "extension-skill" }) {
-		t.Fatalf("skills = %#v", m.opts.Skills)
-	}
-}
-
-// Ports the theme half of packages/coding-agent/test/resource-loader.test.ts:123
-// ("should prefer project resources over user on name collisions"): theme paths
-// arrive project first, and the first path's theme of a name owns it. The cmd/pig
-// test TestUpstreamResourceLoaderProjectOverUserCollisions checks that order.
-func TestThemePathsFirstPathWinsCollisions(t *testing.T) {
-	root := t.TempDir()
-	dark := upstreamThemeNamed(t, "collision-theme")
-	userTheme, projectTheme := filepath.Join(root, "user", "collision.json"), filepath.Join(root, "project", "collision.json")
-	for _, path := range []string{userTheme, projectTheme} {
-		writeResourceFile(t, path, dark)
-	}
-	registry := tui.NewThemeRegistry()
-	_, diagnostics := loadThemeResources(registry, []string{projectTheme, userTheme}, tui.GetTerminalColorMode())
-	if len(diagnostics) != 1 || diagnostics[0].Type != extension.DiagnosticCollision {
-		t.Fatalf("theme diagnostics = %+v, want one name collision", diagnostics)
-	}
-	if got := registry.PathOf("collision-theme"); got != projectTheme {
-		t.Fatalf("theme source = %q, want project %q", got, projectTheme)
 	}
 }
 

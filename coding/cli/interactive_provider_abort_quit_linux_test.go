@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -303,7 +304,11 @@ func processState(pid int) string {
 }
 
 func (p *quitPane) tmux(args ...string) (string, error) {
-	out, err := exec.Command("tmux", append([]string{"-S", p.socket, "-f", "/dev/null"}, args...)...).CombinedOutput()
+	// µPi: a hung tmux server must fail this command instead of hanging the test until the package timeout. The bound derives from Background, not
+	// t.Context(): tmux also runs from cleanup, where t.Context() is already canceled. The command runs to completion before cancel fires.
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.SessionExitWait)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", append([]string{"-S", p.socket, "-f", "/dev/null"}, args...)...).CombinedOutput()
 	return string(out), err
 }
 

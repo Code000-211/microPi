@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/internal/pioracle"
 	"github.com/MichaelKinsy/PiG/internal/testbudget"
 )
 
@@ -35,17 +34,11 @@ func unmakeableAgentDirForCLI(t *testing.T) (agentDir, cwd string) {
 func TestStartupMakesTheDirectoryOfANewSessionBeforeAnythingElse(t *testing.T) {
 	agentDir, cwd := unmakeableAgentDirForCLI(t)
 	t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
-	var want string
-	pioracle.Run(t, `
-let message = "ok";
-try { const { SessionManager } = await load("pi-coding-agent/core/session-manager.js"); SessionManager.create(input.cwd, undefined); } catch (error) { message = error.message; }
-emit(message);`, map[string]string{"cwd": cwd}, &want, "PI_CODING_AGENT_DIR="+agentDir)
-	if !strings.HasPrefix(want, "ENOTDIR: not a directory, mkdir '"+filepath.Join(agentDir, "sessions")+string(filepath.Separator)) {
-		t.Fatalf("Pi's SessionManager.create = %q, want ENOTDIR for the session directory under the agent directory", want)
-	}
+	// Node's mkdir error for the session directory under the agent directory (SessionManager.create): the startup ends with it.
+	want := "ENOTDIR: not a directory, mkdir '" + filepath.Join(agentDir, "sessions") + string(filepath.Separator) + "'"
 	selection, err := resolveStartupSessionSelectionIn(Args{}, cwd, "")
 	if err == nil || err.Error() != want {
-		t.Fatalf("selection = %+v, error %v; want Pi's %q", selection, err, want)
+		t.Fatalf("selection = %+v, error %v; want %q", selection, err, want)
 	}
 	// An explicit directory is the one made, and a directory that can be made is made private (D132).
 	explicit := filepath.Join(t.TempDir(), "made", "sessions")

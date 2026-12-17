@@ -81,6 +81,7 @@ jobs:
       - name: Regenerate spec manifest, fail on drift
         working-directory: formal
         run: |
+          lake build
           lake exe spec-manifest
           cd ..
           git diff --exit-code formal/spec_manifest.csexp

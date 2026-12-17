@@ -1,0 +1,948 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/coding/extension"
+)
+
+// µPi: clean-room /autoresearch workflow — Karpathy-style autonomous optimize
+// loop (harness -> run -> measure -> keep/discard -> repeat). State, guards and
+// effects mirror formal/Autoresearch/Model.lean 1:1 (the HARDENED semantics of
+// Correspondence.md §10.2, not OMP's defects D1/D2/D3); the OMP contract of
+// record is the A0 anchor table (tools/init|run|log-experiment.ts, index.ts,
+// git.ts, storage.ts). This file owns B1: AutoresearchState, the /autoresearch
+// command, the git branch gate, artifact persistence and the pure guard/effect
+// primitives reused by B2 (tools), B3 (settle loop) and B4 (oracle differential).
+
+const (
+	// maxAutoresearchNudges mirrors Model.lean maxAutoresearchNudges (note 10),
+	// the µPi settle-nudge cap analog of maxSwarmSettleNudges (swarm.go).
+	maxAutoresearchNudges = 3
+	// autoresearchBranchPrefix is the branch convention from Karpathy's
+	// autoresearch/program.md (A0 anchor table header).
+	autoresearchBranchPrefix = "autoresearch/"
+)
+
+// AutoresearchDirection is the direction of the primary metric
+// (Model.lean MetricDirection; OMP takes it from init_experiment,
+// tools/init-experiment.ts:16-28).
+type AutoresearchDirection string
+
+const (
+	AutoresearchLower  AutoresearchDirection = "lower"
+	AutoresearchHigher AutoresearchDirection = "higher"
+)
+
+// AutoresearchRunStage is the run lifecycle stage (Model.lean RunStage):
+// Pending -> Completed -> Logged; Logged is terminal (AR-LOG-ONCE).
+type AutoresearchRunStage string
+
+const (
+	AutoresearchStagePending   AutoresearchRunStage = "pending"
+	AutoresearchStageCompleted AutoresearchRunStage = "completed"
+	AutoresearchStageLogged    AutoresearchRunStage = "logged"
+)
+
+// AutoresearchLogStatus is the agent-chosen log status (Model.lean LogStatus;
+// OMP tool-details.ts:7: keep|discard|crash|checks_failed).
+type AutoresearchLogStatus string
+
+const (
+	AutoresearchKeep         AutoresearchLogStatus = "keep"
+	AutoresearchDiscard      AutoresearchLogStatus = "discard"
+	AutoresearchCrash        AutoresearchLogStatus = "crash"
+	AutoresearchChecksFailed AutoresearchLogStatus = "checks_failed"
+)
+
+// AutoresearchRun is one experiment run (Model.lean Run). ExitCode and
+// ParsedMetric are nil until the run completes (Option Nat / Option Int in
+// Lean); ParsedMetric is the Int proxy for the parsed primary metric
+// (Model.lean note 1: parsing elides to parsed-or-not; Int carries a decidable
+// linear order for AR-KEEP-CLEAN / AR-BEST-METRIC).
+type AutoresearchRun struct {
+	ID           string                `json:"id"`
+	Segment      int                   `json:"segment"`
+	Stage        AutoresearchRunStage  `json:"stage"`
+	ExitCode     *int                  `json:"exitCode,omitempty"`
+	ParsedMetric *int                  `json:"parsedMetric,omitempty"`
+	LogStatus    AutoresearchLogStatus `json:"logStatus,omitempty"`
+}
+
+// AutoresearchSession is a per-branch session record (Model.lean Session).
+// µPi keeps one open session per branch tag; Closed marks a session ended by
+// ClearAutoresearch (the D2 branch-scoping fix, AR-BRANCH-SCOPED-CLEAR).
+type AutoresearchSession struct {
+	Branch string `json:"branch"`
+	Closed bool   `json:"closed"`
+}
+
+// AutoresearchState mirrors Model.lean State for the autoresearch-specific
+// fields. The Teamwork mode flags come from the Controller (activeMode /
+// teamwork / swarm snapshots); TeamworkActive and SwarmActive are
+// environment-set mirrors of those flags so the guard primitives stay pure
+// functions of one state value. They are not persisted (json:"-").
+//
+// Environment-set fields per Model.lean note 7: no modeled event writes
+// ActiveBranch or PendingInput; the Controller refreshes ActiveBranch from git
+// at command time, and PendingInput is reset on cold reload (it describes
+// transient user typing, not durable session state).
+type AutoresearchState struct {
+	SessionOpened   bool                  `json:"sessionOpened"`
+	Goal            string                `json:"goal,omitempty"`
+	MetricDirection AutoresearchDirection `json:"metricDirection"`
+	MaxIterations   *int                  `json:"maxIterations,omitempty"` // nil = no cap (Option Nat); rewritten on every InitExperiment (re-supply rule, note 5)
+	Segment         int                   `json:"segment"`
+	Runs            []AutoresearchRun     `json:"runs"`
+	Baseline        string                `json:"baseline,omitempty"` // "" = none; single writer: NewSegment only (note 8, AR-BASELINE-STABLE)
+	Notes           string                `json:"notes,omitempty"`
+	ArmedResume     bool                  `json:"armedResume"`
+	PendingInput    bool                  `json:"-"` // environment-set (note 7); not persisted
+	NudgeCount      int                   `json:"nudgeCount"`
+	BudgetStop      bool                  `json:"budgetStop"` // Model.lean budgetExhausted: one-way opaque stop (note 12)
+	Sessions        []AutoresearchSession `json:"sessions"`
+	ActiveBranch    string                `json:"activeBranch,omitempty"`
+
+	TeamworkActive bool `json:"-"` // environment mirror of the teamwork mode flag
+	SwarmActive    bool `json:"-"` // environment mirror of the swarm mode flag
+}
+
+// ─── Structural helpers (Model.lean "Helpers" section) ──────────────────────
+
+// autoresearchFindRun mirrors Model.lean findRun.
+func autoresearchFindRun(s AutoresearchState, id string) (AutoresearchRun, bool) {
+	for _, r := range s.Runs {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return AutoresearchRun{}, false
+}
+
+// autoresearchPendingRunCount mirrors Model.lean pendingRunCount — the D1
+// race predicate (note 3).
+func autoresearchPendingRunCount(s AutoresearchState) int {
+	n := 0
+	for _, r := range s.Runs {
+		if r.Stage == AutoresearchStagePending {
+			n++
+		}
+	}
+	return n
+}
+
+// autoresearchSegmentLoggedCount mirrors Model.lean segmentLoggedCount: the
+// number of LOGGED runs in the CURRENT segment — the counter the per-segment
+// iteration cap reads (tools/log-experiment.ts:213-224; AR-CAP-BOUNDED). Runs
+// from older segments stay in the ledger as history but do not count.
+func autoresearchSegmentLoggedCount(s AutoresearchState) int {
+	n := 0
+	for _, r := range s.Runs {
+		if r.Stage == AutoresearchStageLogged && r.Segment == s.Segment {
+			n++
+		}
+	}
+	return n
+}
+
+// autoresearchHasOpenSessionOn mirrors Model.lean hasOpenSessionOn — the D2
+// scoping predicate (note 6).
+func autoresearchHasOpenSessionOn(s AutoresearchState, branch string) bool {
+	for _, sess := range s.Sessions {
+		if sess.Branch == branch && !sess.Closed {
+			return true
+		}
+	}
+	return false
+}
+
+// autoresearchSetRun mirrors Model.lean setRun: rewrite ALL runs with the
+// matching id. Run ids are unique because runExperimentGuard rejects
+// duplicates, so "all" is the one.
+func autoresearchSetRun(s AutoresearchState, id string, f func(AutoresearchRun) AutoresearchRun) AutoresearchState {
+	runs := make([]AutoresearchRun, len(s.Runs))
+	for i, r := range s.Runs {
+		if r.ID == id {
+			runs[i] = f(r)
+		} else {
+			runs[i] = r
+		}
+	}
+	out := s
+	out.Runs = runs
+	return out
+}
+
+// ─── Guard predicates (pure; 1:1 with Model.lean guards :412-472) ───────────
+// Shared by production (B2 tools, B3 settle loop) and the B4 oracle
+// differential, mirroring the teamwork_guards.go one-predicate-per-Lean-guard
+// rule (formal/ORACLE_DESIGN.md §3.3).
+
+// startAutoresearchGuard mirrors Model.lean startAutoresearchGuard
+// (AR-MODE-EXCLUSIVITY, note 11): the autoresearch mode is not on and no
+// other workflow mode (teamwork/swarm) is active. HARDENING vs OMP, which
+// would tear the previous mode down via deactivateOtherModes.
+func startAutoresearchGuard(s AutoresearchState) bool {
+	return !s.SessionOpened && !s.TeamworkActive && !s.SwarmActive
+}
+
+// initExperimentGuard mirrors Model.lean initExperimentGuard: all tools except
+// RunComplete require the mode on (OMP refuses without an active session,
+// storage.ts:575-587 NO_ACTIVE_SESSION_ERROR).
+func initExperimentGuard(s AutoresearchState) bool { return s.SessionOpened }
+
+// newSegmentGuard mirrors Model.lean newSegmentGuard (mode on).
+func newSegmentGuard(s AutoresearchState) bool { return s.SessionOpened }
+
+// runExperimentGuard mirrors Model.lean runExperimentGuard (AR-ONE-PENDING,
+// AR-BRANCH ledger hardening). D1 fix (note 3): no run may be in flight —
+// OMP's abandonPendingRuns + insertRun are separate statements with no
+// constraint or transaction (run-experiment.ts:76-82, storage.ts:425-441), so
+// two overlapping run_experiment calls can leave two pending rows. Run-id
+// uniqueness (iter-2 hardening): the id must be new — autoresearchSetRun
+// rewrites ALL rows matching an id, so a duplicate id would let one
+// LogExperiment finalize several runs at once, falsifying AR-CAP-BOUNDED and
+// AR-KEEP-CLEAN.
+func runExperimentGuard(s AutoresearchState, runID string) bool {
+	if !s.SessionOpened || autoresearchPendingRunCount(s) > 0 {
+		return false
+	}
+	_, found := autoresearchFindRun(s, runID)
+	return !found
+}
+
+// runCompleteGuard mirrors Model.lean runCompleteGuard: the named run exists
+// and is in flight (Pending). Not mode-gated — RunComplete is a hub callback,
+// so a run started before `off` still completes (note 13).
+func runCompleteGuard(s AutoresearchState, runID string) bool {
+	r, found := autoresearchFindRun(s, runID)
+	return found && r.Stage == AutoresearchStagePending
+}
+
+// logExperimentGuard mirrors Model.lean logExperimentGuard (AR-KEEP-CLEAN,
+// AR-CAP-BOUNDED log-gate form, AR-LOG-ONCE). In guard order: mode on; the
+// named run exists and is Completed (only a finished run can be finalized —
+// OMP's pending-row requirement, log-experiment.ts:49-53, maps to the plan
+// lifecycle's Completed stage); the run belongs to the CURRENT segment
+// (iter-2 hardening: the cap counts the current segment's logged runs, so
+// logging an old-segment run would bypass that segment's cap); keep-gate — D3
+// fix (note 4): `keep` requires exit 0 AND a parsed primary metric (OMP only
+// warns, log-experiment.ts:96, :154-158); cap (note 5): when a cap is set,
+// the segment's logged count must be strictly below it.
+func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus) bool {
+	if !s.SessionOpened {
+		return false
+	}
+	r, found := autoresearchFindRun(s, runID)
+	if !found || r.Stage != AutoresearchStageCompleted || r.Segment != s.Segment {
+		return false
+	}
+	if status == AutoresearchKeep && (r.ExitCode == nil || *r.ExitCode != 0 || r.ParsedMetric == nil) {
+		return false
+	}
+	if s.MaxIterations != nil && autoresearchSegmentLoggedCount(s) >= *s.MaxIterations {
+		return false
+	}
+	return true
+}
+
+// updateNotesGuard mirrors Model.lean updateNotesGuard (mode on).
+func updateNotesGuard(s AutoresearchState) bool { return s.SessionOpened }
+
+// continueLoopGuard mirrors Model.lean continueLoopGuard (AR-RESUME-ARMED,
+// AR-NUDGE-BOUNDED, note 9): mode on, armed, no pending user input (Stop 1 —
+// pauses without leaving the mode, index.ts:254-257), no budget stop, and the
+// nudge budget remaining (note 10).
+func continueLoopGuard(s AutoresearchState) bool {
+	return s.SessionOpened && s.ArmedResume && !s.PendingInput && !s.BudgetStop &&
+		s.NudgeCount < maxAutoresearchNudges
+}
+
+// stopAutoresearchGuard mirrors Model.lean stopAutoresearchGuard (mode on).
+func stopAutoresearchGuard(s AutoresearchState) bool { return s.SessionOpened }
+
+// clearAutoresearchGuard mirrors Model.lean clearAutoresearchGuard
+// (AR-BRANCH-SCOPED-CLEAR, note 6): an open session exists on the target
+// branch. The mode need not be on — `off` then `clear` is a legal route.
+func clearAutoresearchGuard(s AutoresearchState, branch string) bool {
+	return autoresearchHasOpenSessionOn(s, branch)
+}
+
+// budgetExhaustedGuard mirrors Model.lean budgetExhaustedGuard (mode on).
+func budgetExhaustedGuard(s AutoresearchState) bool { return s.SessionOpened }
+
+// ─── Effect functions (pure; 1:1 with Model.lean effects :480-564) ─────────
+// Every effect builds fresh slices so the input state is never mutated.
+
+// startAutoresearchEffect mirrors Model.lean startAutoresearchEffect: mode on,
+// goal recorded. Loop state (runs/segment/sessions/notes) is deliberately NOT
+// reset (note 11): cap-induced re-entry must preserve the run count. The Lean
+// effect also forces the orchestrator flags off; the Go guard already refuses
+// while a mode is active, and the Controller's single activeMode field is set
+// by the caller.
+func startAutoresearchEffect(s AutoresearchState, goal string) AutoresearchState {
+	out := s
+	out.SessionOpened = true
+	out.Goal = goal
+	return out
+}
+
+// initExperimentEffect mirrors Model.lean initExperimentEffect (notes 5, 9,
+// 15): direction + cap rewritten on EVERY call (the cap re-supply rule — an
+// omitted cap clears it, tools/init-experiment.ts:52-56,105-112), resume
+// armed, nudge budget refreshed, Pending runs abandoned
+// (tools/init-experiment.ts:118), and a Session record appended when the
+// current branch has no open session (one open per branch, note 6).
+func initExperimentEffect(s AutoresearchState, direction AutoresearchDirection, cap *int) AutoresearchState {
+	runs := make([]AutoresearchRun, 0, len(s.Runs))
+	for _, r := range s.Runs {
+		if r.Stage != AutoresearchStagePending {
+			runs = append(runs, r)
+		}
+	}
+	out := s
+	out.Runs = runs
+	out.MetricDirection = direction
+	out.MaxIterations = cap
+	out.ArmedResume = true
+	out.NudgeCount = 0
+	if !autoresearchHasOpenSessionOn(out, out.ActiveBranch) {
+		out.Sessions = append(append([]AutoresearchSession(nil), s.Sessions...),
+			AutoresearchSession{Branch: out.ActiveBranch, Closed: false})
+	}
+	return out
+}
+
+// newSegmentEffect mirrors Model.lean newSegmentEffect (note 8): the ONLY
+// writer of Baseline (AR-BASELINE-STABLE). The per-segment counters are
+// segment-tagged on the runs, so no counter needs a reset.
+func newSegmentEffect(s AutoresearchState, baseline string) AutoresearchState {
+	out := s
+	out.Segment++
+	out.Baseline = baseline
+	return out
+}
+
+// runExperimentEffect mirrors Model.lean runExperimentEffect (note 3): append
+// the Pending run tagged with the current segment, arm resume, refresh the
+// nudge budget.
+func runExperimentEffect(s AutoresearchState, runID string) AutoresearchState {
+	out := s
+	out.Runs = append(append([]AutoresearchRun(nil), s.Runs...), AutoresearchRun{
+		ID:      runID,
+		Segment: s.Segment,
+		Stage:   AutoresearchStagePending,
+	})
+	out.ArmedResume = true
+	out.NudgeCount = 0
+	return out
+}
+
+// runCompleteEffect mirrors Model.lean runCompleteEffect: Pending -> Completed
+// with the harness outcome; arms the completed-but-unlogged resume
+// (index.ts:260-266). The nudge budget is NOT refreshed (note 10).
+func runCompleteEffect(s AutoresearchState, runID string, exitCode int, parsedMetric *int) AutoresearchState {
+	out := autoresearchSetRun(s, runID, func(r AutoresearchRun) AutoresearchRun {
+		r.Stage = AutoresearchStageCompleted
+		r.ExitCode = &exitCode
+		r.ParsedMetric = parsedMetric
+		return r
+	})
+	out.ArmedResume = true
+	return out
+}
+
+// logExperimentEffect mirrors Model.lean logExperimentEffect: Completed ->
+// Logged(status) (terminal, AR-LOG-ONCE), arm resume, refresh the nudge
+// budget, and — faithful to tools/log-experiment.ts:215-224 — flip the mode
+// off when this log reaches the segment cap (the session record and run ledger
+// survive; note 5).
+func logExperimentEffect(s AutoresearchState, runID string, status AutoresearchLogStatus) AutoresearchState {
+	logged := autoresearchSetRun(s, runID, func(r AutoresearchRun) AutoresearchRun {
+		r.Stage = AutoresearchStageLogged
+		r.LogStatus = status
+		return r
+	})
+	capReached := logged.MaxIterations != nil && *logged.MaxIterations <= autoresearchSegmentLoggedCount(logged)
+	out := logged
+	out.ArmedResume = true
+	out.NudgeCount = 0
+	if capReached {
+		out.SessionOpened = false
+	}
+	return out
+}
+
+// updateNotesEffect mirrors Model.lean updateNotesEffect: replace the notes
+// body (tools/update-notes.ts:10-90; the append_idea variant is plumbing,
+// note 15).
+func updateNotesEffect(s AutoresearchState, body string) AutoresearchState {
+	out := s
+	out.Notes = body
+	return out
+}
+
+// continueLoopEffect mirrors Model.lean continueLoopEffect: consume the arm
+// (one resume per arming, note 9) and bump the nudge counter (note 10).
+func continueLoopEffect(s AutoresearchState) AutoresearchState {
+	out := s
+	out.ArmedResume = false
+	out.NudgeCount++
+	return out
+}
+
+// stopAutoresearchEffect mirrors Model.lean stopAutoresearchEffect: leave the
+// mode, disarm. Session records and the run ledger stay — re-entry preserves
+// the run count (A0 anchor table §5).
+func stopAutoresearchEffect(s AutoresearchState) AutoresearchState {
+	out := s
+	out.SessionOpened = false
+	out.ArmedResume = false
+	return out
+}
+
+// clearAutoresearchEffect mirrors Model.lean clearAutoresearchEffect (note 6,
+// D2 fix): close every session tagged with the target branch; stop the mode
+// and disarm only when that branch is the active one. Runs/baseline/segment
+// survive as the results record (tree-reset mechanics elided, note 15).
+func clearAutoresearchEffect(s AutoresearchState, branch string) AutoresearchState {
+	sessions := make([]AutoresearchSession, len(s.Sessions))
+	for i, sess := range s.Sessions {
+		if sess.Branch == branch {
+			sess.Closed = true
+		}
+		sessions[i] = sess
+	}
+	out := s
+	out.Sessions = sessions
+	if branch == s.ActiveBranch {
+		out.SessionOpened = false
+		out.ArmedResume = false
+	}
+	return out
+}
+
+// budgetExhaustedEffect mirrors Model.lean budgetExhaustedEffect (note 12):
+// ends the mode like `off` and records the flag permanently — no modeled
+// event clears it, so no later resume can fire (opaque external stop, plan
+// Decision 4).
+func budgetExhaustedEffect(s AutoresearchState) AutoresearchState {
+	out := s
+	out.BudgetStop = true
+	out.SessionOpened = false
+	return out
+}
+
+// ─── Git branch gate (OMP git.ts:37-95, 187-207 mirror) ─────────────────────
+
+// detectAutoresearchVCS walks up from cwd looking for a .git (directory or
+// worktree file) or .jj marker. It stops at the first level carrying either
+// marker, so a colocated repo reports both and a pure-jj repo reports only
+// jj.
+func detectAutoresearchVCS(cwd string) (hasGit, hasJJ bool) {
+	dir := cwd
+	for {
+		if dir == "" {
+			return false, false
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return true, false
+		}
+		if fi, err := os.Stat(filepath.Join(dir, ".jj")); err == nil && fi.IsDir() {
+			return false, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false, false
+		}
+		dir = parent
+	}
+}
+
+// autoresearchSlug derives the branch tag from the goal (Karpathy's
+// autoresearch/<tag> convention): lowercase, non-alphanumeric runs collapse to
+// '-', capped at 40 runes; empty goals fall back to "experiment".
+func autoresearchSlug(goal string) string {
+	var b strings.Builder
+	prevDash := true // suppress a leading dash
+	for _, r := range strings.ToLower(goal) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			prevDash = false
+		case !prevDash:
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if runes := []rune(out); len(runes) > 40 {
+		out = string(runes[:40])
+	}
+	if out == "" {
+		out = "experiment"
+	}
+	return out
+}
+
+// allocateAutoresearchBranchName mirrors OMP allocateBranchName
+// (git.ts:187-207): the base name, then -2, -3, ... suffixes while the name
+// is taken.
+func allocateAutoresearchBranchName(base string, exists func(string) bool) string {
+	name := base
+	for i := 2; exists(name); i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	return name
+}
+
+// gitCmd builds a git invocation in the session workspace. The binary is
+// fixed ("git") and arguments are either literals or names derived inside the
+// branch gate, so gosec G204 is a false positive at every call site.
+func gitCmd(ctx context.Context, cwd string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // G204: fixed git binary; args are literals or gate-derived branch names
+	cmd.Dir = cwd
+	return cmd
+}
+
+// currentGitBranch reads the current branch (git rev-parse --abbrev-ref HEAD,
+// which yields "HEAD" on a detached head).
+func currentGitBranch(ctx context.Context, cwd string) (string, error) {
+	out, err := gitCmd(ctx, cwd, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse --abbrev-ref HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ensureAutoresearchBranch mirrors OMP ensureAutoresearchBranch
+// (git.ts:37-95, A0 anchor table §1): pure-jj refused; no VCS warns and
+// continues (branch management elided); on autoresearch/* accepted; dirty
+// off-branch refused; otherwise create and check out
+// autoresearch/<slug>-<YYYYMMDD> with -2, -3... suffixes (allocateBranchName,
+// git.ts:187-207). Returns the branch in effect, whether it was created, and
+// an optional warning.
+func ensureAutoresearchBranch(ctx context.Context, cwd, goal string) (branch string, created bool, warn string, err error) {
+	if cwd == "" {
+		return "", false, "no session workspace; continuing without branch management", nil
+	}
+	hasGit, hasJJ := detectAutoresearchVCS(cwd)
+	if hasJJ && !hasGit {
+		return "", false, "", errors.New("/autoresearch requires git; jj (Jujutsu) workspaces are not supported")
+	}
+	if !hasGit {
+		return "", false, "no git repository found; continuing without branch management", nil
+	}
+	branch, err = currentGitBranch(ctx, cwd)
+	if err != nil {
+		return "", false, "", fmt.Errorf("/autoresearch branch gate: %w", err)
+	}
+	if strings.HasPrefix(branch, autoresearchBranchPrefix) {
+		return branch, false, "", nil
+	}
+	status, err := gitCmd(ctx, cwd, "status", "--porcelain").Output()
+	if err != nil {
+		return "", false, "", fmt.Errorf("/autoresearch branch gate: git status: %w", err)
+	}
+	if strings.TrimSpace(string(status)) != "" {
+		return "", false, "", errors.New("/autoresearch requires a clean tree outside autoresearch/* branches; commit or stash first")
+	}
+	base := fmt.Sprintf("%s%s-%s", autoresearchBranchPrefix, autoresearchSlug(goal), time.Now().Format("20060102"))
+	name := allocateAutoresearchBranchName(base, func(candidate string) bool {
+		return gitCmd(ctx, cwd, "show-ref", "--verify", "--quiet", "refs/heads/"+candidate).Run() == nil
+	})
+	if out, err := gitCmd(ctx, cwd, "checkout", "-b", name).CombinedOutput(); err != nil {
+		return "", false, "", fmt.Errorf("/autoresearch branch gate: git checkout -b %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return name, true, "", nil
+}
+
+// ─── Persistence (artifact dir; swarm.go/goal.go writeAtomicFile pattern) ───
+
+// autoresearchRunDir is the workflow artifact subdirectory (mirrors
+// swarmRunDir, swarm.go).
+func (c *Controller) autoresearchRunDir() string {
+	dir := c.artifactDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "autoresearch")
+}
+
+// writeAutoresearchArtifacts persists the state as board.json (control-state
+// replay, A0 anchor table §1) plus RESULTS.md, atomically.
+func writeAutoresearchArtifacts(dir string, st *AutoresearchState) error {
+	if dir == "" || st == nil {
+		return nil
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomicFile(filepath.Join(dir, "board.json"), raw); err != nil {
+		return err
+	}
+	return writeAtomicFile(filepath.Join(dir, "RESULTS.md"), []byte(renderAutoresearchResultsMarkdown(st)))
+}
+
+// readAutoresearchBoard loads a persisted board.json. PendingInput is not
+// persisted (transient user state); everything else — including the baseline,
+// whose single writer is NewSegment (AR-BASELINE-STABLE) — replays verbatim.
+func readAutoresearchBoard(dir string) (*AutoresearchState, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "board.json"))
+	if err != nil {
+		return nil, false
+	}
+	var st AutoresearchState
+	if json.Unmarshal(raw, &st) != nil {
+		return nil, false
+	}
+	st.PendingInput = false
+	return &st, true
+}
+
+func (c *Controller) persistAutoresearchLocked() {
+	if c.autoresearch == nil {
+		return
+	}
+	_ = writeAutoresearchArtifacts(c.autoresearchRunDir(), c.autoresearch)
+}
+
+func renderAutoresearchResultsMarkdown(st *AutoresearchState) string {
+	capStr := "-"
+	if st.MaxIterations != nil {
+		capStr = strconv.Itoa(*st.MaxIterations)
+	}
+	baseline := st.Baseline
+	if baseline == "" {
+		baseline = "-"
+	}
+	branch := st.ActiveBranch
+	if branch == "" {
+		branch = "-"
+	}
+	mode := "off"
+	if st.SessionOpened {
+		mode = "on"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Autoresearch Results\n\n")
+	fmt.Fprintf(&b, "Goal: %s\nMode: %s\nMetric direction: %s\nMax iterations (per segment): %s\nSegment: %d\nBaseline: %s\nBranch: %s\nBudget stop: %v\n\n",
+		st.Goal, mode, st.MetricDirection, capStr, st.Segment, baseline, branch, st.BudgetStop)
+	b.WriteString("## Notes\n\n")
+	if strings.TrimSpace(st.Notes) == "" {
+		b.WriteString("_No notes yet._\n")
+	} else {
+		b.WriteString(st.Notes + "\n")
+	}
+	b.WriteString("\n## Runs\n\n")
+	if len(st.Runs) == 0 {
+		b.WriteString("_No runs recorded._\n")
+	} else {
+		b.WriteString("| id | segment | stage | exit | metric | log |\n|---|---|---|---|---|---|\n")
+		for _, r := range st.Runs {
+			exitStr := "-"
+			if r.ExitCode != nil {
+				exitStr = strconv.Itoa(*r.ExitCode)
+			}
+			metricStr := "-"
+			if r.ParsedMetric != nil {
+				metricStr = strconv.Itoa(*r.ParsedMetric)
+			}
+			logStr := "-"
+			if r.LogStatus != "" {
+				logStr = string(r.LogStatus)
+			}
+			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s |\n", r.ID, r.Segment, r.Stage, exitStr, metricStr, logStr)
+		}
+	}
+	if len(st.Sessions) > 0 {
+		b.WriteString("\n## Sessions\n\n")
+		for _, sess := range st.Sessions {
+			state := "open"
+			if sess.Closed {
+				state = "closed"
+			}
+			fmt.Fprintf(&b, "- %s (%s)\n", sess.Branch, state)
+		}
+	}
+	return b.String()
+}
+
+// ─── Controller lifecycle (command-driven effects) ──────────────────────────
+
+// autoresearchStateLocked snapshots the live state with the environment-set
+// mode-flag mirrors populated, so the pure guards see the orchestrator state.
+func (c *Controller) autoresearchStateLocked() AutoresearchState {
+	var st AutoresearchState
+	if c.autoresearch != nil {
+		st = *c.autoresearch
+	}
+	st.TeamworkActive = c.activeMode == "teamwork" || (c.teamwork != nil && c.teamwork.snap.Active)
+	st.SwarmActive = c.activeMode == "swarm" || (c.swarm != nil && c.swarm.board.Active)
+	return st
+}
+
+// startAutoresearch implements the StartAutoresearch event for
+// `/autoresearch <goal>`: mode-exclusivity guard (AR-MODE-EXCLUSIVITY), the
+// git branch gate (OMP git.ts:37-95 mirror), then startAutoresearchEffect.
+// Restart while already on is blocked (note 11); loop state is not reset.
+func (c *Controller) startAutoresearch(goal string) error {
+	trimmedGoal := strings.TrimSpace(goal)
+	if trimmedGoal == "" {
+		return errors.New("/autoresearch requires a goal: /autoresearch <goal>")
+	}
+	cwd := ""
+	if c.sess != nil {
+		cwd = c.sess.CWD()
+	}
+
+	// Phase 1: refuse before touching the repository (no branch side effects
+	// on a refused start).
+	c.mu.Lock()
+	if c.disposed {
+		c.mu.Unlock()
+		return errors.New("workflow controller disposed")
+	}
+	prevMode := c.activeMode
+	st := c.autoresearchStateLocked()
+	c.mu.Unlock()
+	if prevMode != "" && prevMode != "autoresearch" {
+		return fmt.Errorf("/autoresearch cannot start while /%s is active — stop it first (mode exclusivity, AR-MODE-EXCLUSIVITY)", prevMode)
+	}
+	if st.SessionOpened {
+		return errors.New("/autoresearch is already active; use /autoresearch off before restarting (note 11: restart is blocked)")
+	}
+	if st.TeamworkActive || st.SwarmActive {
+		return errors.New("/autoresearch cannot start while /teamwork or /swarm is active (mode exclusivity, AR-MODE-EXCLUSIVITY)")
+	}
+
+	branch, created, warn, err := ensureAutoresearchBranch(context.Background(), cwd, trimmedGoal)
+	if err != nil {
+		return err
+	}
+
+	// Phase 2: apply startAutoresearchEffect (re-check under the lock).
+	c.mu.Lock()
+	if c.disposed {
+		c.mu.Unlock()
+		return errors.New("workflow controller disposed")
+	}
+	recheck := c.autoresearchStateLocked()
+	if recheck.SessionOpened || recheck.TeamworkActive || recheck.SwarmActive {
+		c.mu.Unlock()
+		return errors.New("/autoresearch start re-check failed: another workflow mode took over")
+	}
+	if c.autoresearch == nil {
+		c.autoresearch = &AutoresearchState{}
+	}
+	next := startAutoresearchEffect(*c.autoresearch, trimmedGoal)
+	next.ActiveBranch = branch
+	*c.autoresearch = next
+	c.activeMode = "autoresearch"
+	c.persistAutoresearchLocked()
+	ui := c.lastUI
+	c.mu.Unlock()
+
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if ui != nil {
+		if warn != "" {
+			ui.Notify(warn, "warning")
+		}
+		if created {
+			ui.Notify(fmt.Sprintf("Created and checked out autoresearch branch %s.", branch), "info")
+		}
+	}
+	return nil
+}
+
+// stopAutoresearch implements the StopAutoresearch event for
+// `/autoresearch off` (Stop 3, terminal until re-enabled): mode off, disarm;
+// session records and the run ledger stay for re-entry
+// (stopAutoresearchEffect; anchor table §5).
+func (c *Controller) stopAutoresearch(reason string) {
+	c.mu.Lock()
+	if c.autoresearch == nil || !stopAutoresearchGuard(*c.autoresearch) {
+		c.mu.Unlock()
+		return
+	}
+	*c.autoresearch = stopAutoresearchEffect(*c.autoresearch)
+	if c.activeMode == "autoresearch" {
+		c.activeMode = ""
+	}
+	c.persistAutoresearchLocked()
+	ui := c.lastUI
+	c.mu.Unlock()
+
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if ui != nil && reason != "" {
+		ui.Notify("Autoresearch stopped: "+reason, "info")
+	}
+}
+
+// clearAutoresearch implements the ClearAutoresearch branch event
+// (AR-BRANCH-SCOPED-CLEAR, D2 fix): the target branch is read fresh from git
+// (activeBranch is environment-set, note 7), only that branch's sessions are
+// closed, and the mode stops only when it is the active one.
+func (c *Controller) clearAutoresearch() error {
+	cwd := ""
+	if c.sess != nil {
+		cwd = c.sess.CWD()
+	}
+	if cwd == "" {
+		return errors.New("/autoresearch clear requires a session workspace to resolve the current branch")
+	}
+	branch, err := currentGitBranch(context.Background(), cwd)
+	if err != nil {
+		return fmt.Errorf("/autoresearch clear: %w", err)
+	}
+
+	c.mu.Lock()
+	if c.disposed || c.autoresearch == nil {
+		c.mu.Unlock()
+		return errors.New("no /autoresearch state")
+	}
+	st := *c.autoresearch
+	st.ActiveBranch = branch // environment refresh before the effect's active-branch comparison
+	if !clearAutoresearchGuard(st, branch) {
+		c.mu.Unlock()
+		return fmt.Errorf("no open /autoresearch session on branch %s", branch)
+	}
+	*c.autoresearch = clearAutoresearchEffect(st, branch)
+	if !c.autoresearch.SessionOpened && c.activeMode == "autoresearch" {
+		c.activeMode = ""
+	}
+	c.persistAutoresearchLocked()
+	ui := c.lastUI
+	c.mu.Unlock()
+
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if ui != nil {
+		ui.Notify(fmt.Sprintf("Cleared /autoresearch sessions on branch %s (run ledger kept).", branch), "info")
+	}
+	return nil
+}
+
+// autoresearchStatusMessage renders the `/autoresearch status` summary.
+func (c *Controller) autoresearchStatusMessage() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.autoresearch == nil {
+		return "No /autoresearch session. Start one with: /autoresearch <goal>"
+	}
+	st := *c.autoresearch
+	capStr := "none"
+	if st.MaxIterations != nil {
+		capStr = strconv.Itoa(*st.MaxIterations)
+	}
+	mode := "off"
+	if st.SessionOpened {
+		mode = "on"
+	}
+	baseline := st.Baseline
+	if baseline == "" {
+		baseline = "-"
+	}
+	return fmt.Sprintf("/autoresearch (%s): goal=%q direction=%s cap=%s segment=%d logged=%d pending=%d baseline=%s branch=%s nudges=%d/%d budgetStop=%v sessions=%d",
+		mode, st.Goal, st.MetricDirection, capStr, st.Segment,
+		autoresearchSegmentLoggedCount(st), autoresearchPendingRunCount(st), baseline, st.ActiveBranch,
+		st.NudgeCount, maxAutoresearchNudges, st.BudgetStop, len(st.Sessions))
+}
+
+// ─── Command routing ─────────────────────────────────────────────────────────
+
+// parseAutoresearchCommandClass classifies the /autoresearch argument (A0
+// anchor table §1: `<goal>` | empty (off if on, else resume-or-fresh) | `off`
+// | `status` | `clear [--keep-tree|--reset-tree]`). The clear tree flags are
+// accepted but elided (tree mechanics, Model.lean note 15).
+func parseAutoresearchCommandClass(args string) string {
+	trimmed := strings.TrimSpace(args)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case lower == "off", lower == "stop":
+		return "stop"
+	case lower == "status":
+		return "status"
+	case lower == "clear", strings.HasPrefix(lower, "clear "):
+		return "clear"
+	case trimmed == "":
+		return "empty"
+	default:
+		return "start"
+	}
+}
+
+func registerAutoresearchCommand(pi extension.API) {
+	pi.RegisterCommand("autoresearch", extension.CommandOptions{
+		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | status | off | clear)",
+		Handler: func(ctx context.Context, args string) error {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return err
+			}
+			ctrl.uiContext(ctx)
+			switch parseAutoresearchCommandClass(args) {
+			case "stop":
+				ctrl.stopAutoresearch("Stopped by user")
+				return nil
+			case "status":
+				if ui := ctrl.lastUI; ui != nil {
+					ui.Notify(ctrl.autoresearchStatusMessage(), "info")
+				}
+				return nil
+			case "clear":
+				if err := ctrl.clearAutoresearch(); err != nil {
+					if ui := ctrl.lastUI; ui != nil {
+						ui.Notify(err.Error(), "warning")
+					}
+					return err
+				}
+				return nil
+			case "empty":
+				// OMP empty-arg route (index.ts:150-153): off if on, else
+				// resume-or-fresh — resume re-enters the saved goal (the model
+				// expresses it as Stop then Start, note 11).
+				ctrl.mu.Lock()
+				on := ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened
+				savedGoal := ""
+				if ctrl.autoresearch != nil {
+					savedGoal = ctrl.autoresearch.Goal
+				}
+				ctrl.mu.Unlock()
+				if on {
+					ctrl.stopAutoresearch("Stopped by user")
+					return nil
+				}
+				if savedGoal != "" {
+					return ctrl.startAutoresearch(savedGoal)
+				}
+				if ui := ctrl.lastUI; ui != nil {
+					ui.Notify("No active /autoresearch. Usage: /autoresearch <goal>", "info")
+				}
+				return nil
+			default:
+				goal := strings.TrimSpace(args)
+				if err := ctrl.startAutoresearch(goal); err != nil {
+					if ui := ctrl.lastUI; ui != nil {
+						ui.Notify(err.Error(), "warning")
+					}
+					return err
+				}
+				pi.SendUserMessage(fmt.Sprintf("Start /autoresearch for: %s", goal), nil)
+				return nil
+			}
+		},
+	})
+}

@@ -41,6 +41,8 @@ type Controller struct {
 	goal     *goalState
 	teamwork *teamworkState
 	swarm    *swarmState
+	// autoresearch holds the /autoresearch loop state (coding/workflows/autoresearch.go).
+	autoresearch *AutoresearchState
 
 	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once
@@ -211,6 +213,16 @@ func (c *Controller) loadArtifacts() {
 			}
 		}
 	}
+	// µPi: /autoresearch resumes on restart: the loop is settle-hook-driven (no
+	// orphaned background scheduler like swarm's), so a persisted open session
+	// re-enters the mode. Baseline and run ledger replay verbatim (single-writer
+	// rule, AR-BASELINE-STABLE); pendingInput is not persisted.
+	if st, ok := readAutoresearchBoard(filepath.Join(dir, "autoresearch")); ok {
+		c.autoresearch = st
+		if st.SessionOpened {
+			c.activeMode = "autoresearch"
+		}
+	}
 }
 
 // µPi: sync external edits made to plan.md on disk (e.g. during /grill-me) before persisting
@@ -352,6 +364,8 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 		c.stopTeamwork("")
 	case "swarm":
 		c.stopSwarm("")
+	case "autoresearch":
+		c.stopAutoresearch("")
 	}
 }
 
@@ -600,6 +614,8 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 		} else {
 			parts = append(parts, "swarm")
 		}
+	case "autoresearch":
+		parts = append(parts, "autoresearch")
 	}
 	if s.DeepReasoning {
 		if s.DeepPhase != "" {

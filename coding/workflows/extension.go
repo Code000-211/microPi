@@ -207,6 +207,7 @@ func Factory() extension.ExtensionFactory {
 		registerDeepCommand(pi)
 		registerTeamworkCommand(pi)
 		registerSwarmCommand(pi)
+		registerAutoresearchCommand(pi)
 		return nil
 	}
 }

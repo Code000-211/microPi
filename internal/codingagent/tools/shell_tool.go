@@ -257,10 +257,13 @@ func refuseOrWatch(command string, cfg shellToolConfig, background bool) ([]File
 // job ends (as wait does): what a fixed sleep before a look at a job's progress waits for. It returns the note to put
 // before the command's output: how long it slept, and the report of the jobs that ended, which the call gives rather
 // than a message after it.
-func sleepUntilJobEnds(ctx context.Context, backgroundJobs *jobs.Manager, seconds float64) (string, error) {
+func sleepUntilJobEnds(ctx context.Context, backgroundJobs *jobs.Manager, ownerAgentID string, seconds float64) (string, error) {
 	start := time.Now()
 	// µPi: atomically wait and claim unreported completions so JobReporter cannot steal them.
-	outcome, ended := backgroundJobs.WaitAndTakeUnreported(ctx, time.Duration(seconds*float64(time.Second)), jobs.ReportedBash)
+	// µPi: 'Hardened wait' N5: claims are audience-bound (owner) so a subagent's sleep-prefixed
+	// command can no longer claim another agent's scoped report; root ("") keeps the legacy
+	// hub-wide claim. The wake remains hub-wide legacy (empty scope); scoping sleeps is out of S3 scope.
+	outcome, ended := backgroundJobs.WaitAndTakeUnreportedScoped(ctx, time.Duration(seconds*float64(time.Second)), jobs.ReportedBash, ownerAgentID, nil)
 	if len(ended) > 0 {
 		slept := strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64)
 		return "[The sleep of " + jsNumber(seconds) + " s ended after " + slept + " s: a background job ended.]\n" + jobs.FormatJobReport(ended) + "\n\n", nil
@@ -363,7 +366,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	sleptNote := ""
 	if cfg.backgroundJobs != nil && !background && len(cfg.backgroundJobs.Running()) > 0 {
 		if seconds, rest, ok := leadingSleep(command); ok && seconds > maxFixedSleepSeconds && seconds <= cfg.autoBackgroundSeconds {
-			note, err := sleepUntilJobEnds(ctx, cfg.backgroundJobs, seconds)
+			note, err := sleepUntilJobEnds(ctx, cfg.backgroundJobs, cfg.ownerAgentID, seconds)
 			if err != nil {
 				return shellToolError(err.Error()), nil
 			}

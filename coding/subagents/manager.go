@@ -1499,6 +1499,10 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			if inst.parentID == "" || inst.parentID == jobs.RootAgentID {
 				inst.handle.NotifyParent(reportBody)
 			} else {
+				// µPi: 'Hardened wait' D6: a child's turn report to a subagent parent goes
+				// through hub.SendMessage, which records a claimable addressed entry on the
+				// parent's job and wakes the parent session's scoped waiters (the parent's
+				// wait tool registers owner = its hub ID, S3). Inbox delivery is unchanged.
 				_, _ = inst.mgr.hub.SendMessage(inst.id, inst.parentID, reportBody)
 			}
 		}

@@ -203,6 +203,13 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 	m.mu.Unlock()
 
 	if err := spec.Deliver(msg); err != nil {
+		// µPi: 'Hardened wait' F2: roll back the addressed entry when inbox delivery
+		// fails, so no claimable entry outlives a message that was never delivered.
+		m.mu.Lock()
+		if n := len(target.PendingAddressed); n > 0 && target.PendingAddressed[n-1].ID == msg.ID {
+			target.PendingAddressed = target.PendingAddressed[:n-1]
+		}
+		m.mu.Unlock()
 		return HubMessage{}, err
 	}
 	msgCopy := msg

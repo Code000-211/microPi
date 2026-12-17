@@ -392,7 +392,10 @@ func TestMessageToRootWakesAudienceOnly(t *testing.T) {
 		t.Fatalf("scoped waiter outside the sender's audience was released: (%q, %+v)", res.outcome, res.ended)
 	case <-time.After(100 * time.Millisecond):
 	}
-	mgr.WakeAgent("root")
+	// µPi: 'Hardened wait' test nit: the scoped waiter's owner is "sub7", so the cleanup
+	// wake must target sub7; WakeAgent("root") would not release it and the test would ride
+	// the full 5s timeout.
+	mgr.WakeAgent("sub7")
 	<-scopedCh
 }
 

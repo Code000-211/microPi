@@ -497,21 +497,23 @@ func (m *Manager) claimUnreportedLocked(by ReportedBy, owner string, scope JobSc
 	}
 	var out []Job
 	for _, j := range m.jobs {
-		reportPending := (j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != ""
-		if reportPending && !m.claimableLocked(j, owner, scope) {
-			continue
-		}
+		// µPi: 'Hardened wait' F1: addressed claims are evaluated independently of the
+		// report-pending gate. A job whose pending report is outside this audience must
+		// not hide addressed messages on the same job from their recipient.
 		addressed := m.takeAddressedLocked(j, owner)
-		if !reportPending && len(addressed) == 0 {
+		reportPending := (j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != ""
+		claimReport := reportPending && m.claimableLocked(j, owner, scope)
+		if !claimReport && len(addressed) == 0 {
 			continue
 		}
-		if reportPending {
-			j.ReportedBy = by
-		}
+		// Snapshot before clearing so the claimed report body survives into the caller's
+		// result (a subagent turn report lives only in PendingReport).
 		snap := *j
 		snap.PendingAddressed = addressed
-		if reportPending {
+		if claimReport {
+			j.ReportedBy = by
 			j.PendingReport = ""
+			snap.ReportedBy = by
 		}
 		out = append(out, snap)
 	}
@@ -632,11 +634,21 @@ func (m *Manager) waitForEnd(ctx context.Context, d time.Duration, take bool, by
 		m.mu.Unlock()
 		return OutcomeTimeout, nil
 	}
+	// µPi: 'Hardened wait' F3: copy the caller's scope at registration. Callers build their
+	// scope per call and may reuse or mutate the map afterwards; the manager's reads under
+	// m.mu must never race that mutation. An empty scope stays empty (hub-wide legacy).
+	registeredScope := scope
+	if len(scope) > 0 {
+		registeredScope = make(JobScope, len(scope))
+		for id := range scope {
+			registeredScope[id] = true
+		}
+	}
 	w := &waiterEntry{
 		endCh:  make(chan struct{}, 1),
 		wakeCh: make(chan struct{}, 1),
 		owner:  owner,
-		scope:  scope,
+		scope:  registeredScope,
 	}
 	m.waiters[w] = struct{}{}
 	m.mu.Unlock()

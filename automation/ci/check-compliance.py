@@ -31,8 +31,6 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "automation" / "pin"))
-import pinlib  # noqa: E402
 
 REQUIRED_FILES = [
     "LICENSE",
@@ -153,17 +151,13 @@ def check_pins() -> list[str]:
         "coding/extension/host/subprocess/builder_node.go",
         "minimumNodeRuntimeVersion",
     ).removesuffix(".0")
-    # The one Pi pin is .upstream/pin. The package version is what npm dependencies, the oracle image and `pi --version`
-    # carry; the display version (with +<commit> for a commit pin) is what ledgers and the README badge carry.
-    pin = pinlib.committed()
-    pi = pin.package_version
-    pi_display = pin.version
-    pi_badge = pin.version.replace("+", "%2B")
-    pi_link = f"commit/{pin.commit}" if pin.kind == "commit" else f"releases/tag/{pin.tag}"
-    derived_pigversion = {
-        name: search(rf'^const {name} = "([^"]+)"', "internal/coding/pigversion/pigversion.go", name)
-        for name in ("UpstreamVersion", "UpstreamPackageVersion", "UpstreamCommit")
-    }
+    # The Pi version this build targets lives in internal/coding/pigversion/pigversion.go; the package version is
+    # what npm dependencies and `pi --version` carry, the display version is what the README badge carries.
+    pi = search(r'^const UpstreamPackageVersion = "([^"]+)"', "internal/coding/pigversion/pigversion.go", "UpstreamPackageVersion")
+    pi_display = search(r'^const UpstreamVersion = "([^"]+)"', "internal/coding/pigversion/pigversion.go", "UpstreamVersion")
+    pi_commit = search(r'^const UpstreamCommit = "([^"]+)"', "internal/coding/pigversion/pigversion.go", "UpstreamCommit")
+    pi_badge = pi_display.replace("+", "%2B")
+    pi_link = f"commit/{pi_commit}" if re.fullmatch(r"[0-9a-f]{40}", pi_commit) else f"releases/tag/v{pi_display.split('+')[0]}"
     rust = search(r"^\s+RUST_VERSION:\s*(\S+)", ".github/workflows/ci.yml", "RUST_VERSION")
     npm = search(r"^\s+NPM_VERSION:\s*(\S+)", ".github/workflows/ci.yml", "NPM_VERSION")
 
@@ -172,45 +166,28 @@ def check_pins() -> list[str]:
 
     devcontainer = json.loads(read(".devcontainer/devcontainer.json"))["features"]
     sdk = json.loads(read("extensions/sdk-ts/package.json"))
-    oracle = json.loads(read("automation/images/ci-parity/package.json"))["dependencies"]
-    parity_tag = search(r"^IMAGE_TAG=(\S+)$", "automation/images/ci-parity/metadata.env", "IMAGE_TAG")
     go_tag = search(r"^IMAGE_TAG=(\S+)$", "automation/images/ci-go/metadata.env", "IMAGE_TAG")
     copies = [
         ("Go", go, ".devcontainer/devcontainer.json go feature", devcontainer["ghcr.io/devcontainers/features/go:1"]["version"]),
-        ("Go", go, "ci-parity Dockerfile ARG GO_VERSION", search(r"^ARG GO_VERSION=(\S+)$", "automation/images/ci-parity/Dockerfile", "GO_VERSION")),
-        ("Go", go, "ci-parity image tag", re.match(r"go([\d.]+)-", parity_tag).group(1)),
         ("Go", go, "ci-go GO_IMAGE", search(r"^ARG GO_IMAGE=golang:([\d.]+)-", "automation/images/ci-go/Dockerfile", "GO_IMAGE")),
         ("Go", go, "ci-go image tag", re.match(r"go([\d.]+)-", go_tag).group(1)),
         ("Node", node, ".devcontainer/devcontainer.json node feature", devcontainer["ghcr.io/devcontainers/features/node:1"]["version"]),
-        ("Node", minor(node), "ci-parity image tag", re.search(r"-node([\d.]+)-", parity_tag).group(1)),
         ("Node extension runtime", node_runtime, "automation/dev/setup.sh extension runtime floor", search(r"Node >= ([\d.]+) is required", "automation/dev/setup.sh", "Node extension runtime floor")),
         ("Node extension runtime", node_runtime, "coding/cli/setup_command.go extension runtime floor", search(r"install Node.js ([\d.]+) or newer", "coding/cli/setup_command.go", "Node extension runtime floor")),
         ("Node extension runtime", node_runtime, "internal troubleshooting extension runtime floor", search(r"Node and TypeScript extensions \| Node.js ([\d.]+) or newer", "internal/pigdocs/content/troubleshooting.md", "Node extension runtime floor")),
         ("Node extension runtime", node_runtime, "site troubleshooting extension runtime floor", search(r"Node and TypeScript extensions \| Node.js ([\d.]+) or newer", "docs/site/docs/install-troubleshooting.md", "Node extension runtime floor")),
         ("Rust", rust, ".devcontainer/devcontainer.json rust feature", devcontainer["ghcr.io/devcontainers/features/rust:1"]["version"]),
-        ("Rust", minor(rust), "ci-parity image tag", re.search(r"-rust([\d.]+)-", parity_tag).group(1)),
         ("npm", npm, "automation/ci/npm-toolchain/package.json npm", json.loads(read("automation/ci/npm-toolchain/package.json"))["dependencies"]["npm"]),
         ("npm", npm, "automation/images/npm-runtime/package.json npm", json.loads(read("automation/images/npm-runtime/package.json"))["dependencies"]["npm"]),
-        ("npm", npm, "ci-parity Dockerfile npm check", search(r'npm-cli\.js --version\)" = "([\d.]+)"', "automation/images/ci-parity/Dockerfile", "npm check")),
         ("npm", npm, "README npm requirement", search(r"Node\.js [\d.]+ and npm ([\d.]+) for parity tooling", "README.md", "npm requirement")),
         ("npm", npm, "development guide npm requirement", search(r"^- npm ([\d.]+);$", "docs/site/docs/development.md", "npm requirement")),
         ("npm", npm, "quickstart npm requirement", search(r"Node\.js [\d.]+ and npm ([\d.]+);", "docs/site/docs/quickstart.md", "npm requirement")),
         ("Pi", pi, "extensions/sdk-ts devDependency", sdk.get("devDependencies", {}).get("@earendil-works/pi-coding-agent", "")),
         ("Pi", pi, "extensions/sdk-ts peerDependency", sdk.get("peerDependencies", {}).get("@earendil-works/pi-coding-agent", "")),
-        ("Pi", pi, "ci-parity Dockerfile ARG PI_VERSION", search(r"^ARG PI_VERSION=(\S+)$", "automation/images/ci-parity/Dockerfile", "PI_VERSION")),
-        ("Pi", pin.build_metadata, "ci-parity image tag", re.search(r"-pi([0-9A-Za-z.]+)-", parity_tag).group(1)),
-        ("Pi", pin.commit if pin.kind == "commit" else "", "ci-parity Dockerfile ARG PI_COMMIT", search(r"^ARG PI_COMMIT=(\S*)$", "automation/images/ci-parity/Dockerfile", "PI_COMMIT")),
-        ("Pi", pi_display, "internal/coding/pigversion/pigversion.go UpstreamVersion", derived_pigversion["UpstreamVersion"]),
-        ("Pi", pi, "internal/coding/pigversion/pigversion.go UpstreamPackageVersion", derived_pigversion["UpstreamPackageVersion"]),
-        ("Pi", pin.commit, "internal/coding/pigversion/pigversion.go UpstreamCommit", derived_pigversion["UpstreamCommit"]),
-        ("Pi", pi_display, "test/parity/known-gaps.toml pi_version", search(r'^pi_version = "([^"]+)"', "test/parity/known-gaps.toml", "pi_version")),
-        ("Pi", pi_display, "test/parity/behavior-contracts.toml upstream_version", search(r'^upstream_version = "([^"]+)"', "test/parity/behavior-contracts.toml", "upstream_version")),
         ("Pi", pi_badge, "README Pi pin badge", search(r"img\.shields\.io/badge/Pi%20pin-([^-)]+)-", "README.md", "Pi pin badge")),
         ("Pi", pi_display, "README Pi pin badge text", search(r"\[!\[Pi pin ([^\]]+)\]", "README.md", "Pi pin badge text")),
         ("Pi", pi_link, "README Pi pin badge link", search(r"earendil-works/pi/((?:releases/tag/v[\d.]+)|(?:commit/[0-9a-f]{40}))\)", "README.md", "Pi pin badge link")),
     ]
-    for package in ["pi-agent-core", "pi-ai", "pi-coding-agent", "pi-tui"]:
-        copies.append(("Pi", pi, f"ci-parity oracle {package}", oracle.get(f"@earendil-works/{package}", "")))
     version = r"(\d+(?:\.\d+)*)"
     for path, pattern in [
         ("docs/site/docs/containerization.md", rf"^FROM golang:{version} AS build"),
@@ -225,7 +202,7 @@ def check_pins() -> list[str]:
         "Node extension runtime": "coding/extension/host/subprocess/builder_node.go minimumNodeRuntimeVersion",
         "Rust": ".github/workflows/ci.yml RUST_VERSION",
         "npm": ".github/workflows/ci.yml NPM_VERSION",
-        "Pi": ".upstream/pin",
+        "Pi": "internal/coding/pigversion/pigversion.go",
     }
     problems = []
     for name in ["go.mod", "go.work"]:

@@ -78,20 +78,10 @@ func gateLeaves(t *testing.T) func(string) []string {
 	var leaves func(string) []string
 	leaves = func(name string) []string {
 		switch name {
-		case "check", "check-core", "check-contracts-fast", "vet":
+		case "check", "check-core", "vet":
 		case "test":
 			// CI runs test-fast and test-cli in halves (fast-parallel and fast-sharded; two cmd/pig shard ranges) and conformance in four shard ranges, which together are make test.
 			return []string{"test-fast-parallel", "test-fast-sharded-1", "test-fast-sharded-2", "test-cli-1", "test-cli-2", "test-subprocess", "test-conformance-1", "test-conformance-2", "test-conformance-3", "test-conformance-4"}
-		case "portmap-check":
-			// CI runs the PORT_MAP evidence check as PORTMAP_SHARDS shards (PORTMAP_SHARD=N/M), which together are portmap-check.
-			var halves []string
-			for n := 1; n <= portmapShards(t); n++ {
-				halves = append(halves, fmt.Sprintf("portmap-check-%d", n))
-			}
-			return halves
-		case "parity-fast":
-			// CI runs the hermetic parity scenarios as two hash shards (PARITY_SHARD), which together are parity-fast.
-			return []string{"parity-fast-1", "parity-fast-2"}
 		default:
 			if !strings.HasPrefix(name, "ci-") {
 				return []string{name}
@@ -233,123 +223,26 @@ func TestLinuxShardsRetainEveryCheck(t *testing.T) {
 	}
 }
 
-// portmapShards is the number of PORT_MAP evidence shards the Makefile plans for (PORTMAP_SHARDS).
-func portmapShards(t *testing.T) int {
-	t.Helper()
-	m := regexp.MustCompile(`(?m)^PORTMAP_SHARDS\s*:?=\s*([0-9]+)\s*$`).FindStringSubmatch(readMakeSources(t, repoRoot(t)))
-	if m == nil {
-		t.Fatal("the Makefile does not define PORTMAP_SHARDS")
-	}
-	n, _ := strconv.Atoi(m[1])
-	return n
-}
-
-// TestPortmapShardsAreWiredEndToEnd: every shard the portmapcheck plan splits the rows into is a matrix job that runs its own
-// PORTMAP_SHARD=N/M slice, so no slice of the PORT_MAP rows goes unchecked and none is checked under another shard's number.
-func TestPortmapShardsAreWiredEndToEnd(t *testing.T) {
-	total := portmapShards(t)
-	if total < 2 {
-		t.Fatalf("PORTMAP_SHARDS = %d, want the evidence run split", total)
-	}
-	var matrix []string
-	for _, shard := range planFor(t, "merge_group", "").shards("linux") {
-		if strings.HasPrefix(shard, "portmap") {
-			matrix = append(matrix, shard)
-		}
-	}
-	var want []string
-	for n := 1; n <= total; n++ {
-		want = append(want, fmt.Sprintf("portmap-%d", n))
-	}
-	if !slices.Equal(matrix, want) {
-		t.Fatalf("matrix portmap shards %v, want %v (PORTMAP_SHARDS = %d)", matrix, want, total)
-	}
-	sources := readMakeSources(t, repoRoot(t))
-	for n := 1; n <= total; n++ {
-		recipe := fmt.Sprintf("portmap-check-%d:\n\t@$(MAKE) -s portmap-check PORTMAP_SHARD=%d/$(PORTMAP_SHARDS)\n", n, n)
-		if !strings.Contains(sources, recipe) {
-			t.Errorf("no recipe %q", recipe)
-		}
-		if !strings.Contains(sources, fmt.Sprintf("ci-portmap-%d: portmap-check-%d\n", n, n)) {
-			t.Errorf("ci-portmap-%d does not run portmap-check-%d", n, n)
-		}
-	}
-}
-
-// TestPortmapShardsFitTheirBudget guards against regressions like runs 44870314130 and 44880357753 where
-// Linux / portmap-1 (55.5 m, 92.5% of 60 m on southcentralus) and Linux / portmap-3 (51.8 m, 86.4% on westus)
-// exceeded the 70% slow-pool budget at PORTMAP_SHARDS=8. Scaling the worst observed 8-shard work linearly to
-// PORTMAP_SHARDS must keep every shard <= 60% of the 60-minute shard budget on the fast pool and <= 85% on the slow pool.
-func TestPortmapShardsFitTheirBudget(t *testing.T) {
-	killLimit := verificationJobs(t)["linux"].Timeout * 60
-	if killLimit < linuxShardBudgetSeconds || killLimit > linuxKillLimitMinutes*60 {
-		t.Fatalf("linux timeout = %d s, want %d..%d", killLimit, linuxShardBudgetSeconds, linuxKillLimitMinutes*60)
-	}
-	budget := linuxShardBudgetSeconds
-	total := portmapShards(t)
-	// Measured on run 44880357753 (portmap-1 at 8 shards): 3113 s shard work + 218 s setup on southcentralus (slow pool),
-	// and run 44870314130 (portmap-1 at 8 shards): 2430 s shard work + 216 s setup on us-west-2 (fast pool).
-	const (
-		baseShards      = 8
-		fastSetupSec    = 220
-		fastWork8Sec    = 2430
-		slowSetupSec    = 240
-		slowWork8Sec    = 3113
-		slowMarginRatio = 85 // <= 85% of shard budget (at least 15% margin)
-	)
-	fastProjected := fastSetupSec + (fastWork8Sec*baseShards+total-1)/total
-	slowProjected := slowSetupSec + (slowWork8Sec*baseShards+total-1)/total
-	if fastProjected*5 > budget*3 {
-		t.Errorf("PORTMAP_SHARDS=%d projects %d s fast-pool wall (> 60%% of %d s shard budget)", total, fastProjected, budget)
-	}
-	if slowProjected*100 > budget*slowMarginRatio {
-		t.Errorf("PORTMAP_SHARDS=%d projects %d s slow-pool wall (> %d%% of %d s shard budget)", total, slowProjected, slowMarginRatio, budget)
-	}
-}
-
 // TestBookkeepingKeepsAutofixGatesAndMovesHeavyNonAutofixToBuild guards against Bookkeeping (timeout-minutes: 15)
 // hitting 96.4% of its limit (14.5 m on westus3 in run 44880357753) while preserving every autofix gate in Bookkeeping
-// and pinning every one of the 25 pre-move ci-bookkeeping targets in exactly one job in both the full and light plans.
+// and pinning every bookkeeping gate in exactly one job in both the full and light plans.
 func TestBookkeepingKeepsAutofixGatesAndMovesHeavyNonAutofixToBuild(t *testing.T) {
 	leaves := gateLeaves(t)
-	preMove := []string{
+	bookkeeping := []string{
 		"autofix-check",
-		"divergences-drift",
 		"piglet-strip-ids-drift",
 		"sdk-bundles-drift",
-		"node-runtime-drift",
-		"vendor-pi-dist-drift",
-		"known-gaps-drift",
-		"custom-factory-ledger-drift",
-		"lint-scenarios",
-		"port-map-drift",
-		"coverage-drift",
-		"divergence-consistency",
-		"divergence-quality",
-		"divergence-guard",
 		"gui-import-guard",
-		"source-hygiene",
-		"fixture-guard",
 		"module-pins",
-		"test-provenance",
 		"docs-drift",
 		"bug-ledger-check",
-		"model-data-check",
-		"race-coverage",
 		"perf-scoreboard-check",
-		"go-fix-clean",
-	}
-	if len(preMove) != 25 {
-		t.Fatalf("preMove has %d targets, want 25", len(preMove))
 	}
 	moved := []string{
 		"go-fix-clean",
 		"race-coverage",
-		"model-data-check",
 		"fixture-guard",
-		"source-hygiene",
 		"node-runtime-drift",
-		"vendor-pi-dist-drift",
 	}
 	bk := leaves("ci-bookkeeping")
 	buildFull := leaves("ci-build")
@@ -374,7 +267,7 @@ func TestBookkeepingKeepsAutofixGatesAndMovesHeavyNonAutofixToBuild(t *testing.T
 		for _, entry := range p.Matrix["linux"] {
 			jobTargets["linux/"+entry.Shard] = leaves(entry.Target)
 		}
-		for _, gate := range preMove {
+		for _, gate := range bookkeeping {
 			var owners []string
 			for job, targets := range jobTargets {
 				for _, target := range targets {
@@ -384,12 +277,8 @@ func TestBookkeepingKeepsAutofixGatesAndMovesHeavyNonAutofixToBuild(t *testing.T
 				}
 			}
 			slices.Sort(owners)
-			wantOwner := "bookkeeping"
-			if slices.Contains(moved, gate) {
-				wantOwner = "linux/build"
-			}
-			if len(owners) != 1 || owners[0] != wantOwner {
-				t.Errorf("%s plan: pre-move bookkeeping gate %s runs in %v (count %d), want exactly [%s]", planName, gate, owners, len(owners), wantOwner)
+			if len(owners) != 1 || owners[0] != "bookkeeping" {
+				t.Errorf("%s plan: bookkeeping gate %s runs in %v (count %d), want exactly [bookkeeping]", planName, gate, owners, len(owners))
 			}
 		}
 	}
@@ -449,8 +338,6 @@ func groupedTestFixture(t *testing.T) string {
 	for _, rel := range groupedSourcedScripts(t) {
 		copyCIFixture(t, root, rel)
 	}
-	// test-grouped.sh enters the in-repo Porter extension module to warm its dependency-module build cache.
-	writeCIFixture(t, root, "piglets/porter/extensions/pig-porter/.keep", "")
 	// The core-fault group runs exactly the tests that the pigfault-tagged test files of durable/core/driver declare; an untagged file's tests belong to the normal run.
 	writeCIFixture(t, root, "durable/core/driver/fault_core_test.go", "//go:build pigfault\n\npackage driver\n\nfunc TestCoreFaultHeld(t *testing.T) {}\n\nfunc TestCoreFaultReleased(t *testing.T) {}\n")
 	writeCIFixture(t, root, "durable/core/driver/core_test.go", "package driver\n\nfunc TestCoreUntagged(t *testing.T) {}\n")
@@ -535,7 +422,7 @@ func TestLinuxTestShardsPartitionPackages(t *testing.T) {
 	// Each shard must retain make test's preparation rather than invoking go test bare.
 	makefile := readMakeSources(t, repoRoot(t))
 	for _, mode := range []string{"fast", "cli", "subprocess", "conformance"} {
-		pattern := `(?m)^test-` + mode + `: test-prereqs interface-deps parity-deps[^\n]*\n\t@\./automation/ci/test-grouped.sh ` + mode + `$`
+		pattern := `(?m)^test-` + mode + `: test-prereqs[^\n]*\n\t@\./automation/ci/test-grouped.sh ` + mode + `$`
 		if !regexp.MustCompile(pattern).MatchString(makefile) {
 			t.Errorf("test-%s does not preserve test preparation and package selection", mode)
 		}
@@ -1011,32 +898,19 @@ func TestGroupedTestsDoNotRunWhenTheAgentDirectoriesCannotBeSeeded(t *testing.T)
 	}
 }
 
-func TestHostedJobsInstallPinnedNpmBeforeOracle(t *testing.T) {
+// The Pi parity apparatus is gone: the hosted matrix jobs must no longer install the npm toolchain or prepare the
+// pinned Pi oracle (make upstream-mirror, automation/pin/pin.py install-oracle).
+func TestHostedJobsDoNotPrepareThePiOracle(t *testing.T) {
 	for name, job := range verificationJobs(t) {
 		if name != "linux" && name != "windows" && name != "macos" {
 			continue
 		}
-		installed := false
-		verified := false
-		oracle := false
 		for _, step := range job.Steps {
-			for line := range strings.SplitSeq(step.Run, "\n") {
-				if strings.Contains(line, "automation/ci/install-npm-toolchain.sh") {
-					installed = true
-				}
-				if strings.Contains(line, `test "$(npm --version)" = "$NPM_VERSION"`) {
-					verified = installed
-				}
-				if strings.Contains(line, "make upstream-mirror") || strings.Contains(line, "automation/pin/pin.py install-oracle") {
-					oracle = true
-					if !verified {
-						t.Errorf("%s prepares dependencies before installing and checking pinned npm", name)
-					}
+			for _, removed := range []string{"make upstream-mirror", "automation/pin/pin.py", "automation/ci/install-npm-toolchain.sh"} {
+				if strings.Contains(step.Run, removed) {
+					t.Errorf("%s still prepares the removed Pi machinery: %q", name, removed)
 				}
 			}
-		}
-		if !oracle {
-			t.Errorf("%s has no pinned oracle preparation", name)
 		}
 	}
 }

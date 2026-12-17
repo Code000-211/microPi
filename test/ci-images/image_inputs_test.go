@@ -62,17 +62,9 @@ func copyCIFixture(t *testing.T, root, path string) {
 func TestCIImageValidationDerivesToolchainInputs(t *testing.T) {
 	root := t.TempDir()
 	copyCIFixture(t, root, "automation/ci/build-ci-image.sh")
-	for _, image := range []string{"ci-go", "ci-parity"} {
-		copyCIFixture(t, root, "automation/images/"+image+"/metadata.env")
-	}
-	copyCIFixture(t, root, "automation/pin/pin.py")
-	copyCIFixture(t, root, "automation/pin/pinlib.py")
+	copyCIFixture(t, root, "automation/images/ci-go/metadata.env")
 	for path, content := range map[string]string{
-		".go-version":   "9.8.7\n",
-		".node-version": "98.7.6\n",
-		".upstream/pin": "ref=v7.6.5\ncommit=" + strings.Repeat("a", 40) + "\npackage_version=7.6.5\nversion=7.6.5\n",
-		"automation/images/npm-runtime/package.json": `{"dependencies":{"npm":"8.7.6"}}`,
-		".github/workflows/ci.yml":                   "env:\n  RUST_VERSION: 6.5.4\n",
+		".go-version": "9.8.7\n",
 		"bin/docker": `#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
@@ -85,12 +77,8 @@ case "$1" in
   *) exit 99 ;;
 esac
 `,
-		"bin/go":    "#!/bin/sh\nprintf 'go9.8.7\\n'\n",
-		"bin/node":  "#!/bin/sh\nprintf 'v98.7.6\\n'\n",
-		"bin/npm":   "#!/bin/sh\nprintf '8.7.6\\n'\n",
-		"bin/rustc": "#!/bin/sh\nprintf 'rustc 6.5.4 (fixture)\\n'\n",
-		"bin/pi":    "#!/bin/sh\nprintf '7.6.5\\n'\n",
-		"bin/tmux":  "#!/bin/sh\nprintf 'tmux fixture\\n'\n",
+		"bin/go":  "#!/bin/sh\nprintf 'go9.8.7\\n'\n",
+		"bin/git": "#!/bin/sh\nprintf 'git version fixture\\n'\n",
 	} {
 		writeCIFixture(t, root, path, content)
 	}
@@ -98,38 +86,18 @@ esac
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SOURCE_REVISION", strings.Repeat("a", 40))
 	t.Setenv("CI_BASE_DIR", "")
-	// The mocked docker runs the parity validation with the host's python3,
-	// so the lock pins that interpreter's version. Windows has python.exe
-	// only, so the mocks carry a python3 that runs it. That mock execs the
-	// interpreter's own path, sys.executable: a version-manager shim (mise,
-	// pyenv, asdf) looks python3 up on PATH again and would exec the mock forever.
-	executable, err := exec.CommandContext(t.Context(), hostPython(), "-c", "import sys; print(sys.executable)").Output()
-	interpreter := strings.TrimSpace(string(executable))
-	if err != nil || !filepath.IsAbs(interpreter) {
-		t.Fatalf("host Python interpreter %s: %q, %v", hostPython(), interpreter, err)
-	}
-	writeCIFixture(t, root, "bin/python3", "#!/bin/sh\nexec '"+filepath.ToSlash(interpreter)+"' \"$@\"\n")
-	version, err := mockedBash(t, bin, "-c", `python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'`).Output()
-	if err != nil {
-		t.Fatalf("python3 version: %v", err)
-	}
-	python := strings.TrimSpace(string(version))
-	writeCIFixture(t, root, "automation/images/ci-parity/packages.lock", "python-"+python+"="+python+".99-r0\n")
 	script := filepath.Join(root, "automation/ci/build-ci-image.sh")
-	for _, image := range []string{"go", "parity"} {
-		if output, err := mockedBash(t, bin, script, image).CombinedOutput(); err != nil {
-			t.Errorf("validate %s with changed authoritative pins: %v\n%s", image, err, output)
-		}
+	if output, err := mockedBash(t, bin, script, "go").CombinedOutput(); err != nil {
+		t.Errorf("validate go with changed authoritative pins: %v\n%s", err, output)
 	}
-	// A wrong executable or interpreter must still fail the identity check.
-	writeCIFixture(t, root, "bin/pi", "#!/bin/sh\nprintf 'wrong-version\\n'\n")
-	if output, err := mockedBash(t, bin, script, "parity").CombinedOutput(); err == nil {
-		t.Fatalf("mismatched oracle accepted: %s", output)
+	// A wrong toolchain version must still fail the identity check.
+	writeCIFixture(t, root, "bin/go", "#!/bin/sh\nprintf 'go9.9.9\\n'\n")
+	if output, err := mockedBash(t, bin, script, "go").CombinedOutput(); err == nil {
+		t.Fatalf("mismatched Go version accepted: %s", output)
 	}
-	writeCIFixture(t, root, "bin/pi", "#!/bin/sh\nprintf '7.6.5\\n'\n")
-	writeCIFixture(t, root, "automation/images/ci-parity/packages.lock", "python-0.1=0.1.99-r0\n")
+	// The removed parity image must be refused.
 	if output, err := mockedBash(t, bin, script, "parity").CombinedOutput(); err == nil {
-		t.Fatalf("mismatched python accepted: %s", output)
+		t.Fatalf("the removed parity image was accepted: %s", output)
 	}
 }
 
@@ -151,8 +119,8 @@ func TestCIImageWorkflowWatchesAuthoritativePins(t *testing.T) {
 			t.Fatalf("%s trigger: %v", event, err)
 		}
 		paths := "\n" + strings.Join(trigger.Paths, "\n") + "\n"
-		for _, input := range []string{".go-version", ".node-version", ".upstream/pin", ".github/workflows/ci.yml"} {
-			if !strings.Contains(paths, "\n"+input+"\n") {
+		for _, input := range []string{".go-version", "automation/images/ci-go/"} {
+			if !strings.Contains(paths, input) {
 				t.Errorf("%s ignores authoritative image input %s", event, input)
 			}
 		}
@@ -165,7 +133,6 @@ func TestCIImageSeederUsesDockerfileDigests(t *testing.T) {
 	copyCIFixture(t, root, "automation/ci/fetch-pinned.sh")
 	digest := "@sha256:" + strings.Repeat("a", 64)
 	writeCIFixture(t, root, "automation/images/ci-go/Dockerfile", "ARG GO_IMAGE=fixture/go"+digest+"\n")
-	writeCIFixture(t, root, "automation/images/ci-parity/Dockerfile", "ARG GO_BUILDER=fixture/builder"+digest+"\nARG WOLFI_BASE=fixture/wolfi"+digest+"\n")
 	for name, script := range map[string]string{
 		// The download writes its -o file; the pinned digest is what the stand-in sha256sum reports.
 		"curl":      "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then echo crane > \"$2\"; fi; shift; done\n",
@@ -187,20 +154,16 @@ cp "$MOCK_CRANE" "$2/crane"
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("PLATFORM", "linux/amd64")
 	t.Setenv("FETCH_CACHE_DIR", t.TempDir())
-	for _, image := range []string{"go", "parity"} {
-		t.Setenv("CI_BASE_DIR", filepath.Join(root, "bases-"+image))
-		cmd := mockedBash(t, filepath.Join(root, "bin"), filepath.Join(root, "automation/ci/seed-ci-image-bases.sh"), image)
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("seed %s: %v\n%s", image, err, output)
-		}
+	t.Setenv("CI_BASE_DIR", filepath.Join(root, "bases-go"))
+	cmd := mockedBash(t, filepath.Join(root, "bin"), filepath.Join(root, "automation/ci/seed-ci-image-bases.sh"), "go")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed go: %v\n%s", err, output)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "pulls"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, image := range []string{"go", "builder", "wolfi"} {
-		if !strings.Contains(string(data), "fixture/"+image+digest) {
-			t.Errorf("seeder did not use Dockerfile's %s pin:\n%s", image, data)
-		}
+	if !strings.Contains(string(data), "fixture/go"+digest) {
+		t.Errorf("seeder did not use Dockerfile's go pin:\n%s", data)
 	}
 }

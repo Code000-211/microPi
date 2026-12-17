@@ -459,18 +459,18 @@ func TestLightPullRequestRunKeepsTheFastGatesUnderTheSameNames(t *testing.T) {
 		}
 	}
 
-	// The gates the light run keeps: compile and vet (the preflight job), lint of the changed files, the drift and contract gates,
-	// the sharded unit tests and one parity shard. The gates it leaves to the queue are the expensive suites.
+	// The gates the light run keeps: compile and vet (the preflight job), lint of the changed files, the drift gates,
+	// and the sharded unit tests. The gates it leaves to the queue are the expensive suites.
 	lightGates := append(append(leaves("ci-preflight"), leaves("ci-preflight-platforms")...), leaves("ci-bookkeeping")...)
 	for _, entry := range light.Matrix["linux"] {
 		lightGates = append(lightGates, leaves(entry.Target)...)
 	}
-	for _, gate := range []string{"build", "vet-native", "vet-platforms", "lint-changed", "go-fix-clean", "race-coverage", "model-data-check", "fixture-guard", "source-hygiene", "node-runtime-drift", "vendor-pi-dist-drift", "lint-scenarios", "port-map-drift", "correspondence-check", "interface-gaps", "test-changed", "test-fast-sharded-1", "test-fast-sharded-2", "test-cli-1", "test-cli-2", "test-subprocess", "parity-fast-1"} {
+	for _, gate := range []string{"build", "vet-native", "vet-platforms", "lint-changed", "go-fix-clean", "race-coverage", "fixture-guard", "node-runtime-drift", "test-changed", "test-fast-sharded-1", "test-fast-sharded-2", "test-cli-1", "test-cli-2", "test-subprocess"} {
 		if !slices.Contains(lightGates, gate) {
 			t.Errorf("the light run does not run %s", gate)
 		}
 	}
-	for _, gate := range []string{"lint", "module-size", "test-race", "test-conformance-1", "test-conformance-2", "test-conformance-3", "test-conformance-4", "test-sdk-rs", "parity-fast-2", "portmap-check-1"} {
+	for _, gate := range []string{"lint", "module-size", "test-race", "test-conformance-1", "test-conformance-2", "test-conformance-3", "test-conformance-4", "test-sdk-rs"} {
 		if slices.Contains(lightGates, gate) {
 			t.Errorf("the light run runs %s, which belongs to the merge_group run", gate)
 		}

@@ -15,7 +15,7 @@ import (
 	"github.com/MichaelKinsy/PiG/internal/testenv"
 )
 
-func TestPorterValidationIgnoresCallerConfiguration(t *testing.T) {
+func TestValidationIgnoresCallerConfiguration(t *testing.T) {
 	root := repoRoot(t)
 	name := "pig"
 	if runtime.GOOS == "windows" {
@@ -54,8 +54,8 @@ func TestPorterValidationIgnoresCallerConfiguration(t *testing.T) {
 				}
 			}
 			for _, args := range [][]string{
-				{"install", "--validate-only", "--json", filepath.Join(root, "piglets/porter/extensions/pig-porter")},
-				{"piglet", "validate", filepath.Join(root, "piglets/porter/pig-porter.yaml")},
+				{"install", "--validate-only", "--json", filepath.Join(root, "piglets/standard/extensions/piglogin")},
+				{"piglet", "validate", filepath.Join(root, "piglets/standard/pig-standard.yaml")},
 			} {
 				cmd := exec.CommandContext(t.Context(), testenv.Bash(t), append([]string{filepath.Join(root, "automation/ci/with-isolated-pig-home.sh"), binary}, args...)...)
 				cmd.Dir = root

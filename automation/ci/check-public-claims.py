@@ -125,7 +125,7 @@ PACKAGE_ROW = re.compile(r"^\| `[^`]+` \|(?: \d+ \|){6} (\d+\.\d)% \| (\d+\.\d)%
 RATIO = re.compile(r"\b(\d+)\s*(?:/|of)\s*(\d+)\s+(?:intended-portable|upstream files|PORT_MAP|ported)")
 
 SKIP_DIRS = {"node_modules", "vendor", "public", ".next", "out"}
-SKIP_ROOT_FILES = {"AGENTS.md", "docs/parity/PORT_MAP.md", "THIRD_PARTY_NOTICES.md"}
+SKIP_ROOT_FILES = {"AGENTS.md", "THIRD_PARTY_NOTICES.md"}
 # Generated text the site serves as is. The site's page sources and the docs
 # data it generates from docs/site/docs live in the private hosting
 # repository, whose CI passes them to this script as extra paths.

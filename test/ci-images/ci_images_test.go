@@ -50,21 +50,11 @@ func TestNpmRuntimeRemovesAdvisoryOverridesFromBundledNpm(t *testing.T) {
 	if len(manifest.Overrides) == 0 {
 		t.Fatal("npm runtime declares no advisory overrides")
 	}
-	dockerfile, err := os.ReadFile(filepath.Join(root, "automation", "images", "ci-parity", "Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for dependency := range manifest.Overrides {
-		bundledPath := "/opt/pig/npm/node_modules/npm/node_modules/" + dependency
-		if !strings.Contains(string(dockerfile), bundledPath) {
-			t.Errorf("parity image does not remove npm's bundled %s", dependency)
-		}
-	}
 }
 
-// npm's tarball bundles its dependencies, and a lockfile cannot replace a bundled copy. The toolchain and the
-// parity image remove npm's bundled glob, http-cache-semantics, ip-address, minimatch, postcss-selector-parser and undici, so neither lock
-// describes those bundled copies, and each lock pins the patched copy npm then resolves.
+// npm's tarball bundles its dependencies, and a lockfile cannot replace a bundled copy. The toolchain removes
+// npm's bundled glob, http-cache-semantics, ip-address, minimatch, postcss-selector-parser and undici, and the lock
+// pins the patched copy npm then resolves.
 func TestNpmLocksPinPatchedCopiesInsteadOfBundledOnes(t *testing.T) {
 	root := repoRoot(t)
 	for _, dir := range []string{
@@ -185,7 +175,6 @@ func TestCINpmLocksPinDownloadIntegrity(t *testing.T) {
 	root := repoRoot(t)
 	cmd := testenv.ScriptCommand(t,
 		filepath.Join(root, "automation", "ci", "check-npm-lock-integrity.py"),
-		filepath.Join(root, "automation", "images", "ci-parity", "package-lock.json"),
 		filepath.Join(root, "automation", "images", "npm-runtime", "package-lock.json"),
 	)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -215,7 +204,7 @@ func TestCIBuildScriptRejectsUnknownImage(t *testing.T) {
 	if err == nil {
 		t.Fatal("unknown image was accepted")
 	}
-	if !strings.Contains(string(output), "usage: automation/ci/build-ci-image.sh <go|parity>") {
+	if !strings.Contains(string(output), "usage: automation/ci/build-ci-image.sh <go>") {
 		t.Fatalf("unexpected failure: %v\n%s", err, output)
 	}
 }
@@ -226,7 +215,7 @@ func TestCIBuildScriptRejectsPushFlag(t *testing.T) {
 	if err == nil {
 		t.Fatal("unguarded push flag was accepted")
 	}
-	if !strings.Contains(string(output), "usage: automation/ci/build-ci-image.sh <go|parity>") {
+	if !strings.Contains(string(output), "usage: automation/ci/build-ci-image.sh <go>") {
 		t.Fatalf("unexpected failure: %v\n%s", err, output)
 	}
 }
@@ -237,7 +226,7 @@ func TestCIBaseSeederRejectsUnknownImage(t *testing.T) {
 	if err == nil {
 		t.Fatal("unknown image was accepted")
 	}
-	if !strings.Contains(string(output), "usage: automation/ci/seed-ci-image-bases.sh <go|parity|sbom>") {
+	if !strings.Contains(string(output), "usage: automation/ci/seed-ci-image-bases.sh <go|sbom>") {
 		t.Fatalf("unexpected failure: %v\n%s", err, output)
 	}
 }
@@ -267,7 +256,6 @@ func TestCIAPKLocksAreSortedAndUnique(t *testing.T) {
 	root := repoRoot(t)
 	for _, relative := range []string{
 		filepath.Join("automation", "images", "ci-go", "packages.lock"),
-		filepath.Join("automation", "images", "ci-parity", "packages.lock"),
 	} {
 		contents, err := os.ReadFile(filepath.Join(root, relative))
 		if err != nil {

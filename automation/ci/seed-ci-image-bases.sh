@@ -4,10 +4,9 @@ set -euo pipefail
 
 case "${1:-}" in
   go) bases=(go buildkit syft grype) ;;
-  parity) bases=(go-builder wolfi buildkit syft grype) ;;
   # The published-image check builds nothing and scans nothing: it needs only the SBOM generator.
   sbom) bases=(syft) ;;
-  *) echo "usage: automation/ci/seed-ci-image-bases.sh <go|parity|sbom>" >&2; exit 2 ;;
+  *) echo "usage: automation/ci/seed-ci-image-bases.sh <go|sbom>" >&2; exit 2 ;;
 esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -80,14 +79,6 @@ for base in "${bases[@]}"; do
     go)
       source="$(dockerfile_base ci-go GO_IMAGE)"
       pull_context "$source" go
-      ;;
-    go-builder)
-      source="$(dockerfile_base ci-parity GO_BUILDER)"
-      pull_context "$source" go-builder
-      ;;
-    wolfi)
-      source="$(dockerfile_base ci-parity WOLFI_BASE)"
-      pull_context "$source" wolfi
       ;;
     buildkit)
       load_image \

@@ -18,18 +18,6 @@
 # No ruleset change is needed for a row to block.
 #
 # job | shard | tier | light-run make target
-linux | portmap-1 | queue
-linux | portmap-2 | queue
-linux | portmap-3 | queue
-linux | portmap-4 | queue
-linux | portmap-5 | queue
-linux | portmap-6 | queue
-linux | portmap-7 | queue
-linux | portmap-8 | queue
-linux | portmap-9 | queue
-linux | portmap-10 | queue
-linux | portmap-11 | queue
-linux | portmap-12 | queue
 linux | test-fast-sharded | pr
 linux | test-fast-sharded-2 | pr
 linux | alloc-ratchet | pr
@@ -42,11 +30,8 @@ linux | build | pr | ci-build-pr
 linux | test-cli-1 | pr
 linux | test-cli-2 | pr
 linux | test-subprocess | pr
-linux | parity-2 | queue
-linux | parity-1 | pr
 linux | toolchains | queue
 linux | checks | pr | ci-checks-pr
-linux | contracts | pr
 windows | cli-2 cli-5 | queue
 windows | cli-1 cli-3 | queue
 windows | cli-4 cli-7 | queue

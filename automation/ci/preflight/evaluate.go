@@ -39,8 +39,6 @@ func sourceValue(d *data, name string) any {
 		return d.DependsOn
 	case "dependency-graph":
 		return d.Dependencies
-	case "reviewed-ledger":
-		return map[string]any{"ledger": d.ReviewedLedger, "commit_files": d.CommitFiles}
 	}
 	return nil
 }

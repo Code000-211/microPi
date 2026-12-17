@@ -11,11 +11,6 @@ type allowed struct {
 
 var allowlist = []allowed{
 	{
-		path:   "test/parity/scenarios/extensions-runtime/testdata/ext/overlay-qa-tests.ts",
-		code:   codeHomePath,
-		reason: "Pi 1.2.0's packages/coding-agent/examples/extensions/overlay-qa-tests.ts byte for byte (see 84-overlay-focus.toml); the /Users/<name>/ strings are upstream's published example source, not a capture.",
-	},
-	{
 		path:   "tui/internal/hljs/testdata/corpus.json",
 		code:   codeHomePath,
 		reason: "highlight.js language sample corpus; the /home/kew string is a RenderMan RIB search-path sample in a public highlighter test input, not an account path.",

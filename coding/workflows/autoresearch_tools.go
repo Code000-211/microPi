@@ -530,7 +530,9 @@ func logExperimentTool(pi extension.API) extension.ToolDefinition {
 		Label: "Log Experiment",
 		Description: "Log the result of the latest completed run (keep|discard|crash|checks_failed). " +
 			"`keep` is gated: it requires exit 0 and a parsed primary metric, a keep that does not strictly improve the best kept metric " +
-			"must pass `justification`, and logging at the segment cap stops the mode.",
+			"must pass `justification`, and logging at the segment cap stops the mode. " +
+			"Simplicity criterion (researcher doctrine): equal-or-better with less code is a keep; a tiny gain bought with a hack is not — " +
+			"a non-improving keep must justify that the added complexity earns its keep.",
 		PromptSnippet: "Log the outcome of the latest autoresearch run.",
 		Parameters: json.RawMessage(`{
   "type": "object",
@@ -683,7 +685,10 @@ func escalateTool(pi extension.API) extension.ToolDefinition {
 		Label: "Escalate",
 		Description: "Terminal escalation when the run ideas are exhausted (mode off, resume disarmed, like `off`). " +
 			"Records a surveyed Escalation: `summary` describes the stuck mechanism and `directions` lists candidate next moves. " +
-			"At plateau (a trailing streak of non-keep logged runs), `directions` is required.",
+			"At plateau (a trailing streak of non-keep logged runs), `directions` is required. " +
+			"This is the ONLY sanctioned stop (researcher doctrine): NEVER STOP applies until the plateau repertoire is worked " +
+			"(re-read in new angles, read referenced docs, combine logged near-misses, radical changes, sub-metric decomposition) " +
+			"and you escalate with a map — a surveyed escalation, never a question.",
 		PromptSnippet: "Escalate out of a plateaued autoresearch run with a surveyed direction map.",
 		Parameters: json.RawMessage(`{
   "type": "object",

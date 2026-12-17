@@ -1036,6 +1036,30 @@ func parseAutoresearchCommandClass(args string) string {
 	}
 }
 
+// autoresearchResearcherClause is the researcher half of the Karpathy loop
+// (G3 doctrine prompts): the start message and the continuation nudge carry
+// it verbatim. Prompt content is elided from the Lean model (Model.lean note
+// 15), so the doctrine lives Go/doc-side only — it never touches the state or
+// the guards. Clause markers pinned by
+// TestAutoresearchResearcherDoctrine: "NEVER STOP", "plateau", "escalate".
+const autoresearchResearcherClause = "Researcher doctrine (Karpathy): freeze the PROTOCOL, not the object — " +
+	"the harness command, eval set and metric are fixed, but the artifact is an open hypothesis space; " +
+	"mechanism edits are first-class candidates and flow through the same run->log->keep/discard cycle. " +
+	"NEVER STOP and do not pause to ask the human whether to continue. " +
+	"A plateau is a stimulus, not a terminal: before escalating, work the plateau repertoire — " +
+	"re-read the in-scope files for new angles, read the papers and docs they reference, combine " +
+	"previous near-misses from the notes, try more radical architectural changes, or decompose the " +
+	"goal into sub-metrics. " +
+	"Simplicity criterion: equal-or-better with less code is a keep; a tiny gain bought with a hack is not. " +
+	"The only sanctioned stop is a surveyed escalation via the escalate tool: a summary of the stuck " +
+	"mechanism plus directions — a map, not a question."
+
+// autoresearchStartMessage renders the /autoresearch start user message: the
+// goal plus the researcher doctrine clause (G3).
+func autoresearchStartMessage(goal string) string {
+	return fmt.Sprintf("Start /autoresearch for: %s\n\n%s", goal, autoresearchResearcherClause)
+}
+
 func registerAutoresearchCommand(pi extension.API) {
 	pi.RegisterCommand("autoresearch", extension.CommandOptions{
 		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | status | off | clear)",
@@ -1092,7 +1116,7 @@ func registerAutoresearchCommand(pi extension.API) {
 					}
 					return err
 				}
-				pi.SendUserMessage(fmt.Sprintf("Start /autoresearch for: %s", goal), nil)
+				pi.SendUserMessage(autoresearchStartMessage(goal), nil)
 				return nil
 			}
 		},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -509,5 +510,35 @@ func TestAutoresearchSettleLoopNoDeadlock(t *testing.T) {
 	arArmSettleState(ctrl)
 	if _, handled := ctrl.onAutoresearchBeforeSettle(ctx, arSettleEvent(extension.AgentActivityCompleted)); handled {
 		t.Fatal("hook must stay quiet after the budget stop")
+	}
+}
+
+// TestAutoresearchResearcherDoctrine guards the G3 doctrine prompts: the start
+// SendUserMessage and the continuation nudge must carry the researcher clause
+// (Karpathy philosophy). Without it the loop reads as a pure comparator —
+// freeze-everything, plateau means stop — which is exactly the cram incident
+// class the doctrine fixes. The markers are stable substrings of
+// autoresearchResearcherClause; if the clause is reworded, keep the markers or
+// update this test deliberately.
+func TestAutoresearchResearcherDoctrine(t *testing.T) {
+	markers := []string{"NEVER STOP", "plateau", "escalate"}
+	start := autoresearchStartMessage("make CRAM pass >= 20% of ARC AGI")
+	if !strings.Contains(start, "make CRAM pass >= 20% of ARC AGI") {
+		t.Fatalf("start message lost the goal: %q", start)
+	}
+	st := AutoresearchState{SessionOpened: true, Goal: "minimize val", MetricDirection: AutoresearchLower}
+	nudge := autoresearchContinueNudge(&st, 1)
+	for _, text := range []struct{ label, body string }{{"start message", start}, {"nudge", nudge}} {
+		for _, m := range markers {
+			if !strings.Contains(text.body, m) {
+				t.Fatalf("%s missing doctrine marker %q", text.label, m)
+			}
+		}
+	}
+	// The existing nudge semantics must survive: loop facts stay on top.
+	for _, frag := range []string{"continuation", "Goal: minimize val", "run_experiment", "log_experiment"} {
+		if !strings.Contains(nudge, frag) {
+			t.Fatalf("nudge lost loop fact %q: %q", frag, nudge)
+		}
 	}
 }

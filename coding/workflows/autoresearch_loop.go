@@ -174,9 +174,10 @@ func (c *Controller) onAutoresearchBeforeSettle(ctx context.Context, evt *extens
 	}, true
 }
 
-// autoresearchContinueNudge renders the hidden continuation message. Prompt
-// content is deliberately elided in the model (note 15), so the nudge carries
-// only the loop facts the agent needs to pick the next iteration up.
+// autoresearchContinueNudge renders the hidden continuation message: the loop
+// facts the agent needs to pick the next iteration up, plus the researcher
+// doctrine clause (G3). Prompt content is deliberately elided in the model
+// (note 15) — the doctrine lives Go/doc-side only, never in the state.
 func autoresearchContinueNudge(st *AutoresearchState, nudgeNum int) string {
 	capStr := "none"
 	if st.MaxIterations != nil {
@@ -211,7 +212,8 @@ func autoresearchContinueNudge(st *AutoresearchState, nudgeNum int) string {
 		fmt.Fprintf(&b, "Notes:\n%s\n", st.Notes)
 	}
 	b.WriteString("Continue the optimize loop: run_experiment, then log_experiment (keep is gated: exit 0 + parsed primary metric), and update_notes as ideas land. ")
-	b.WriteString("The mode stops automatically at the segment iteration cap; use /autoresearch off to stop.")
+	b.WriteString("The mode stops automatically at the segment iteration cap; use /autoresearch off to stop.\n")
+	b.WriteString(autoresearchResearcherClause)
 	return b.String()
 }
 

@@ -929,6 +929,129 @@ alias after_fn_alias='echo ALIAS_SURVIVED'`
 	}
 }
 
+// TestShellStateMissingTrackedCWDFallsBack guards that a bash call whose tracked cwd was
+// deleted falls back to the session cwd, resets the tracked cwd, and prefixes its result
+// with one note line instead of failing every later call.
+func TestShellStateMissingTrackedCWDFallsBack(t *testing.T) {
+	skipIfWindowsShellState(t)
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	gone := filepath.Join(root, "gone")
+	if err := os.MkdirAll(gone, 0o755); err != nil {
+		t.Fatalf("mkdir gone: %v", err)
+	}
+	st := NewShellState(root)
+	bt := CreateBashTool(root, &BashToolOptions{ShellState: st})
+
+	if res := execShellStateCmd(t, bt, "cd gone"); res.IsError {
+		t.Fatalf("cd gone failed: %s", res.Text())
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatalf("remove tracked cwd: %v", err)
+	}
+
+	res := execShellStateCmd(t, bt, "echo ok")
+	if res.IsError {
+		t.Fatalf("echo ok after removing tracked cwd failed: %s", res.Text())
+	}
+	note := "[previous working directory " + gone + " was removed; now in " + root + "]"
+	if got := res.Text(); !strings.HasPrefix(got, note+"\n") {
+		t.Fatalf("result does not start with note %q: %q", note, got)
+	}
+	if !strings.Contains(res.Text(), "ok") {
+		t.Fatalf("result missing command output: %q", res.Text())
+	}
+	if got, _ := st.Snapshot(); got != root {
+		t.Fatalf("tracked cwd = %q, want reset to %q", got, root)
+	}
+
+	// The next call runs in the reset session cwd, with no repeated note.
+	res = execShellStateCmd(t, bt, "pwd")
+	if res.IsError {
+		t.Fatalf("pwd after fallback failed: %s", res.Text())
+	}
+	if strings.Contains(res.Text(), "[previous working directory") {
+		t.Fatalf("fallback note repeated: %q", res.Text())
+	}
+	if strings.TrimSpace(res.Text()) != root {
+		t.Fatalf("next call pwd = %q, want %q", res.Text(), root)
+	}
+}
+
+// TestShellStateExistingTrackedCWDHasNoNote guards that an existing tracked cwd runs there
+// without the removed-cwd fallback note.
+func TestShellStateExistingTrackedCWDHasNoNote(t *testing.T) {
+	skipIfWindowsShellState(t)
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	kept := filepath.Join(root, "kept")
+	if err := os.MkdirAll(kept, 0o755); err != nil {
+		t.Fatalf("mkdir kept: %v", err)
+	}
+	st := NewShellState(root)
+	bt := CreateBashTool(root, &BashToolOptions{ShellState: st})
+	if res := execShellStateCmd(t, bt, "cd kept"); res.IsError {
+		t.Fatalf("cd kept failed: %s", res.Text())
+	}
+	res := execShellStateCmd(t, bt, "echo ok")
+	if res.IsError {
+		t.Fatalf("echo ok failed: %s", res.Text())
+	}
+	if strings.Contains(res.Text(), "[previous working directory") {
+		t.Fatalf("unexpected fallback note: %q", res.Text())
+	}
+	if !strings.Contains(res.Text(), "ok") {
+		t.Fatalf("result missing command output: %q", res.Text())
+	}
+	if got, _ := st.Snapshot(); got != kept {
+		t.Fatalf("tracked cwd = %q, want %q", got, kept)
+	}
+}
+
+// TestShellStateMissingSessionCWDStillErrors guards that the deleted-cwd fallback never
+// accepts a missing session cwd: the call still fails with the existing error.
+func TestShellStateMissingSessionCWDStillErrors(t *testing.T) {
+	skipIfWindowsShellState(t)
+	session := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(session); err == nil {
+		session = resolved
+	}
+	tracked := filepath.Join(session, "tracked")
+	if err := os.MkdirAll(tracked, 0o755); err != nil {
+		t.Fatalf("mkdir tracked: %v", err)
+	}
+	st := NewShellState(session)
+	bt := CreateBashTool(session, &BashToolOptions{ShellState: st})
+	if res := execShellStateCmd(t, bt, "cd tracked"); res.IsError {
+		t.Fatalf("cd tracked failed: %s", res.Text())
+	}
+	if err := os.RemoveAll(session); err != nil {
+		t.Fatalf("remove session cwd: %v", err)
+	}
+
+	res := execShellStateCmd(t, bt, "echo ok")
+	if !res.IsError {
+		t.Fatalf("expected error with missing session cwd, got %q", res.Text())
+	}
+	if !strings.Contains(res.Text(), "Working directory does not exist") {
+		t.Fatalf("result = %q, want working-directory error", res.Text())
+	}
+	if strings.Contains(res.Text(), "[previous working directory") {
+		t.Fatalf("unexpected fallback note: %q", res.Text())
+	}
+
+	// A plain missing session cwd (no prior cd) still errors too.
+	plain := CreateBashTool(session, &BashToolOptions{ShellState: NewShellState(session)})
+	res = execShellStateCmd(t, plain, "echo ok")
+	if !res.IsError || !strings.Contains(res.Text(), "Working directory does not exist") {
+		t.Fatalf("plain missing cwd result = %+v", res)
+	}
+}
+
 // BenchmarkBashShellState compares stateless vs stateful bash execution on echo and pwd.
 func BenchmarkBashShellState(b *testing.B) {
 	if runtime.GOOS == "windows" {

@@ -115,18 +115,61 @@ func (s *ShellState) InitialCWD() string {
 // EffectiveCWD returns the persisted working directory when active, unless requestCWD
 // explicitly overrides the initial working directory (e.g., via tool CWD context override).
 func (s *ShellState) EffectiveCWD(requestCWD string) string {
-	if s == nil {
+	tracked, active := s.persistedCWD(requestCWD)
+	if !active {
 		return requestCWD
+	}
+	return tracked
+}
+
+// EffectiveCWDWithFallback is EffectiveCWD for the shell tool. µPi: when the persisted working
+// directory was removed, it falls back to requestCWD, resets the persisted cwd to it, and
+// returns a one-line note for the tool result.
+func (s *ShellState) EffectiveCWDWithFallback(requestCWD string) (cwd, note string) {
+	tracked, active := s.persistedCWD(requestCWD)
+	if !active {
+		return requestCWD, ""
+	}
+	if existingDir(tracked) {
+		return tracked, ""
+	}
+	fallback := requestCWD
+	if fallback == "" {
+		fallback = s.InitialCWD()
+	}
+	if fallback == "" || !existingDir(fallback) {
+		// The session cwd itself is missing: keep the old error path.
+		return tracked, ""
+	}
+	fallback = filepath.Clean(fallback)
+	s.mu.Lock()
+	if s.cwd == tracked {
+		s.cwd = fallback
+	}
+	s.mu.Unlock()
+	return fallback, "[previous working directory " + tracked + " was removed; now in " + fallback + "]"
+}
+
+// persistedCWD reports the persisted working directory that applies to requestCWD.
+func (s *ShellState) persistedCWD(requestCWD string) (tracked string, active bool) {
+	if s == nil {
+		return "", false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !s.initialized || s.cwd == "" {
-		return requestCWD
+		return "", false
 	}
 	if requestCWD != "" && s.initialCWD != "" && filepath.Clean(requestCWD) != filepath.Clean(s.initialCWD) {
-		return requestCWD
+		return "", false
 	}
-	return s.cwd
+	return s.cwd, true
+}
+
+// existingDir reports whether path names an existing directory.
+func existingDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // Snapshot returns the current persisted working directory and replayable bash state script.

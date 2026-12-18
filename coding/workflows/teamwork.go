@@ -982,6 +982,7 @@ func (c *Controller) updateTaskStatus(taskID, status, notes string) {
 func registerTeamworkCommand(pi extension.API) {
 	pi.RegisterCommand("teamwork", extension.CommandOptions{
 		Description: "3-tier multi-agent team orchestration: Sentinel -> Orchestrator -> Workers (/teamwork [objective|status|stop])",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

@@ -976,6 +976,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 func registerSwarmCommand(pi extension.API) {
 	pi.RegisterCommand("swarm", extension.CommandOptions{
 		Description: "Start a flat high-parallelism Fan-Out/Fan-In swarm (/swarm <objective> | status | stop | retry-failed)",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

@@ -1090,6 +1090,7 @@ func autoresearchStartMessage(goal string) string {
 func registerAutoresearchCommand(pi extension.API) {
 	pi.RegisterCommand("autoresearch", extension.CommandOptions{
 		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | status | off | clear)",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

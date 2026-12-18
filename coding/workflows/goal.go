@@ -710,6 +710,7 @@ func truncateText(s string, maxLen int) string {
 func registerGoalCommand(pi extension.API) {
 	pi.RegisterCommand("goal", extension.CommandOptions{
 		Description: "Autonomous goal loop with verification gate and guardrails (/goal [objective|status|stop])",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

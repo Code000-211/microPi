@@ -339,11 +339,14 @@ func runCompleteGuard(s AutoresearchState, runID string) bool {
 // warns, log-experiment.ts:96, :154-158); keep-justification gate (note 17):
 // a `keep` must additionally have no prior kept run to improve on, STRICTLY
 // improve the direction-aware best, or carry a justification
-// (autoresearchKeepJustificationOK); cap (note 5): when a cap is set, the
-// segment's logged count must be strictly below it. The justification is
-// event-local (nil = Lean none; a missing event argument decodes to none) and
-// the effect does not persist it.
-func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus, justification *string) bool {
+// (autoresearchKeepJustificationOK); keep-judge gate (note 18): `keep`
+// requires judgeApproved (blocking keeps on judge rejection; discard/crash/
+// checks_failed do not); cap (note 5): when a cap is set, the segment's
+// logged count must be strictly below it. Both justification (nil = Lean
+// none; a missing event argument decodes to none) and judgeApproved (default
+// true when omitted in oracle events) are event-local and the effect does not
+// persist them.
+func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus, justification *string, judgeApproved bool) bool {
 	if !s.SessionOpened {
 		return false
 	}
@@ -352,7 +355,7 @@ func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLo
 		return false
 	}
 	if status == AutoresearchKeep && (r.ExitCode == nil || *r.ExitCode != 0 || r.ParsedMetric == nil ||
-		!autoresearchKeepJustificationOK(s, r, justification)) {
+		!autoresearchKeepJustificationOK(s, r, justification) || !judgeApproved) {
 		return false
 	}
 	if s.MaxIterations != nil && autoresearchSegmentLoggedCount(s) >= *s.MaxIterations {

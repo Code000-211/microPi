@@ -600,7 +600,7 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 			return fail(errors.New("no completed run available; call run_experiment first"))
 		}
 	}
-	if !logExperimentGuard(st, runID, status, p.Justification) {
+	if !logExperimentGuard(st, runID, status, p.Justification, true) {
 		ctrl.mu.Unlock()
 		return fail(fmt.Errorf("log_experiment blocked: %s", autoresearchLogBlockReason(st, runID, status, p.Justification)))
 	}

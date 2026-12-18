@@ -465,7 +465,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		ctrl.mu.Lock()
 		st := *ctrl.autoresearch
 		ctrl.mu.Unlock()
-		if !logExperimentGuard(st, "r1", AutoresearchDiscard, nil) {
+		if !logExperimentGuard(st, "r1", AutoresearchDiscard, nil, true) {
 			t.Fatal("discard must pass: only the keep-gate's exitCode conjunct can block")
 		}
 		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
@@ -850,7 +850,7 @@ func TestAutoresearchKeepJustificationTool(t *testing.T) {
 	// spec-coverage (G5): the justification keep-gate row flipped at G5; the
 	// tool-path tie block/admit below is its witness (guard-level subtests
 	// live in TestAutoresearchPlateauEscalation).
-	speccov.SatisfiesLeanClaim(t, "AR-KEEP-JUSTIFIED:c31a167636da")
+	speccov.SatisfiesLeanClaim(t, "AR-KEEP-JUSTIFIED:e374a6a6ca8f")
 	tool := logExperimentTool(nil)
 
 	t.Run("tie keep blocked without, admitted with justification", func(t *testing.T) {

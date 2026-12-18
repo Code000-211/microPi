@@ -3273,6 +3273,7 @@ export class Runtime {
     return {
       name: cmd.name,
       description: cmd.description || "",
+      group: typeof cmd.group === "string" && cmd.group.length > 0 ? cmd.group : undefined,
       argument_completions: typeof cmd.getArgumentCompletions === "function" || undefined,
     };
   }

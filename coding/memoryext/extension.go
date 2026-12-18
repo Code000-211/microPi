@@ -519,6 +519,7 @@ func registerMemoryCommand(
 ) {
 	pi.RegisterCommand("memory", extension.CommandOptions{
 		Description: "Manage opt-in persistent project & system memory (enable|disable|status|review|due|confirm|approve|reject|retract|add|list|forget|audit|rebuild)",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, rawArgs string) error {
 			sess := coding.SessionFromContext(ctx)
 			if sess == nil {

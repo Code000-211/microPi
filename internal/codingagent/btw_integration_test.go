@@ -452,3 +452,73 @@ func TestBtwIntegration_StopBlocksNewOpenUntilReInit(t *testing.T) {
 		t.Fatalf("second Stop: %v", err)
 	}
 }
+
+// µPi: verifies full TUI overlay compositing (composeOverlaySnapshot -> modalOverlay.renderModal -> drawBox)
+// includes the BTW title, bottom border, input line, and footer without height clipping.
+func TestBtwIntegration_OverlayBoxIncludesInputAndFooter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+	}{
+		{name: "80x24", w: 80, h: 24},
+		{name: "80x12", w: 80, h: 12},
+		{name: "80x10", w: 80, h: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out synchronizedOutput
+			ui := tui.NewWithOutput(&out, tc.w, tc.h)
+
+			editor := tui.NewEditor()
+			editorContainer := tui.NewContainer()
+			editorContainer.SetChildren(editor)
+			ui.Add(editorContainer)
+			ui.SetFocus(editor)
+
+			abortCtx, abort := context.WithCancel(context.Background())
+			m := &InteractiveMode{
+				tuiInst:         ui,
+				editor:          editor,
+				editorContainer: editorContainer,
+				keybindings:     DefaultKeybindingsManager(),
+				slashRegistry:   NewSlashRegistry(),
+				abortCtx:        abortCtx,
+				abortFn:         abort,
+				chatContainer:   tui.NewContainer(),
+				uiTaskCh:        make(chan func(), 64),
+			}
+			t.Cleanup(func() {
+				_ = m.Stop()
+				ui.CancelPendingRender()
+			})
+
+			m.agent = newBtwIntegrationParentAgent(t, nil, func(_ context.Context, _ *ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
+				return newBtwTextStream("ok"), nil
+			})
+
+			if err := m.slashRegistry.Dispatch(m.buildSlashContext(abortCtx), "/btw hello", nil); err != nil {
+				t.Fatalf("Dispatch /btw: %v", err)
+			}
+			modal, ok := m.tuiInst.ActiveOverlay().(*BtwModalComponent)
+			if !ok || modal == nil {
+				t.Fatalf("expected ActiveOverlay to be *BtwModalComponent, got %T", m.tuiInst.ActiveOverlay())
+			}
+
+			waitForBtwCondition(t, 5*time.Second, "turn finish", func() bool {
+				return !btwModalStreaming(modal) && strings.Contains(btwModalRenderedText(modal), "ok")
+			})
+
+			modal.HandleInput("draft")
+
+			out.Reset()
+			ui.ForceFullRender()
+			ui.Render()
+
+			plain := stripANSITest(out.String())
+			for _, want := range []string{"BTW", "└", "┘", "> draft", "Enter send"} {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("rendered %s overlay frame missing %q:\n%s", tc.name, want, plain)
+				}
+			}
+		})
+	}
+}

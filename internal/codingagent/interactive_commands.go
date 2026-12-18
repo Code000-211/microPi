@@ -1467,11 +1467,12 @@ func (m *InteractiveMode) openBtwModal(initialQuestion string) error {
 
 	modal = NewBtwModalComponent(BtwModalOptions{
 		ModelName: runner.ModelLabel(),
+		// µPi: match modalOverlay.renderModal inner height (int(h*0.70) - 2 border rows) so input and footer are never clipped.
 		Rows: func() int {
 			if t := m.currentTuiInst(); t != nil {
-				return max(10, t.Height()*70/100)
+				return max(1, int(float64(t.Height())*0.70)-2)
 			}
-			return 24
+			return 22
 		},
 		OnSubmit: func(q string) {
 			if err := runner.Send(q); err != nil {

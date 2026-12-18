@@ -74,6 +74,9 @@ func TestBtwModal_InputEditingAndSubmit(t *testing.T) {
 		t.Fatalf("expected submitted [why?], got %v", submitted)
 	}
 
+	// Mark turn done before submitting the next question.
+	m.OnDone()
+
 	// LF ("\n") submit parity.
 	for _, ch := range []string{"n", "e", "x", "t"} {
 		m.HandleInput(ch)
@@ -338,5 +341,182 @@ func TestBtwModal_RenderWidthsBounded(t *testing.T) {
 				t.Errorf("width=%d line %d has visible width %d (> %d): %q", w, i, vw, w, line)
 			}
 		}
+	}
+}
+
+// µPi: guards minimum 6-row inner height so header, rules, viewport, input, and footer all fit without clipping.
+func TestBtwModal_MinSixRowsIncludesChromeAndViewport(t *testing.T) {
+	m := NewBtwModalComponent(BtwModalOptions{
+		ModelName: "test-model",
+		Rows:      func() int { return 6 },
+	})
+	m.AppendUser("question")
+	m.AppendDelta("answer")
+	m.OnDone()
+	for _, ch := range []string{"d", "r", "a", "f", "t"} {
+		m.HandleInput(ch)
+	}
+
+	lines := m.Render(80)
+	if len(lines) != 6 {
+		t.Fatalf("expected exactly 6 rendered lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+
+	plain := make([]string, len(lines))
+	for i, l := range lines {
+		plain[i] = stripANSITest(l)
+	}
+
+	if !strings.Contains(plain[0], "test-model") {
+		t.Fatalf("line 0 missing header: %q", plain[0])
+	}
+	if !strings.Contains(plain[1], "─") {
+		t.Fatalf("line 1 missing top rule: %q", plain[1])
+	}
+	if !strings.Contains(plain[2], "answer") {
+		t.Fatalf("line 2 missing viewport content: %q", plain[2])
+	}
+	if !strings.Contains(plain[3], "─") {
+		t.Fatalf("line 3 missing bottom rule: %q", plain[3])
+	}
+	if !strings.Contains(plain[4], "> draft") {
+		t.Fatalf("line 4 missing input line: %q", plain[4])
+	}
+	if !strings.Contains(plain[5], "Enter send ·") {
+		t.Fatalf("line 5 missing footer line: %q", plain[5])
+	}
+}
+
+// µPi: guards Enter-while-streaming behavior so draft input is preserved until OnDone() clears streaming.
+func TestBtwModal_IgnoresEnterWhileStreaming(t *testing.T) {
+	var submitted []string
+	m := NewBtwModalComponent(BtwModalOptions{
+		ModelName: "test-model",
+		OnSubmit: func(q string) {
+			submitted = append(submitted, q)
+		},
+	})
+
+	m.Submit("first")
+	if len(submitted) != 1 || submitted[0] != "first" {
+		t.Fatalf("expected initial submit [first], got %v", submitted)
+	}
+
+	// Type draft text while streaming is active, including edits (backspace, ctrl+u, replacement).
+	for _, ch := range []string{"f", "o", "l", "l", "o", "w"} {
+		m.HandleInput(ch)
+	}
+	m.HandleInput("\x7f") // backspace -> "follo"
+	m.HandleInput("\x15") // ctrl+u -> ""
+	for _, ch := range []string{"n", "e", "x", "t"} {
+		m.HandleInput(ch)
+	}
+
+	// Both CR and LF must be ignored while streaming.
+	m.HandleInput("\r")
+	m.HandleInput("\n")
+
+	if len(submitted) != 1 {
+		t.Fatalf("expected OnSubmit not to be called while streaming, got %v", submitted)
+	}
+	m.mu.Lock()
+	gotInput := m.input
+	gotStreaming := m.streaming
+	gotTurns := m.turns
+	gotEntries := len(m.entries)
+	m.mu.Unlock()
+
+	if gotInput != "next" {
+		t.Fatalf("expected draft input %q to be preserved while streaming, got %q", "next", gotInput)
+	}
+	if !gotStreaming {
+		t.Fatal("expected streaming to remain true")
+	}
+	if gotTurns != 1 || gotEntries != 1 {
+		t.Fatalf("expected no extra user entry while streaming, got turns=%d entries=%d", gotTurns, gotEntries)
+	}
+
+	// Once streaming finishes via OnDone, Enter submits the preserved draft.
+	m.OnDone()
+	m.HandleInput("\r")
+	if len(submitted) != 2 || submitted[1] != "next" {
+		t.Fatalf("expected preserved draft to submit after OnDone, got %v", submitted)
+	}
+
+	// While streaming again, type another draft, then finish via OnError and verify Enter submits cleanly.
+	for _, ch := range []string{"r", "e", "t", "r", "y"} {
+		m.HandleInput(ch)
+	}
+	m.HandleInput("\r")
+	if len(submitted) != 2 {
+		t.Fatalf("expected OnSubmit not to be called while streaming second turn, got %v", submitted)
+	}
+	m.OnError(errors.New("boom"))
+	m.HandleInput("\n")
+	if len(submitted) != 3 || submitted[2] != "retry" {
+		t.Fatalf("expected preserved draft to submit after OnError, got %v", submitted)
+	}
+}
+
+// µPi: guards compact chrome layout (4 and 5 inner rows) and scrollOffset preservation when viewportHeight == 0.
+func TestBtwModal_CompactRowsPreserveChromeAndScrollOffset(t *testing.T) {
+	for _, rows := range []int{5, 4} {
+		t.Run(fmt.Sprintf("rows_%d", rows), func(t *testing.T) {
+			m := NewBtwModalComponent(BtwModalOptions{
+				ModelName: "test-model",
+				Rows:      func() int { return rows },
+			})
+			m.AppendUser("question")
+			m.AppendDelta("line1\nline2\nline3")
+			m.OnDone()
+			for _, ch := range []string{"d", "r", "a", "f", "t"} {
+				m.HandleInput(ch)
+			}
+
+			lines := m.Render(80)
+			if len(lines) != rows {
+				t.Fatalf("expected %d rendered lines, got %d:\n%s", rows, len(lines), strings.Join(lines, "\n"))
+			}
+
+			plain := make([]string, len(lines))
+			for i, l := range lines {
+				plain[i] = stripANSITest(l)
+			}
+			if !strings.Contains(plain[0], "test-model") {
+				t.Fatalf("line 0 missing header: %q", plain[0])
+			}
+			if !strings.Contains(plain[rows-2], "> draft") {
+				t.Fatalf("line %d missing input line: %q", rows-2, plain[rows-2])
+			}
+			if !strings.Contains(plain[rows-1], "Enter send ·") {
+				t.Fatalf("line %d missing footer line: %q", rows-1, plain[rows-1])
+			}
+			for _, l := range plain {
+				if strings.Contains(l, "───") {
+					t.Fatalf("expected inner rules to be omitted for rows=%d, got %q", rows, l)
+				}
+			}
+		})
+	}
+
+	// Verify scrollOffset is preserved when viewportHeight == 0 (rows <= 3).
+	rows := 3
+	m := NewBtwModalComponent(BtwModalOptions{
+		ModelName: "test-model",
+		Rows:      func() int { return rows },
+	})
+	m.AppendUser("q")
+	m.AppendDelta("a\nb\nc\nd\ne")
+	m.OnDone()
+	m.HandleInput("\x1b[A") // scrollOffset = 1
+	lines := m.Render(80)
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 rendered lines for rows=3, got %d", len(lines))
+	}
+	m.mu.Lock()
+	gotScroll := m.scrollOffset
+	m.mu.Unlock()
+	if gotScroll != 1 {
+		t.Fatalf("expected scrollOffset=1 to be preserved when viewportHeight==0, got %d", gotScroll)
 	}
 }

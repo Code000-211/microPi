@@ -77,7 +77,29 @@ func (m *BtwModalComponent) rows() int {
 	if m.opts.Rows == nil {
 		return 24
 	}
-	return m.opts.Rows()
+	if r := m.opts.Rows(); r > 0 {
+		return r
+	}
+	return 24
+}
+
+// btwModalChromeLayout computes the inner row budget for Render and HandleInput.
+func btwModalChromeLayout(maxRows int) (totalRows, viewportHeight int, showHeader, showRules, showFooter bool) {
+	if maxRows <= 0 {
+		maxRows = 24
+	}
+	switch {
+	case maxRows >= 6:
+		return maxRows, maxRows - 5, true, true, true
+	case maxRows == 4 || maxRows == 5:
+		return maxRows, maxRows - 3, true, false, true
+	case maxRows == 3:
+		return 3, 0, true, false, true
+	case maxRows == 2:
+		return 2, 0, false, false, true
+	default:
+		return 1, 0, false, false, false
+	}
 }
 
 // SetFocused implements tui.Focusable.
@@ -270,7 +292,8 @@ func (m *BtwModalComponent) OnError(err error) {
 func (m *BtwModalComponent) HandleInput(data string) {
 	// Evaluate Rows() outside the mutex to preserve lock discipline.
 	maxRows := m.rows()
-	page := max(1, maxRows-5)
+	_, viewportHeight, _, _, _ := btwModalChromeLayout(maxRows)
+	page := max(1, viewportHeight)
 	kb := tui.GetTUIKeybindings()
 
 	if kb.Matches(data, tui.KBSelectCancel) {
@@ -295,6 +318,10 @@ func (m *BtwModalComponent) HandleInput(data string) {
 
 	switch {
 	case kb.Matches(data, tui.KBSelectConfirm) || data == "\n":
+		// µPi: ignore Enter while streaming so queued draft text is preserved until the turn completes.
+		if m.streaming {
+			break
+		}
 		q := strings.TrimSpace(m.input)
 		if q != "" {
 			m.input = ""
@@ -422,53 +449,81 @@ func (m *BtwModalComponent) Render(width int) []string {
 	m.mu.Unlock()
 
 	t := tui.ActiveTheme()
-	totalRows := max(8, maxRows)
-	viewportHeight := max(1, totalRows-5)
+	// µPi: adapt inner chrome to small terminals so input and footer remain visible without clipping.
+	totalRows, viewportHeight, showHeader, showRules, showFooter := btwModalChromeLayout(maxRows)
 
-	if modelName == "" {
-		modelName = "default"
+	var headerLine string
+	if showHeader {
+		if modelName == "" {
+			modelName = "default"
+		}
+		stateBadge := t.Fg("muted", "○ ready")
+		if streaming {
+			stateBadge = t.Fg("accent", "● streaming")
+		}
+		turnWord := "turns"
+		if turns == 1 {
+			turnWord = "turn"
+		}
+		headerText := fmt.Sprintf("%s  %s  %s", t.Bold(modelName), stateBadge, t.Fg("muted", fmt.Sprintf("%d %s", turns, turnWord)))
+		headerLine = btwTruncate(headerText, width)
 	}
-	stateBadge := t.Fg("muted", "○ ready")
-	if streaming {
-		stateBadge = t.Fg("accent", "● streaming")
-	}
-	turnWord := "turns"
-	if turns == 1 {
-		turnWord = "turn"
-	}
-	headerText := fmt.Sprintf("%s  %s  %s", t.Bold(modelName), stateBadge, t.Fg("muted", fmt.Sprintf("%d %s", turns, turnWord)))
-	headerLine := btwTruncate(headerText, width)
 
-	rule := t.Fg("border", strings.Repeat("─", width))
-
-	transcriptLines := formatBtwTranscript(t, entries, streaming, width)
-	totalLines := len(transcriptLines)
-	maxScroll := max(0, totalLines-viewportHeight)
-	clampedScroll := min(max(0, scrollOffset), maxScroll)
-
-	end := totalLines - clampedScroll
-	start := max(0, end-viewportHeight)
-	visible := make([]string, 0, viewportHeight)
-	for i := start; i < end; i++ {
-		visible = append(visible, transcriptLines[i])
+	var rule string
+	if showRules {
+		rule = t.Fg("border", strings.Repeat("─", width))
 	}
-	for len(visible) < viewportHeight {
-		visible = append(visible, "")
+
+	var (
+		visible       []string
+		clampedScroll int
+	)
+	if viewportHeight > 0 {
+		transcriptLines := formatBtwTranscript(t, entries, streaming, width)
+		totalLines := len(transcriptLines)
+		maxScroll := max(0, totalLines-viewportHeight)
+		clampedScroll = min(max(0, scrollOffset), maxScroll)
+
+		end := totalLines - clampedScroll
+		start := max(0, end-viewportHeight)
+		visible = make([]string, 0, viewportHeight)
+		for i := start; i < end; i++ {
+			visible = append(visible, transcriptLines[i])
+		}
+		for len(visible) < viewportHeight {
+			visible = append(visible, "")
+		}
 	}
 
 	inputLine := formatBtwInputLine(input, width)
-	footerLine := btwTruncate(t.Fg("muted", "Enter send · ↑↓/PgUp/PgDn scroll · Esc close"), width)
+	var footerLine string
+	if showFooter {
+		footerLine = btwTruncate(t.Fg("muted", "Enter send · ↑↓/PgUp/PgDn scroll · Esc close"), width)
+	}
 
-	lines := make([]string, 0, 5+len(visible))
-	lines = append(lines, headerLine, rule)
-	lines = append(lines, visible...)
-	lines = append(lines, rule, inputLine, footerLine)
+	lines := make([]string, 0, totalRows)
+	if showHeader {
+		lines = append(lines, headerLine)
+	}
+	if showRules {
+		lines = append(lines, rule)
+	}
+	if viewportHeight > 0 {
+		lines = append(lines, visible...)
+	}
+	if showRules {
+		lines = append(lines, rule)
+	}
+	lines = append(lines, inputLine)
+	if showFooter {
+		lines = append(lines, footerLine)
+	}
 
 	m.mu.Lock()
 	if m.stateVersion == snapStateVer {
 		m.dirty = false
 	}
-	if m.scrollVersion == snapScrollVer {
+	if viewportHeight > 0 && m.scrollVersion == snapScrollVer {
 		m.scrollOffset = clampedScroll
 	}
 	m.mu.Unlock()

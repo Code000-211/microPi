@@ -156,6 +156,7 @@ func Factory() extension.ExtensionFactory {
 				return nil
 			}
 			ctrl.onPlanAgentSettled(ctx)
+			ctrl.onAutoresearchPlanAgentSettled(ctx)
 			return nil
 		})
 

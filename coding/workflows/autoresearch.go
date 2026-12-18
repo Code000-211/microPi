@@ -1111,7 +1111,76 @@ func autoresearchPlanMessage(initialIdea string) string {
 		"- In-scope files: allowed change surface.\n" +
 		"- Guardrails, hard constraints, and forbidden techniques (drafted as the rubric/notes).\n\n" +
 		"Step 2: Once answered, scaffold the `autoresearch/<slug>` branch (e.g. `autoresearch/<slug>-<YYYYMMDD>` on a clean tree) and the `autoresearch.sh` benchmark harness, and draft the rubric/notes in the plan summary (note that `update_notes` only becomes active after `/autoresearch <goal>` starts, so do NOT call `update_notes` during planning).\n\n" +
-		"Step 3: Present the plan and drafted rubric/notes, and ask the user for final confirmation before starting `/autoresearch <goal>` (do NOT auto-start `/autoresearch` without user confirmation). Once `/autoresearch <goal>` is started, call `update_notes` to persist the agreed rubric/notes before running experiments."
+		"Step 3: Present the plan and drafted rubric/notes clearly in your final response (do NOT call `ask_question` for final confirmation — the harness will present the approval menu). Once `/autoresearch <goal>` is started, call `update_notes` to persist the agreed rubric/notes before running experiments."
+}
+
+// onAutoresearchPlanAgentSettled presents the harness-level approval menu
+// after /autoresearch plan finishes a turn, mirroring onPlanAgentSettled.
+func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
+	if c == nil || c.pi == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.disposed || !c.autoresearchPlanning {
+		c.mu.Unlock()
+		return
+	}
+	goal := strings.TrimSpace(c.autoresearchPlanGoal)
+	c.mu.Unlock()
+
+	if goal == "" {
+		goal = "Autoresearch experiment"
+	}
+	ui := c.uiContext(ctx)
+	if ui == nil {
+		return
+	}
+	resp, err := askStructured(ctx, ui, extension.AskQuestionsRequest{
+		Title: "Autoresearch Plan Ready",
+		Questions: []extension.AskQuestionItem{{
+			ID:           "autoresearch_plan_approval",
+			Question:     "How would you like to proceed with this /autoresearch plan?",
+			AllowWriteIn: true,
+			Options: []extension.AskQuestionOption{
+				{Label: "Start /autoresearch", Description: "Start /autoresearch mode and begin the experiment loop", Recommended: true},
+				{Label: "Keep planning", Description: "Stay in planning to refine the goal, harness, or rubric"},
+				{Label: "Cancel", Description: "Exit autoresearch planning without starting"},
+			},
+		}},
+	})
+	if err != nil || resp.Cancelled || len(resp.Answers) == 0 {
+		return
+	}
+	ans := resp.Answers[0]
+	if ans.Skipped {
+		return
+	}
+	if ans.WriteIn != "" {
+		c.pi.SendUserMessage(fmt.Sprintf("Refine the /autoresearch plan based on user feedback: %s", ans.WriteIn), nil)
+		return
+	}
+	if len(ans.Selected) == 0 {
+		return
+	}
+	switch ans.Selected[0] {
+	case "Start /autoresearch":
+		c.mu.Lock()
+		c.autoresearchPlanning = false
+		c.autoresearchPlanGoal = ""
+		c.mu.Unlock()
+		if err := c.startAutoresearch(goal); err != nil {
+			ui.Notify(err.Error(), "warning")
+			return
+		}
+		c.pi.SendUserMessage(autoresearchStartMessage(goal), nil)
+	case "Cancel":
+		c.mu.Lock()
+		c.autoresearchPlanning = false
+		c.autoresearchPlanGoal = ""
+		c.mu.Unlock()
+	default:
+		// Keep planning: leave autoresearchPlanning=true for further refinement.
+	}
 }
 
 func registerAutoresearchCommand(pi extension.API) {
@@ -1143,6 +1212,9 @@ func registerAutoresearchCommand(pi extension.API) {
 			case "plan":
 				ctrl.mu.Lock()
 				active := ctrl.activeMode == "autoresearch" || (ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened)
+				if !active {
+					ctrl.autoresearchPlanning = true
+				}
 				ui := ctrl.lastUI
 				ctrl.mu.Unlock()
 				if active {
@@ -1154,6 +1226,9 @@ func registerAutoresearchCommand(pi extension.API) {
 				}
 				trimmed := strings.TrimSpace(args)
 				initialIdea := strings.TrimSpace(trimmed[len("plan"):])
+				ctrl.mu.Lock()
+				ctrl.autoresearchPlanGoal = initialIdea
+				ctrl.mu.Unlock()
 				pi.SendUserMessage(autoresearchPlanMessage(initialIdea), nil)
 				return nil
 			case "empty":

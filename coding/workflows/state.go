@@ -42,7 +42,9 @@ type Controller struct {
 	teamwork *teamworkState
 	swarm    *swarmState
 	// autoresearch holds the /autoresearch loop state (coding/workflows/autoresearch.go).
-	autoresearch *AutoresearchState
+	autoresearch         *AutoresearchState
+	autoresearchPlanning bool
+	autoresearchPlanGoal string
 
 	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension/extensiontest"
 	"github.com/MichaelKinsy/PiG/internal/speccov"
 	"github.com/MichaelKinsy/PiG/internal/specsexp"
 )
@@ -353,10 +354,104 @@ func TestAutoresearchCommandClass(t *testing.T) {
 		{"", "empty"},
 		{"   ", "empty"},
 		{"offside", "start"}, // not a keyword
+		{"plan", "plan"},
+		{"PLAN", "plan"},
+		{"plan faster search", "plan"},
+		{"  plan   reduce latency  ", "plan"},
+		{"plan\twith tab", "plan"},
+		{"planning", "start"},
+		{"planet", "start"},
 	} {
 		if got := parseAutoresearchCommandClass(tc.args); got != tc.want {
 			t.Errorf("parseAutoresearchCommandClass(%q) = %q, want %q", tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestAutoresearchPlanMessage(t *testing.T) {
+	required := []string{
+		"Do NOT start /autoresearch yet.",
+		"ask_question",
+		"METRIC <name>=<value>",
+		"lower",
+		"higher",
+		"max_iterations",
+		"autoresearch/<slug>",
+		"autoresearch.sh",
+		"do NOT call `update_notes` during planning",
+		"Once `/autoresearch <goal>` is started, call `update_notes`",
+		"final confirmation",
+	}
+
+	emptyMsg := autoresearchPlanMessage("   ")
+	if strings.Contains(emptyMsg, "for: ") {
+		t.Fatalf("empty/whitespace idea should not include 'for: ': %q", emptyMsg)
+	}
+	for _, want := range required {
+		if !strings.Contains(emptyMsg, want) {
+			t.Fatalf("empty plan message missing %q:\n%s", want, emptyMsg)
+		}
+	}
+
+	withIdea := autoresearchPlanMessage("  Reduce Latency  ")
+	if !strings.Contains(withIdea, "for: Reduce Latency") {
+		t.Fatalf("plan message with idea missing trimmed 'for: Reduce Latency': %q", withIdea)
+	}
+	for _, want := range required {
+		if !strings.Contains(withIdea, want) {
+			t.Fatalf("plan message with idea missing %q:\n%s", want, withIdea)
+		}
+	}
+}
+
+func TestAutoresearchCommandPlanDispatch(t *testing.T) {
+	_, ctx, ctrl := autoresearchToolSetup(t, "")
+	pi := extensiontest.NewFake()
+	registerAutoresearchCommand(pi)
+
+	if len(pi.RegisterCommandCalls) != 1 || pi.RegisterCommandCalls[0].Name != "autoresearch" {
+		t.Fatalf("expected autoresearch command registration, got %+v", pi.RegisterCommandCalls)
+	}
+	cmd := pi.RegisterCommandCalls[0]
+	if !strings.Contains(cmd.Options.Description, "plan") {
+		t.Fatalf("command description %q should mention plan", cmd.Options.Description)
+	}
+
+	if err := cmd.Options.Handler(ctx, "plan   Reduce Latency"); err != nil {
+		t.Fatalf("plan with idea failed: %v", err)
+	}
+	if err := cmd.Options.Handler(ctx, "PLAN"); err != nil {
+		t.Fatalf("bare PLAN failed: %v", err)
+	}
+	if len(pi.SendUserMessageCalls) != 2 {
+		t.Fatalf("SendUserMessageCalls = %d, want 2", len(pi.SendUserMessageCalls))
+	}
+	if got := pi.SendUserMessageCalls[0].Content; got != autoresearchPlanMessage("Reduce Latency") {
+		t.Fatalf("first SendUserMessage content = %q, want %q", got, autoresearchPlanMessage("Reduce Latency"))
+	}
+	if got := pi.SendUserMessageCalls[1].Content; got != autoresearchPlanMessage("") {
+		t.Fatalf("second SendUserMessage content = %q, want %q", got, autoresearchPlanMessage(""))
+	}
+
+	ctrl.mu.Lock()
+	activeMode := ctrl.activeMode
+	sessionOpened := ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened
+	ctrl.mu.Unlock()
+	if activeMode != "" || sessionOpened {
+		t.Fatalf("plan must not open autoresearch mode: activeMode=%q sessionOpened=%v", activeMode, sessionOpened)
+	}
+	if blocked, reason := ctrl.checkAutoresearchAskQuestionToolCall("ask_question"); blocked {
+		t.Fatalf("ask_question must remain unblocked during plan, got blocked: %q", reason)
+	}
+
+	if err := ctrl.startAutoresearch("minimize val_bpb"); err != nil {
+		t.Fatalf("startAutoresearch failed: %v", err)
+	}
+	if err := cmd.Options.Handler(ctx, "plan another idea"); err == nil {
+		t.Fatal("plan while autoresearch is active must return an error")
+	}
+	if len(pi.SendUserMessageCalls) != 2 {
+		t.Fatalf("SendUserMessageCalls = %d, want 2 (must not send when active)", len(pi.SendUserMessageCalls))
 	}
 }
 

@@ -1059,6 +1059,8 @@ func parseAutoresearchCommandClass(args string) string {
 		return "status"
 	case lower == "clear", strings.HasPrefix(lower, "clear "):
 		return "clear"
+	case lower == "plan", strings.HasPrefix(lower, "plan "), strings.HasPrefix(lower, "plan\t"):
+		return "plan"
 	case trimmed == "":
 		return "empty"
 	default:
@@ -1090,9 +1092,31 @@ func autoresearchStartMessage(goal string) string {
 	return fmt.Sprintf("Start /autoresearch for: %s\n\n%s", goal, autoresearchResearcherClause)
 }
 
+// autoresearchPlanMessage renders the interactive planning prompt for
+// /autoresearch plan [<initial idea>]. Planning runs outside active
+// /autoresearch mode so ask_question remains unblocked and update_notes is
+// not yet active; the rubric/notes are drafted in the plan and persisted via
+// update_notes only after /autoresearch <goal> starts.
+func autoresearchPlanMessage(initialIdea string) string {
+	header := "Plan an /autoresearch experiment"
+	if idea := strings.TrimSpace(initialIdea); idea != "" {
+		header += " for: " + idea
+	}
+	return header + ".\n\n" +
+		"Do NOT start /autoresearch yet.\n\n" +
+		"Step 1: Interview the user via ask_question to gather and clarify:\n" +
+		"- Goal: concrete optimization objective.\n" +
+		"- Primary metric: metric name, direction (`lower` or `higher`), and how `METRIC <name>=<value>` will be emitted.\n" +
+		"- Optional iteration cap: per-segment `max_iterations` (or unbounded).\n" +
+		"- In-scope files: allowed change surface.\n" +
+		"- Guardrails, hard constraints, and forbidden techniques (drafted as the rubric/notes).\n\n" +
+		"Step 2: Once answered, scaffold the `autoresearch/<slug>` branch (e.g. `autoresearch/<slug>-<YYYYMMDD>` on a clean tree) and the `autoresearch.sh` benchmark harness, and draft the rubric/notes in the plan summary (note that `update_notes` only becomes active after `/autoresearch <goal>` starts, so do NOT call `update_notes` during planning).\n\n" +
+		"Step 3: Present the plan and drafted rubric/notes, and ask the user for final confirmation before starting `/autoresearch <goal>` (do NOT auto-start `/autoresearch` without user confirmation). Once `/autoresearch <goal>` is started, call `update_notes` to persist the agreed rubric/notes before running experiments."
+}
+
 func registerAutoresearchCommand(pi extension.API) {
 	pi.RegisterCommand("autoresearch", extension.CommandOptions{
-		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | status | off | clear)",
+		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | plan [<idea>] | status | off | clear)",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -1115,6 +1139,22 @@ func registerAutoresearchCommand(pi extension.API) {
 					}
 					return err
 				}
+				return nil
+			case "plan":
+				ctrl.mu.Lock()
+				active := ctrl.activeMode == "autoresearch" || (ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened)
+				ui := ctrl.lastUI
+				ctrl.mu.Unlock()
+				if active {
+					const msg = "/autoresearch plan cannot run while /autoresearch is active; use /autoresearch off first"
+					if ui != nil {
+						ui.Notify(msg, "warning")
+					}
+					return errors.New(msg)
+				}
+				trimmed := strings.TrimSpace(args)
+				initialIdea := strings.TrimSpace(trimmed[len("plan"):])
+				pi.SendUserMessage(autoresearchPlanMessage(initialIdea), nil)
 				return nil
 			case "empty":
 				// OMP empty-arg route (index.ts:150-153): off if on, else

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/agent"
@@ -281,6 +283,7 @@ func (m *InteractiveMode) buildSlashContext(ctx context.Context) *SlashContext {
 	sc = &SlashContext{
 		BackgroundJobs: m.opts.BackgroundJobs,
 		OpenJobHub:     m.showJobHub,
+		OpenBtw:        m.openBtwModal,
 		Remote:         m.remoteManager(),
 		OnRemoteChanged: func() {
 			if session, ok := m.opts.SessionHandle.(interface{ OnRemoteStateChanged() }); ok {
@@ -1330,4 +1333,183 @@ func holdCommit(m *InteractiveMode, holds func(choice string) bool) func(choice 
 			m.holdFrames()
 		}
 	}
+}
+
+func (m *InteractiveMode) currentTuiInst() tui.TUI {
+	m.rendererMu.RLock()
+	defer m.rendererMu.RUnlock()
+	return m.tuiInst
+}
+
+func (m *InteractiveMode) closeActiveBtw() {
+	m.btwMu.Lock()
+	m.btwStopped = true
+	for m.btwOpening {
+		waitCh := m.btwOpenDone
+		m.btwMu.Unlock()
+		if waitCh != nil {
+			<-waitCh
+		}
+		m.btwMu.Lock()
+	}
+	fn := m.btwClose
+	m.btwClose = nil
+	m.btwMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// openBtwModal opens the read-only /btw side-conversation modal overlay and optionally submits
+// initialQuestion immediately.
+func (m *InteractiveMode) openBtwModal(initialQuestion string) error {
+	if m.currentTuiInst() == nil {
+		return errors.New("btw: interactive UI is not active")
+	}
+	parentAgent := m.agent
+	if parentAgent == nil && m.opts.SessionHandle != nil {
+		parentAgent = m.opts.SessionHandle.Agent()
+	}
+	if parentAgent == nil {
+		return errors.New("btw: no active agent")
+	}
+
+	m.btwMu.Lock()
+	if m.btwStopped || m.btwOpening || m.btwClose != nil {
+		m.btwMu.Unlock()
+		return nil
+	}
+	doneCh := make(chan struct{})
+	m.btwOpening = true
+	m.btwOpenDone = doneCh
+	m.btwMu.Unlock()
+
+	defer func() {
+		m.btwMu.Lock()
+		m.btwOpening = false
+		if m.btwOpenDone == doneCh {
+			m.btwOpenDone = nil
+			close(doneCh)
+		}
+		m.btwMu.Unlock()
+	}()
+
+	var (
+		runner    *BtwRunner
+		modal     *BtwModalComponent
+		handle    atomic.Pointer[tui.OverlayHandle]
+		closeOnce sync.Once
+		closed    atomic.Bool
+	)
+
+	runner, err := NewBtwRunner(parentAgent, BtwCallbacks{
+		OnDelta: func(delta string) {
+			if modal != nil {
+				modal.AppendDelta(delta)
+			}
+		},
+		OnToolStart: func(toolCallID, toolName, argsSummary string) {
+			if modal != nil {
+				modal.OnToolStart(toolCallID, toolName, argsSummary)
+			}
+		},
+		OnToolEnd: func(toolCallID, toolName string, isError bool) {
+			if modal != nil {
+				modal.OnToolEnd(toolCallID, toolName, isError)
+			}
+		},
+		OnDone: func() {
+			if modal != nil {
+				modal.OnDone()
+			}
+		},
+		OnError: func(err error) {
+			if modal != nil {
+				modal.OnError(err)
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	m.btwMu.Lock()
+	stopped := m.btwStopped
+	m.btwMu.Unlock()
+	if stopped {
+		runner.Close()
+		return nil
+	}
+
+	tuiInst := m.currentTuiInst()
+	if tuiInst == nil {
+		runner.Close()
+		return errors.New("btw: interactive UI is not active")
+	}
+
+	closeFn := func() {
+		closeOnce.Do(func() {
+			closed.Store(true)
+			m.btwMu.Lock()
+			m.btwClose = nil
+			m.btwMu.Unlock()
+			if runner != nil {
+				runner.Close()
+			}
+			if h := handle.Swap(nil); h != nil {
+				h.Hide()
+			}
+			if m.currentTuiInst() != nil {
+				m.requestRender()
+			}
+		})
+	}
+
+	modal = NewBtwModalComponent(BtwModalOptions{
+		ModelName: runner.ModelLabel(),
+		Rows: func() int {
+			if t := m.currentTuiInst(); t != nil {
+				return max(10, t.Height()*70/100)
+			}
+			return 24
+		},
+		OnSubmit: func(q string) {
+			if err := runner.Send(q); err != nil {
+				modal.OnError(err)
+			}
+		},
+		OnClose:       closeFn,
+		RequestRender: m.requestRender,
+	})
+
+	handle.Store(tuiInst.ShowOverlay(modal, tui.OverlayOptions{
+		Title:          "BTW",
+		WidthFraction:  0.85,
+		HeightFraction: 0.70,
+	}))
+
+	if closed.Load() {
+		if h := handle.Swap(nil); h != nil {
+			h.Hide()
+		}
+	}
+
+	m.btwMu.Lock()
+	stopped = m.btwStopped
+	if !stopped && !closed.Load() {
+		m.btwClose = closeFn
+	}
+	m.btwMu.Unlock()
+
+	if stopped || closed.Load() {
+		closeFn()
+		return nil
+	}
+
+	m.requestRender()
+
+	if q := strings.TrimSpace(initialQuestion); q != "" && !closed.Load() {
+		modal.Submit(q)
+	}
+	return nil
 }

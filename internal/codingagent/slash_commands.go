@@ -213,7 +213,10 @@ type SlashContext struct {
 	BackgroundJobs *jobs.Manager
 	// OpenJobHub shows the interactive job hub; /jobs without arguments calls it. Nil outside interactive mode, where /jobs lists the jobs as text.
 	OpenJobHub func()
-	Remote     *remote.Manager
+	// OpenBtw opens the /btw side-conversation modal with an optional initial question.
+	// Nil outside interactive mode, where /btw reports that it is only available in interactive mode.
+	OpenBtw func(initialQuestion string) error
+	Remote  *remote.Manager
 	// µPi: OnRemoteChanged is invoked by /remote after remote connection state
 	// changes (connect, target switch, disconnect, or a failed connect that
 	// altered active state). Hosts use it to resync tools, checks, prompt, and UI.
@@ -702,6 +705,7 @@ func defaultBuiltins() []BuiltinSlashCommand {
 		{Name: "docs", Description: "Search or manage the local docsearch index", ArgumentHint: "[status|rebuild|auto on|auto off|<query>]", TakesArguments: true, Handler: docsHandler},
 		{Name: "jobs", Description: "List or manage background jobs", ArgumentHint: "[kill <id>|tail <id>]", TakesArguments: true, Handler: jobsHandler},
 		{Name: "remote", Description: "Route read/edit/write/bash over SSH", ArgumentHint: "[host:dir|off|status]", TakesArguments: true, Handler: remoteHandler},
+		{Name: "btw", Description: "Ask a side question in a read-only modal without affecting the main conversation", ArgumentHint: "[question]", TakesArguments: true, Handler: btwHandler},
 		{Name: "quit", Description: "Quit " + AppName, Handler: quitHandler},
 		// Hidden: dispatchable but absent from /help and autocomplete, matching
 		// upstream (handled inline in the submit handler, not in the canonical
@@ -850,6 +854,20 @@ func remoteHandler(sc *SlashContext) error {
 		appendOut(fmt.Sprintf("Remote connected: %s:%s", t.Host, t.Dir))
 	}
 	return nil
+}
+
+// btwHandler opens the read-only /btw side-conversation modal when running in interactive mode.
+func btwHandler(sc *SlashContext) error {
+	if sc.OpenBtw == nil {
+		msg := "Side conversation (/btw) is only available in interactive mode."
+		if sc.AppendText != nil {
+			sc.AppendText(msg)
+		} else if sc.Append != nil {
+			sc.Append(msg)
+		}
+		return nil
+	}
+	return sc.OpenBtw(strings.TrimSpace(sc.Args))
 }
 
 func quitHandler(sc *SlashContext) error {

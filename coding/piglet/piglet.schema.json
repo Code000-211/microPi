@@ -303,6 +303,7 @@
     "stripCommandId": {
       "type": "string",
       "enum": [
+        "/btw",
         "/bug",
         "/changelog",
         "/clone",

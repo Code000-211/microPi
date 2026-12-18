@@ -615,6 +615,7 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 	if status == AutoresearchKeep {
 		goal := st.Goal
 		direction := st.MetricDirection
+		notes := st.Notes
 		bestMetric, hasBest := autoresearchBestMetric(st)
 		var parsedMetric int
 		if runFound && run.ParsedMetric != nil {
@@ -632,6 +633,7 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 			ParsedMetric:  parsedMetric,
 			Description:   strings.TrimSpace(p.Description),
 			Justification: p.Justification,
+			Notes:         notes,
 		})
 
 		ctrl.mu.Lock()
@@ -647,6 +649,10 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 		if st.Goal != goal || st.MetricDirection != direction {
 			ctrl.mu.Unlock()
 			return fail(errors.New("autoresearch goal or metric direction changed while keep-gate judge was running"))
+		}
+		if st.Notes != notes {
+			ctrl.mu.Unlock()
+			return fail(errors.New("autoresearch notes changed while keep-gate judge was running"))
 		}
 		if !logExperimentGuard(st, runID, status, p.Justification, judgeApproved) {
 			ctrl.mu.Unlock()
@@ -734,6 +740,7 @@ type keepGateJudgeInput struct {
 	ParsedMetric  int
 	Description   string
 	Justification *string
+	Notes         string
 }
 
 const keepGateJudgePromptMarker = "Keep-Gate Judge audit for autoresearch experiment keep:"
@@ -760,10 +767,13 @@ func buildKeepGateJudgePrompt(in keepGateJudgeInput) string {
 	if in.Justification != nil {
 		fmt.Fprintf(&b, "Keep justification: %s\n", *in.Justification)
 	}
+	if notes := strings.TrimSpace(in.Notes); notes != "" {
+		fmt.Fprintf(&b, "Research notes & rubric:\n%s\n", notes)
+	}
 	b.WriteString(`
 Audit instructions (fail closed on ANY violation):
 1. Inspect git status and git diff (and any relevant modified files or test/benchmark output) without editing source files.
-2. Verify there is no metric hardcoding, benchmark or test gaming, dead or hacky complexity, or false tie/non-improving justification.
+2. Verify there is no metric hardcoding, benchmark or test gaming, dead or hacky complexity, false tie/non-improving justification, or violation of any contract rules, guardrails, or forbidden techniques listed in the research notes & rubric.
 3. End your response with a standalone final line:
 VERDICT: KEEP APPROVED
 or

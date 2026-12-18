@@ -686,6 +686,75 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		}
 	})
 
+	t.Run("keep-gate judge includes research notes when present and omits when empty", func(t *testing.T) {
+		t.Run("notes set via update_notes", func(t *testing.T) {
+			var sawNotes bool
+			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(req ai.TranscriptContext) {
+				if promptContains(req, "Research notes & rubric:") &&
+					promptContains(req, "Forbidden: do not hardcode lookup tables.") &&
+					promptContains(req, "Guardrail: keep memory < 64MB.") {
+					sawNotes = true
+				}
+			}))
+			_ = ctrl.startAutoresearch("minimize val_bpb")
+			if _, err := autoresearchExec(t, ctx, updateNotesTool(nil), `{"body":"Forbidden: do not hardcode lookup tables.\nGuardrail: keep memory < 64MB."}`); err != nil {
+				t.Fatal(err)
+			}
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`); err != nil {
+				t.Fatalf("keep failed: %v", err)
+			}
+			if !sawNotes {
+				t.Fatal("keep-gate judge prompt did not include st.Notes")
+			}
+		})
+
+		t.Run("whitespace-only notes omitted", func(t *testing.T) {
+			var sawNotesSection bool
+			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(req ai.TranscriptContext) {
+				if promptContains(req, "Research notes & rubric:") {
+					sawNotesSection = true
+				}
+			}))
+			_ = ctrl.startAutoresearch("minimize val_bpb")
+			if _, err := autoresearchExec(t, ctx, updateNotesTool(nil), `{"body":"   \n\t  "}`); err != nil {
+				t.Fatal(err)
+			}
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`); err != nil {
+				t.Fatalf("keep failed: %v", err)
+			}
+			if sawNotesSection {
+				t.Fatal("keep-gate judge prompt must omit Research notes & rubric section when notes are empty/whitespace-only")
+			}
+		})
+
+		t.Run("concurrent notes mutation while judge runs blocks keep", func(t *testing.T) {
+			var ctx context.Context
+			var ctrl *Controller
+			_, ctx, ctrl = autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+				if _, err := autoresearchExec(t, ctx, updateNotesTool(nil), `{"body":"new guardrail added mid-judge"}`); err != nil {
+					t.Errorf("concurrent update_notes failed: %v", err)
+				}
+			}))
+			_ = ctrl.startAutoresearch("minimize val_bpb")
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+			if err == nil || !strings.Contains(err.Error(), "notes changed while keep-gate judge was running") {
+				t.Fatalf("want notes change error, got %v", err)
+			}
+			if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+				t.Fatalf("run stage = %s, want completed", run.Stage)
+			}
+		})
+	})
+
 	t.Run("keep-gate judge fails closed on malformed, negated, empty, or error responses", func(t *testing.T) {
 		cases := []struct {
 			name   string

@@ -338,6 +338,19 @@ private def fieldOptStr (items : Array Sexp.Sexp) (name : String) :
       | some v => decodeOptStr' v
       | none => .error s!":field {name} has no value"
 
+/-- Optional boolean keyword field: `default` when the keyword is absent
+(e.g. `LogExperiment :judgeApproved`), otherwise the Bool decoding of its value
+(mirrors `Fixtures.fieldOptBool`). -/
+private def fieldOptBool (items : Array Sexp.Sexp) (name : String) (default : Bool) :
+    Except String Bool :=
+  match items.findIdx? (fun (t : Sexp.Sexp) => match t with | .kw n => n == name | _ => false) with
+  | none => .ok default
+  | some i =>
+      match (items[i+1]? : Option Sexp.Sexp) with
+      | some (.bool b) => .ok b
+      | some t => .error s!"field :{name}: expected true/false, got {showT t}"
+      | none => .error s!":field {name} has no value"
+
 /-- Unknown-argument rejection (slice L4, T2 finding m4), mirrors
 `Fixtures.checkKnownArgs`: unknown autoresearch event args error, never
 silently ignored. -/
@@ -519,14 +532,16 @@ private def evalOutcome (sv : Fixtures.SortVal) (evName : String)
       arOutcome sv evName (Autoresearch.runCompleteGuard · rid)
         (Autoresearch.runCompleteEffect · rid ec pm)
   | "LogExperiment" => do
-      -- `:justification` is optional (missing = none, note 17) and decoded,
-      -- never silently ignored (T2 m4); the effect stays 3-arg (event-local).
-      let _ ← checkKnownArgs evName #["runId", "status", "justification"] args
+      -- `:justification` (missing = none, note 17) and `:judgeApproved`
+      -- (missing = true) are optional and decoded, never silently ignored
+      -- (T2 m4); the effect stays 3-arg (event-local).
+      let _ ← checkKnownArgs evName #["runId", "status", "justification", "judgeApproved"] args
       let rid ← fieldStr args "runId"
       let ss ← fieldSym args "status"
       let st ← decodeLogStatus ss
       let j ← fieldOptStr args "justification"
-      arOutcome sv evName (Autoresearch.logExperimentGuard · rid st j)
+      let ja ← fieldOptBool args "judgeApproved" true
+      arOutcome sv evName (Autoresearch.logExperimentGuard · rid st j ja)
         (Autoresearch.logExperimentEffect · rid st)
   | "ContinueLoop" => do
       let _ ← checkKnownArgs evName #[] args

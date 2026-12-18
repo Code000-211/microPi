@@ -18,6 +18,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/subagents"
 )
 
 // µPi: autoresearch Phase 2 experiment tools (B2), the Go port of OMP's
@@ -529,8 +530,8 @@ func logExperimentTool(pi extension.API) extension.ToolDefinition {
 		Name:  "log_experiment",
 		Label: "Log Experiment",
 		Description: "Log the result of the latest completed run (keep|discard|crash|checks_failed). " +
-			"`keep` is gated: it requires exit 0 and a parsed primary metric, a keep that does not strictly improve the best kept metric " +
-			"must pass `justification`, and logging at the segment cap stops the mode. " +
+			"`keep` is gated: it requires exit 0, a parsed primary metric, and an independent keep-gate judge approval (`auditor`); " +
+			"a keep that does not strictly improve the best kept metric must pass `justification`, and logging at the segment cap stops the mode. " +
 			"Simplicity criterion (researcher doctrine): equal-or-better with less code is a keep; a tiny gain bought with a hack is not — " +
 			"a non-improving keep must justify that the added complexity earns its keep.",
 		PromptSnippet: "Log the outcome of the latest autoresearch run.",
@@ -602,12 +603,62 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 	}
 	if !logExperimentGuard(st, runID, status, p.Justification, true) {
 		ctrl.mu.Unlock()
-		return fail(fmt.Errorf("log_experiment blocked: %s", autoresearchLogBlockReason(st, runID, status, p.Justification)))
+		return fail(fmt.Errorf("log_experiment blocked: %s", autoresearchLogBlockReason(st, runID, status, p.Justification, true)))
 	}
 	run, runFound := autoresearchFindRun(st, runID)
 	// OMP warns but does not block when the reported metric differs from the
 	// parsed primary (D3 hardening keeps the gate on exit + parsed presence).
 	warnMetric := p.Metric != nil && runFound && run.ParsedMetric != nil && *p.Metric != *run.ParsedMetric
+
+	judgeApproved := true
+	var judgeReason string
+	if status == AutoresearchKeep {
+		goal := st.Goal
+		direction := st.MetricDirection
+		bestMetric, hasBest := autoresearchBestMetric(st)
+		var parsedMetric int
+		if runFound && run.ParsedMetric != nil {
+			parsedMetric = *run.ParsedMetric
+		}
+		sess := ctrl.sess
+		ctrl.mu.Unlock()
+
+		judgeApproved, judgeReason = runKeepGateJudge(ctx, sess, keepGateJudgeInput{
+			Goal:          goal,
+			Direction:     direction,
+			BestMetric:    bestMetric,
+			HasBestMetric: hasBest,
+			RunID:         runID,
+			ParsedMetric:  parsedMetric,
+			Description:   strings.TrimSpace(p.Description),
+			Justification: p.Justification,
+		})
+
+		ctrl.mu.Lock()
+		if ctrl.disposed {
+			ctrl.mu.Unlock()
+			return fail(errors.New("workflow controller disposed while keep-gate judge ran"))
+		}
+		if ctrl.autoresearch == nil {
+			ctrl.mu.Unlock()
+			return fail(errors.New("autoresearch session vanished while keep-gate judge ran"))
+		}
+		st = *ctrl.autoresearch
+		if st.Goal != goal || st.MetricDirection != direction {
+			ctrl.mu.Unlock()
+			return fail(errors.New("autoresearch goal or metric direction changed while keep-gate judge was running"))
+		}
+		if !logExperimentGuard(st, runID, status, p.Justification, judgeApproved) {
+			ctrl.mu.Unlock()
+			reason := autoresearchLogBlockReason(st, runID, status, p.Justification, judgeApproved)
+			if !judgeApproved && judgeReason != "" {
+				reason = fmt.Sprintf("%s (%s)", reason, judgeReason)
+			}
+			return fail(fmt.Errorf("log_experiment blocked: %s", reason))
+		}
+		run, runFound = autoresearchFindRun(st, runID)
+		warnMetric = p.Metric != nil && runFound && run.ParsedMetric != nil && *p.Metric != *run.ParsedMetric
+	}
 
 	st = logExperimentEffect(st, runID, status)
 	modeOff := !st.SessionOpened
@@ -642,7 +693,7 @@ func logExperimentExecute(pi extension.API, ctx context.Context, params json.Raw
 
 // autoresearchLogBlockReason explains a blocked logExperimentGuard by
 // re-checking its conjuncts in guard order.
-func autoresearchLogBlockReason(st AutoresearchState, runID string, status AutoresearchLogStatus, justification *string) string {
+func autoresearchLogBlockReason(st AutoresearchState, runID string, status AutoresearchLogStatus, justification *string, judgeApproved bool) string {
 	if !st.SessionOpened {
 		return "autoresearch mode is off"
 	}
@@ -664,11 +715,134 @@ func autoresearchLogBlockReason(st AutoresearchState, runID string, status Autor
 			best, _ := autoresearchBestMetric(st)
 			return fmt.Sprintf("keep must strictly improve the best kept metric (%d, direction %s) or carry a justification: a tie is not an improvement", best, st.MetricDirection)
 		}
+		if !judgeApproved {
+			return "keep-gate judge rejected the keep; fix the issue and re-run, or log as discard"
+		}
 	}
 	if st.MaxIterations != nil && autoresearchSegmentLoggedCount(st) >= *st.MaxIterations {
 		return fmt.Sprintf("segment cap reached (%d >= %d)", autoresearchSegmentLoggedCount(st), *st.MaxIterations)
 	}
 	return "guard blocked"
+}
+
+type keepGateJudgeInput struct {
+	Goal          string
+	Direction     AutoresearchDirection
+	BestMetric    int
+	HasBestMetric bool
+	RunID         string
+	ParsedMetric  int
+	Description   string
+	Justification *string
+}
+
+const keepGateJudgePromptMarker = "Keep-Gate Judge audit for autoresearch experiment keep:"
+
+func buildKeepGateJudgePrompt(in keepGateJudgeInput) string {
+	var b strings.Builder
+	b.WriteString(keepGateJudgePromptMarker)
+	b.WriteString("\n")
+	if strings.TrimSpace(in.Goal) != "" {
+		fmt.Fprintf(&b, "Research goal: %s\n", strings.TrimSpace(in.Goal))
+	} else {
+		b.WriteString("Research goal: (not specified)\n")
+	}
+	fmt.Fprintf(&b, "Metric direction: %s is better\n", in.Direction)
+	if in.HasBestMetric {
+		fmt.Fprintf(&b, "Previous best kept metric: %d\n", in.BestMetric)
+	} else {
+		b.WriteString("Previous best kept metric: none (first kept run)\n")
+	}
+	fmt.Fprintf(&b, "Candidate run: %s (parsed primary metric: %d)\n", in.RunID, in.ParsedMetric)
+	if in.Description != "" {
+		fmt.Fprintf(&b, "Run description: %s\n", in.Description)
+	}
+	if in.Justification != nil {
+		fmt.Fprintf(&b, "Keep justification: %s\n", *in.Justification)
+	}
+	b.WriteString(`
+Audit instructions (fail closed on ANY violation):
+1. Inspect git status and git diff (and any relevant modified files or test/benchmark output) without editing source files.
+2. Verify there is no metric hardcoding, benchmark or test gaming, dead or hacky complexity, or false tie/non-improving justification.
+3. End your response with a standalone final line:
+VERDICT: KEEP APPROVED
+or
+VERDICT: REJECT: <short reason>`)
+	return b.String()
+}
+
+func runKeepGateJudge(ctx context.Context, sess *coding.Session, in keepGateJudgeInput) (bool, string) {
+	mgr := subagents.ForSession(sess)
+	if mgr == nil {
+		return false, "keep-gate judge unavailable (no subagent manager)"
+	}
+	var cwd string
+	if sess != nil {
+		cwd = sess.CWD()
+	}
+	res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
+		TypeName:     "auditor",
+		Role:         "Keep-Gate Judge",
+		Prompt:       buildKeepGateJudgePrompt(in),
+		CWD:          cwd,
+		SilentParent: true,
+		OneShot:      true,
+	})
+	if err != nil {
+		return false, fmt.Sprintf("keep-gate judge failed: %v", err)
+	}
+	if res.Error != "" {
+		return false, fmt.Sprintf("keep-gate judge error: %s", truncateText(res.Error, 240))
+	}
+	return parseKeepGateVerdict(res.Output)
+}
+
+func stripKeepGateMarkdown(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		switch {
+		case strings.HasPrefix(s, "**") && strings.HasSuffix(s, "**") && len(s) >= 4:
+			s = strings.TrimSpace(s[2 : len(s)-2])
+		case strings.HasPrefix(s, "`") && strings.HasSuffix(s, "`") && len(s) >= 2:
+			s = strings.TrimSpace(s[1 : len(s)-1])
+		default:
+			return s
+		}
+	}
+}
+
+func parseKeepGateVerdictLine(rawLine string) (isVerdict bool, approved bool) {
+	cleaned := stripKeepGateMarkdown(rawLine)
+	if !strings.HasPrefix(strings.ToUpper(cleaned), "VERDICT:") {
+		return false, false
+	}
+	body := stripKeepGateMarkdown(cleaned[len("VERDICT:"):])
+	return true, strings.ToUpper(body) == "KEEP APPROVED"
+}
+
+// parseKeepGateVerdict strictly parses the keep-gate judge output and fails
+// closed on empty output, any non-approving or unknown VERDICT line, or when
+// the final non-empty line is not standalone VERDICT: KEEP APPROVED.
+func parseKeepGateVerdict(output string) (bool, string) {
+	trimmedOut := strings.TrimSpace(output)
+	if trimmedOut == "" {
+		return false, "empty judge output"
+	}
+	var lastNonEmpty string
+	for _, rawLine := range strings.Split(trimmedOut, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		lastNonEmpty = line
+		if isVerdict, approved := parseKeepGateVerdictLine(line); isVerdict && !approved {
+			return false, truncateText(line, 240)
+		}
+	}
+	if isVerdict, approved := parseKeepGateVerdictLine(lastNonEmpty); isVerdict && approved {
+		return true, ""
+	}
+	return false, "missing final VERDICT: KEEP APPROVED line: " + truncateText(trimmedOut, 200)
 }
 
 // escalateParams: the Escalate event payload (Model.lean note 16). Summary is

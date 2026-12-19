@@ -59,6 +59,8 @@ type BuiltinSlashCommand struct {
 	Name        string
 	Aliases     []string
 	Description string
+	// Group categorizes the command in the command explorer (e.g. "Session", "Model", "Config", "Info").
+	Group string
 	// ArgumentHint is shown after the command in autocomplete (e.g.
 	// "<provider/model>"). Optional. Mirrors upstream argumentHint.
 	ArgumentHint string
@@ -674,40 +676,40 @@ func upstreamBuiltinCommandNames() map[string]struct{} {
 
 func defaultBuiltins() []BuiltinSlashCommand {
 	cmds := []BuiltinSlashCommand{
-		{Name: "settings", Description: "Open settings menu", Handler: settingsHandler},
-		{Name: "model", Description: "Select model (opens selector UI)", ArgumentHint: "<provider/model>", TakesArguments: true, Handler: modelHandler},
-		{Name: "tree", Description: "Navigate session tree (switch branches)", Handler: treeHandler},
-		{Name: "thinking", Description: "Set thinking level", ArgumentHint: "<level>", TakesArguments: true, Handler: thinkingHandler},
-		{Name: "scoped-models", Description: "Enable/disable models for Ctrl+P cycling", Handler: scopedModelsHandler},
-		{Name: "export", Description: "Export session (HTML default, or specify path: .html/.jsonl)", TakesArguments: true, Handler: exportHandler},
-		{Name: "import", Description: "Import a JSONL session, preserving its ID and working directory", TakesArguments: true, Handler: importHandler},
+		{Name: "settings", Group: "Config", Description: "Open settings menu", Handler: settingsHandler},
+		{Name: "model", Group: "Model", Description: "Select model (opens selector UI)", ArgumentHint: "<provider/model>", TakesArguments: true, Handler: modelHandler},
+		{Name: "tree", Group: "Session", Description: "Navigate session tree (switch branches)", Handler: treeHandler},
+		{Name: "thinking", Group: "Model", Description: "Set thinking level", ArgumentHint: "<level>", TakesArguments: true, Handler: thinkingHandler},
+		{Name: "scoped-models", Group: "Model", Description: "Enable/disable models for Ctrl+P cycling", Handler: scopedModelsHandler},
+		{Name: "export", Group: "Session", Description: "Export session (HTML default, or specify path: .html/.jsonl)", TakesArguments: true, Handler: exportHandler},
+		{Name: "import", Group: "Session", Description: "Import a JSONL session, preserving its ID and working directory", TakesArguments: true, Handler: importHandler},
 		// pig divergence (D64): PiG shares through its own expiring gateway, not a GitHub gist.
-		{Name: "share", Description: "Share session with an unlisted 30-day link", Handler: shareHandler},
+		{Name: "share", Group: "Session", Description: "Share session with an unlisted 30-day link", Handler: shareHandler},
 		// pig divergence (D62): /bug exports a local archive for a PiG issue; it never uploads.
-		{Name: "bug", Description: "Export a bug report to attach to a PiG issue", ArgumentHint: "<description>", TakesArguments: true, Handler: bugHandler},
-		{Name: "copy", Description: "Copy last agent message to clipboard", Handler: copyHandler},
-		{Name: "name", Description: "Set session display name", TakesArguments: true, Handler: nameHandler},
-		{Name: "session", Description: "Show session info and stats", Handler: sessionHandler},
-		{Name: "changelog", Description: "Show changelog entries", Handler: changelogHandler},
-		{Name: "hotkeys", Description: "Show all keyboard shortcuts", Handler: hotkeysHandler},
-		{Name: "fork", Description: "Create a new fork from a previous user message", AdditiveArguments: func(rest string, headless bool) bool { return headless && widthx.JSTrim(rest) != "" }, Handler: forkHandler},
-		{Name: "clone", Description: "Duplicate the current session at the current position", Handler: cloneHandler},
-		{Name: "trust", Description: "Save project trust decision for future sessions", Handler: trustHandler},
-		{Name: "login", Description: "Configure provider authentication", ArgumentHint: "<provider>", TakesArguments: true, Handler: loginHandler},
-		{Name: "logout", Description: "Remove provider authentication", Handler: logoutHandler},
-		{Name: "new", Description: "Start a new session", Handler: newHandler},
-		{Name: "compact", Description: "Manually compact the session context", TakesArguments: true, Handler: compactHandler},
-		{Name: "resume", Description: "Resume another session", Handler: resumeHandler},
-		{Name: "reload", Description: "Reload keybindings, extensions, skills, prompts, themes, and context files", AdditiveArguments: func(rest string, _ bool) bool { return reloadExplainRequested(rest) }, Handler: reloadHandler},
-		{Name: "docs", Description: "Search or manage the local docsearch index", ArgumentHint: "[status|rebuild|auto on|auto off|<query>]", TakesArguments: true, Handler: docsHandler},
-		{Name: "jobs", Description: "List or manage background jobs", ArgumentHint: "[kill <id>|tail <id>]", TakesArguments: true, Handler: jobsHandler},
-		{Name: "remote", Description: "Route read/edit/write/bash over SSH", ArgumentHint: "[host:dir|off|status]", TakesArguments: true, Handler: remoteHandler},
-		{Name: "quit", Description: "Quit " + AppName, Handler: quitHandler},
+		{Name: "bug", Group: "Info", Description: "Export a bug report to attach to a PiG issue", ArgumentHint: "<description>", TakesArguments: true, Handler: bugHandler},
+		{Name: "copy", Group: "Session", Description: "Copy last agent message to clipboard", Handler: copyHandler},
+		{Name: "name", Group: "Session", Description: "Set session display name", TakesArguments: true, Handler: nameHandler},
+		{Name: "session", Group: "Session", Description: "Show session info and stats", Handler: sessionHandler},
+		{Name: "changelog", Group: "Info", Description: "Show changelog entries", Handler: changelogHandler},
+		{Name: "hotkeys", Group: "Info", Description: "Show all keyboard shortcuts", Handler: hotkeysHandler},
+		{Name: "fork", Group: "Session", Description: "Create a new fork from a previous user message", AdditiveArguments: func(rest string, headless bool) bool { return headless && widthx.JSTrim(rest) != "" }, Handler: forkHandler},
+		{Name: "clone", Group: "Session", Description: "Duplicate the current session at the current position", Handler: cloneHandler},
+		{Name: "trust", Group: "Config", Description: "Save project trust decision for future sessions", Handler: trustHandler},
+		{Name: "login", Group: "Model", Description: "Configure provider authentication", ArgumentHint: "<provider>", TakesArguments: true, Handler: loginHandler},
+		{Name: "logout", Group: "Model", Description: "Remove provider authentication", Handler: logoutHandler},
+		{Name: "new", Group: "Session", Description: "Start a new session", Handler: newHandler},
+		{Name: "compact", Group: "Session", Description: "Manually compact the session context", TakesArguments: true, Handler: compactHandler},
+		{Name: "resume", Group: "Session", Description: "Resume another session", Handler: resumeHandler},
+		{Name: "reload", Group: "Config", Description: "Reload keybindings, extensions, skills, prompts, themes, and context files", AdditiveArguments: func(rest string, _ bool) bool { return reloadExplainRequested(rest) }, Handler: reloadHandler},
+		{Name: "docs", Group: "Workflow", Description: "Search or manage the local docsearch index", ArgumentHint: "[status|rebuild|auto on|auto off|<query>]", TakesArguments: true, Handler: docsHandler},
+		{Name: "jobs", Group: "Workflow", Description: "List or manage background jobs", ArgumentHint: "[kill <id>|tail <id>]", TakesArguments: true, Handler: jobsHandler},
+		{Name: "remote", Group: "Workflow", Description: "Route read/edit/write/bash over SSH", ArgumentHint: "[host:dir|off|status]", TakesArguments: true, Handler: remoteHandler},
+		{Name: "quit", Group: "Info", Description: "Quit " + AppName, Handler: quitHandler},
 		// Hidden: dispatchable but absent from /help and autocomplete, matching
 		// upstream (handled inline in the submit handler, not in the canonical
 		// slash-commands.js completion list). /debug writes a debug log; it is
 		// also bound to the ctrl+shift+d global hotkey.
-		{Name: "debug", Description: "Write a debug log", Handler: debugHandler, Hidden: true},
+		{Name: "debug", Group: "Info", Description: "Write a debug log", Handler: debugHandler, Hidden: true},
 	}
 	if parityHarnessEnabled() || os.Getenv("PIG_PARITY_HARNESS") == "1" {
 		cmds = append(cmds,

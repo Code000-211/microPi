@@ -1193,6 +1193,7 @@ func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
 func registerAutoresearchCommand(pi extension.API) {
 	pi.RegisterCommand("autoresearch", extension.CommandOptions{
 		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | plan [<idea>] | status | off | clear)",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

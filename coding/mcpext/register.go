@@ -134,6 +134,7 @@ func Factory(options Options) func(api API) *Extension {
 		})
 		api.RegisterCommand("mcp", extension.CommandOptions{
 			Description: "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure",
+			Group:       "Workflow",
 			GetArgumentCompletions: func(prefix string) ([]extension.AutocompleteItem, error) {
 				return e.CompleteCommand(prefix), nil
 			},

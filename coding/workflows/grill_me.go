@@ -72,6 +72,7 @@ func (c *Controller) maybeExitGrillOnFinalDecision(resp extension.AskQuestionsRe
 func registerGrillCommand(pi extension.API) {
 	pi.RegisterCommand("grill-me", extension.CommandOptions{
 		Description: "Interactive structured design interview using ask_question",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

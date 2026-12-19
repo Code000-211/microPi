@@ -26,6 +26,6 @@ func llamaInlineExtensions() []extension.InlineExtension {
 func llamaExtension(pi extension.API) error {
 	controller := llama.CreateLlamaProvider()
 	pi.RegisterNativeProvider(controller.ModelsProvider())
-	pi.RegisterCommand(llama.CommandName, extension.CommandOptions{Description: llama.CommandDescription, Handler: llama.CommandHandler(controller)})
+	pi.RegisterCommand(llama.CommandName, extension.CommandOptions{Description: llama.CommandDescription, Group: "Model", Handler: llama.CommandHandler(controller)})
 	return nil
 }

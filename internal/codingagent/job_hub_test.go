@@ -504,3 +504,44 @@ func TestJobHubDirectSubagentChatAndAltJToggle(t *testing.T) {
 		t.Fatalf("Alt+J closed=%d, want 1", closed)
 	}
 }
+
+// µPi: guards #65 — after a session rebind replaces BackgroundJobs, the Hub dock and
+// InteractiveMode must follow the new jobs.Manager so /teamwork subagents stay visible.
+func TestJobHubRebindBackgroundJobsUpdatesDock(t *testing.T) {
+	restoreStartupTheme(t)
+	tui.SetThemeByName("dark")
+
+	oldMgr := jobs.NewManager()
+	newMgr := jobs.NewManager()
+	m := &InteractiveMode{
+		opts: InteractiveModeOptions{
+			BackgroundJobs: oldMgr,
+		},
+	}
+	dock := m.jobHubDockComponent()
+	if lines := dock.Render(100); len(lines) != 0 {
+		t.Fatalf("empty old dock rendered %d lines, want 0", len(lines))
+	}
+
+	m.rebindBackgroundJobs(newMgr)
+	if m.opts.BackgroundJobs != newMgr {
+		t.Fatal("m.opts.BackgroundJobs was not updated to newMgr")
+	}
+
+	newMgr.Add(jobs.JobSpec{
+		IDPrefix:  "sub",
+		Kind:      jobs.KindSubagent,
+		Role:      "Team Orchestrator",
+		AgentType: "orchestrator",
+		Command:   "Coordinate teamwork",
+	}, time.Now())
+
+	lines := dock.Render(100)
+	if len(lines) != 1 {
+		t.Fatalf("dock after rebind rendered %d lines, want 1", len(lines))
+	}
+	plain := widthx.StripAnsi(lines[0])
+	if !strings.Contains(plain, "sub1") || !strings.Contains(plain, "Team Orchestrator") {
+		t.Fatalf("dock missing teamwork subagent after rebind: %q", plain)
+	}
+}

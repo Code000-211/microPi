@@ -148,10 +148,29 @@ func (s *sessionState) updateStatusWithUI(ctx context.Context, cwd string, ui ex
 	if err != nil {
 		return
 	}
-	pc, _ := ph.List(ctx, memory.StatusCandidate)
-	sc, _ := sh.List(ctx, memory.StatusCandidate)
-	pd, _ := ph.ListDueForReview(ctx)
-	sd, _ := sh.ListDueForReview(ctx)
+	pc, err := ph.List(ctx, memory.StatusCandidate)
+	if err != nil {
+		return
+	}
+	sc, err := sh.List(ctx, memory.StatusCandidate)
+	if err != nil {
+		return
+	}
+	pd, err := ph.ListDueForReview(ctx)
+	if err != nil {
+		return
+	}
+	sd, err := sh.ListDueForReview(ctx)
+	if err != nil {
+		return
+	}
+	// Re-check closed state before touching UI after SQLite reads complete.
+	s.mu.Lock()
+	closed = s.closed
+	s.mu.Unlock()
+	if closed {
+		return
+	}
 	pending := len(pc) + len(sc)
 	due := len(pd) + len(sd)
 	switch {
@@ -207,6 +226,8 @@ func (s *sessionState) handleForID(ctx context.Context, cwd, memoryID string) (*
 	}
 	if _, err := ph.Get(ctx, memoryID); err == nil {
 		return ph, nil
+	} else if !errors.Is(err, memory.ErrNotFound) {
+		return nil, err
 	}
 	sh, err := s.systemHandle()
 	if err != nil {
@@ -214,6 +235,8 @@ func (s *sessionState) handleForID(ctx context.Context, cwd, memoryID string) (*
 	}
 	if _, err := sh.Get(ctx, memoryID); err == nil {
 		return sh, nil
+	} else if !errors.Is(err, memory.ErrNotFound) {
+		return nil, err
 	}
 	return nil, memory.ErrNotFound
 }
@@ -871,17 +894,28 @@ func registerMemoryCommand(
 						status = memory.Status(fields[1])
 					}
 				}
-				items, err := h.List(ctx, status)
+				sh, err := st.systemHandle()
 				if err != nil {
 					return err
 				}
-				if len(items) == 0 {
+				var b strings.Builder
+				count := 0
+				for _, pair := range []struct {
+					label string
+					h     *memory.ScopedHandle
+				}{{"project", h}, {"system", sh}} {
+					items, err := pair.h.List(ctx, status)
+					if err != nil {
+						return err
+					}
+					for _, m := range items {
+						fmt.Fprintf(&b, "- %s [%s|%s|%s] %s (%s): %s\n", m.ID, pair.label, m.Kind, m.Status, m.Subject, m.Predicate, m.Value)
+						count++
+					}
+				}
+				if count == 0 {
 					notify("No memories found.", "info")
 					return nil
-				}
-				var b strings.Builder
-				for _, m := range items {
-					fmt.Fprintf(&b, "- %s [%s|%s] %s (%s): %s\n", m.ID, m.Kind, m.Status, m.Subject, m.Predicate, m.Value)
 				}
 				notify(strings.TrimRight(b.String(), "\n"), "info")
 				return nil
@@ -893,17 +927,28 @@ func registerMemoryCommand(
 						limit = n
 					}
 				}
-				entries, err := h.AuditLog(ctx, limit)
+				sh, err := st.systemHandle()
 				if err != nil {
 					return err
 				}
-				if len(entries) == 0 {
+				var b strings.Builder
+				count := 0
+				for _, pair := range []struct {
+					label string
+					h     *memory.ScopedHandle
+				}{{"project", h}, {"system", sh}} {
+					entries, err := pair.h.AuditLog(ctx, limit)
+					if err != nil {
+						return err
+					}
+					for _, e := range entries {
+						fmt.Fprintf(&b, "#%d %s [%s|%s] %s target=%s %s\n", e.Seq, e.Timestamp.Format("2006-01-02T15:04:05Z"), pair.label, e.Actor, e.Action, e.TargetID, e.Reason)
+						count++
+					}
+				}
+				if count == 0 {
 					notify("Audit log is empty.", "info")
 					return nil
-				}
-				var b strings.Builder
-				for _, e := range entries {
-					fmt.Fprintf(&b, "#%d %s [%s] %s target=%s %s\n", e.Seq, e.Timestamp.Format("2006-01-02T15:04:05Z"), e.Actor, e.Action, e.TargetID, e.Reason)
 				}
 				notify(strings.TrimRight(b.String(), "\n"), "info")
 				return nil
@@ -912,11 +957,18 @@ func registerMemoryCommand(
 				if err := h.RebuildIndex(ctx); err != nil {
 					return err
 				}
-				notify("Rebuilt FTS5 index from retained verified memories and evidence.", "info")
+				sh, err := st.systemHandle()
+				if err != nil {
+					return err
+				}
+				if err := sh.RebuildIndex(ctx); err != nil {
+					return err
+				}
+				notify("Rebuilt FTS5 index (project + system) from retained verified memories and evidence.", "info")
 				return nil
 
 			default:
-				notify("Unknown /memory subcommand. Use: enable|disable|status|review|approve|reject|retract|add|list|forget|audit|rebuild", "warning")
+				notify("Unknown /memory subcommand. Use: enable|disable|status|review|due|approve|confirm|reject|retract|add|list|forget|audit|rebuild", "warning")
 				return nil
 			}
 		},

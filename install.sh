@@ -20,6 +20,10 @@ fail() {
 	exit 1
 }
 
+if [ "$#" -gt 0 ]; then
+	fail "unknown argument: $1 (configure with MICROPI_VERSION and MICROPI_BIN_DIR)"
+fi
+
 case "$VERSION" in
 latest) BASE="$REPO/releases/latest/download" ;;
 upi-v[0-9]*.[0-9]*.[0-9]*) BASE="$REPO/releases/download/$VERSION" ;;

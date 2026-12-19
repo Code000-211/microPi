@@ -179,15 +179,21 @@ def check_pins() -> list[str]:
         ("Rust", rust, ".devcontainer/devcontainer.json rust feature", devcontainer["ghcr.io/devcontainers/features/rust:1"]["version"]),
         ("npm", npm, "automation/ci/npm-toolchain/package.json npm", json.loads(read("automation/ci/npm-toolchain/package.json"))["dependencies"]["npm"]),
         ("npm", npm, "automation/images/npm-runtime/package.json npm", json.loads(read("automation/images/npm-runtime/package.json"))["dependencies"]["npm"]),
-        ("npm", npm, "README npm requirement", search(r"Node\.js [\d.]+ and npm ([\d.]+) for parity tooling", "README.md", "npm requirement")),
         ("npm", npm, "development guide npm requirement", search(r"^- npm ([\d.]+);$", "docs/site/docs/development.md", "npm requirement")),
         ("npm", npm, "quickstart npm requirement", search(r"Node\.js [\d.]+ and npm ([\d.]+);", "docs/site/docs/quickstart.md", "npm requirement")),
         ("Pi", pi, "extensions/sdk-ts devDependency", sdk.get("devDependencies", {}).get("@earendil-works/pi-coding-agent", "")),
         ("Pi", pi, "extensions/sdk-ts peerDependency", sdk.get("peerDependencies", {}).get("@earendil-works/pi-coding-agent", "")),
-        ("Pi", pi_badge, "README Pi pin badge", search(r"img\.shields\.io/badge/Pi%20pin-([^-)]+)-", "README.md", "Pi pin badge")),
-        ("Pi", pi_display, "README Pi pin badge text", search(r"\[!\[Pi pin ([^\]]+)\]", "README.md", "Pi pin badge text")),
-        ("Pi", pi_link, "README Pi pin badge link", search(r"earendil-works/pi/((?:releases/tag/v[\d.]+)|(?:commit/[0-9a-f]{40}))\)", "README.md", "Pi pin badge link")),
     ]
+    # µPi rewrote README.md without PiG's npm/Pi-pin badges; validate them only when present.
+    readme_text = read("README.md")
+    for label, want, pattern in [
+        ("README npm requirement", npm, r"Node\.js [\d.]+ and npm ([\d.]+) for parity tooling"),
+        ("README Pi pin badge", pi_badge, r"img\.shields\.io/badge/Pi%20pin-([^-)]+)-"),
+        ("README Pi pin badge text", pi_display, r"\[!\[Pi pin ([^\]]+)\]"),
+        ("README Pi pin badge link", pi_link, r"earendil-works/pi/((?:releases/tag/v[\d.]+)|(?:commit/[0-9a-f]{40}))\)"),
+    ]:
+        if match := re.search(pattern, readme_text, re.MULTILINE):
+            copies.append((label.split()[0], want, label, match.group(1)))
     version = r"(\d+(?:\.\d+)*)"
     for path, pattern in [
         ("docs/site/docs/containerization.md", rf"^FROM golang:{version} AS build"),

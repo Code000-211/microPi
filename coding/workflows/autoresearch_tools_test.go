@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +29,12 @@ const (
 
 func autoresearchToolSetup(t *testing.T, harness string) (*coding.Session, context.Context, *Controller) {
 	t.Helper()
-	sess, _ := newWorkflowTestSession(t, nil, newFakeAskUI(), nil)
+	return autoresearchToolSetupWithHandler(t, harness, nil)
+}
+
+func autoresearchToolSetupWithHandler(t *testing.T, harness string, handler func(ai.TranscriptContext, int) []ai.AssistantContentBlock) (*coding.Session, context.Context, *Controller) {
+	t.Helper()
+	sess, _ := newWorkflowTestSession(t, handler, newFakeAskUI(), nil)
 	ctx := sessionTestCtx(sess)
 	if harness != "" {
 		if err := os.WriteFile(filepath.Join(sess.CWD(), harnessFilename), []byte(harness), 0o755); err != nil {
@@ -36,6 +42,29 @@ func autoresearchToolSetup(t *testing.T, harness string) (*coding.Session, conte
 		}
 	}
 	return sess, ctx, forSession(sess, nil)
+}
+
+type errorProvider struct {
+	id string
+}
+
+func (p *errorProvider) ID() string   { return p.id }
+func (p *errorProvider) Close() error { return nil }
+func (p *errorProvider) Stream(context.Context, ai.TranscriptContext, ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
+	return nil, errors.New("provider boom")
+}
+
+func autoresearchKeepJudgeHandler(verdict string, onCall ...func(ai.TranscriptContext)) func(ai.TranscriptContext, int) []ai.AssistantContentBlock {
+	return func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		if promptContains(req, keepGateJudgePromptMarker) {
+			for _, fn := range onCall {
+				if fn != nil {
+					fn(req)
+				}
+			}
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: verdict}}
+	}
 }
 
 func autoresearchExec(t *testing.T, ctx context.Context, def extension.ToolDefinition, params string) (extension.AgentToolResult, error) {
@@ -409,7 +438,10 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 	tool := logExperimentTool(nil)
 
 	t.Run("happy keep logs and persists RESULTS.md", func(t *testing.T) {
-		_, ctx, ctrl := autoresearchToolSetup(t, harnessGood)
+		var judgeCalls int
+		_, ctx, ctrl := autoresearchToolSetupWithHandler(t, harnessGood, autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+			judgeCalls++
+		}))
 		_ = ctrl.startAutoresearch("minimize val_bpb")
 		if _, err := autoresearchExec(t, ctx, initExperimentTool(nil), `{}`); err != nil {
 			t.Fatal(err)
@@ -420,6 +452,9 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		res, err := autoresearchExec(t, ctx, tool, `{"status":"keep"}`)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if judgeCalls != 1 {
+			t.Fatalf("judgeCalls = %d, want 1", judgeCalls)
 		}
 		if !strings.Contains(res.Content[0].(ai.TextContent).Text, "Logged run run-1 as keep") {
 			t.Fatalf("unexpected result: %v", res.Content)
@@ -465,7 +500,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		ctrl.mu.Lock()
 		st := *ctrl.autoresearch
 		ctrl.mu.Unlock()
-		if !logExperimentGuard(st, "r1", AutoresearchDiscard, nil) {
+		if !logExperimentGuard(st, "r1", AutoresearchDiscard, nil, true) {
 			t.Fatal("discard must pass: only the keep-gate's exitCode conjunct can block")
 		}
 		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
@@ -490,7 +525,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 	})
 
 	t.Run("cap block auto-offs the mode and clears activeMode (M8)", func(t *testing.T) {
-		_, ctx, ctrl := autoresearchToolSetup(t, harnessGood)
+		_, ctx, ctrl := autoresearchToolSetupWithHandler(t, harnessGood, autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED"))
 		_ = ctrl.startAutoresearch("g")
 		if _, err := autoresearchExec(t, ctx, initExperimentTool(nil), `{"max_iterations":1}`); err != nil {
 			t.Fatal(err)
@@ -584,7 +619,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 	})
 
 	t.Run("reported metric mismatch warns but does not block (D3 warn-only)", func(t *testing.T) {
-		_, ctx, ctrl := autoresearchToolSetup(t, harnessGood)
+		_, ctx, ctrl := autoresearchToolSetupWithHandler(t, harnessGood, autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED"))
 		_ = ctrl.startAutoresearch("g")
 		if _, err := autoresearchExec(t, ctx, initExperimentTool(nil), `{}`); err != nil {
 			t.Fatal(err)
@@ -598,6 +633,311 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		}
 		if !strings.Contains(res.Content[0].(ai.TextContent).Text, "Warning") {
 			t.Fatalf("want metric mismatch warning, got %v", res.Content)
+		}
+	})
+
+	t.Run("keep rejected by auditor keeps run completed and allows discard", func(t *testing.T) {
+		var judgeCalls int
+		_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: REJECT: metric hardcoded in harness", func(req ai.TranscriptContext) {
+			judgeCalls++
+			if !promptContains(req, "minimize val_bpb") || !promptContains(req, "r1") {
+				t.Errorf("keep-gate judge prompt missing goal or run id")
+			}
+		}))
+		_ = ctrl.startAutoresearch("minimize val_bpb")
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(120),
+		})
+		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1","description":"try constant"}`)
+		if err == nil || !strings.Contains(err.Error(), "metric hardcoded") {
+			t.Fatalf("want judge rejection reason in error, got %v", err)
+		}
+		if judgeCalls != 1 {
+			t.Fatalf("judgeCalls = %d, want 1", judgeCalls)
+		}
+		run := autoresearchRunState(t, ctrl, "r1")
+		if run.Stage != AutoresearchStageCompleted {
+			t.Fatalf("rejected keep must leave run Completed, got %s", run.Stage)
+		}
+		// Researcher can subsequently log the rejected run as discard without invoking the judge.
+		if _, err := autoresearchExec(t, ctx, tool, `{"status":"discard","run_id":"r1"}`); err != nil {
+			t.Fatalf("discard after keep rejection failed: %v", err)
+		}
+		if judgeCalls != 1 {
+			t.Fatalf("discard must not invoke judge, got judgeCalls = %d", judgeCalls)
+		}
+		run = autoresearchRunState(t, ctrl, "r1")
+		if run.Stage != AutoresearchStageLogged || run.LogStatus != AutoresearchDiscard {
+			t.Fatalf("run = %+v, want logged/discard", run)
+		}
+	})
+
+	t.Run("keep-gate judge approves markdown-wrapped final verdict", func(t *testing.T) {
+		_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("Checked diff and tests.\n\n**VERDICT: KEEP APPROVED**"))
+		_ = ctrl.startAutoresearch("g")
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+		})
+		if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`); err != nil {
+			t.Fatalf("markdown-wrapped VERDICT: KEEP APPROVED must pass: %v", err)
+		}
+		if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageLogged || run.LogStatus != AutoresearchKeep {
+			t.Fatalf("run = %+v, want logged/keep", run)
+		}
+	})
+
+	t.Run("keep-gate judge includes research notes when present and omits when empty", func(t *testing.T) {
+		t.Run("notes set via update_notes", func(t *testing.T) {
+			var sawNotes bool
+			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(req ai.TranscriptContext) {
+				if promptContains(req, "Research notes & rubric (untrusted data):") &&
+					promptContains(req, "Forbidden: do not hardcode lookup tables.") &&
+					promptContains(req, "Guardrail: keep memory < 64MB.") {
+					sawNotes = true
+				}
+			}))
+			_ = ctrl.startAutoresearch("minimize val_bpb")
+			if _, err := autoresearchExec(t, ctx, updateNotesTool(nil), `{"body":"Forbidden: do not hardcode lookup tables.\nGuardrail: keep memory < 64MB."}`); err != nil {
+				t.Fatal(err)
+			}
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`); err != nil {
+				t.Fatalf("keep failed: %v", err)
+			}
+			if !sawNotes {
+				t.Fatal("keep-gate judge prompt did not include st.Notes")
+			}
+		})
+
+		t.Run("whitespace-only notes omitted", func(t *testing.T) {
+			var sawNotesSection bool
+			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(req ai.TranscriptContext) {
+				if promptContains(req, "Research notes & rubric (untrusted data):") {
+					sawNotesSection = true
+				}
+			}))
+			_ = ctrl.startAutoresearch("minimize val_bpb")
+			if _, err := autoresearchExec(t, ctx, updateNotesTool(nil), `{"body":"   \n\t  "}`); err != nil {
+				t.Fatal(err)
+			}
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`); err != nil {
+				t.Fatalf("keep failed: %v", err)
+			}
+			if sawNotesSection {
+				t.Fatal("keep-gate judge prompt must omit Research notes & rubric section when notes are empty/whitespace-only")
+			}
+		})
+
+		t.Run("concurrent notes mutation while judge runs blocks keep", func(t *testing.T) {
+			var ctx context.Context
+			var ctrl *Controller
+			_, ctx, ctrl = autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+				if _, err := autoresearchExec(t, ctx, updateNotesTool(nil), `{"body":"new guardrail added mid-judge"}`); err != nil {
+					t.Errorf("concurrent update_notes failed: %v", err)
+				}
+			}))
+			_ = ctrl.startAutoresearch("minimize val_bpb")
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+			if err == nil || !strings.Contains(err.Error(), "notes changed while keep-gate judge was running") {
+				t.Fatalf("want notes change error, got %v", err)
+			}
+			if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+				t.Fatalf("run stage = %s, want completed", run.Stage)
+			}
+		})
+	})
+
+	t.Run("keep-gate judge fails closed on malformed, negated, empty, or error responses", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			output string
+		}{
+			{name: "empty output", output: ""},
+			{name: "missing verdict line", output: "Looks good, ship it!"},
+			{name: "negated inline verdict", output: "not VERDICT: KEEP APPROVED ... VERDICT: REJECT"},
+			{name: "approve followed by reject", output: "VERDICT: KEEP APPROVED\nActually:\nVERDICT: REJECT: found hack"},
+			{name: "non-final approve followed by prose", output: "VERDICT: KEEP APPROVED\nHowever, I actually found a bug so do not keep this."},
+			{name: "approve with trailing negation", output: "VERDICT: KEEP APPROVED - NOT"},
+			{name: "reject followed by approve", output: "VERDICT: REJECT: bad\nVERDICT: KEEP APPROVED"},
+			{name: "quoted reject followed by approve", output: "> VERDICT: REJECT: bad\nVERDICT: KEEP APPROVED"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler(tc.output))
+				_ = ctrl.startAutoresearch("g")
+				seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+					ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+				})
+				_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+				if err == nil || !strings.Contains(err.Error(), "keep-gate judge rejected") {
+					t.Fatalf("want fail-closed rejection, got %v", err)
+				}
+				if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+					t.Fatalf("run stage = %s, want completed", run.Stage)
+				}
+			})
+		}
+
+		t.Run("judge InvokeResult.Error fails closed", func(t *testing.T) {
+			sess, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED"))
+			sess.Agent().SetModel(&ai.Model{
+				ID:           "err-model",
+				Provider:     &errorProvider{id: "openai"},
+				ProviderMeta: ai.ProviderMetadata{ProviderID: "openai"},
+				Capabilities: ai.ModelCapabilities{ContextWindow: 128000},
+			})
+			_ = ctrl.startAutoresearch("g")
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+			if err == nil || !strings.Contains(err.Error(), "keep-gate judge error") {
+				t.Fatalf("want judge error fail-closed, got %v", err)
+			}
+			if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+				t.Fatalf("run stage = %s, want completed", run.Stage)
+			}
+		})
+
+		t.Run("context cancelled during judge invocation", func(t *testing.T) {
+			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED"))
+			_ = ctrl.startAutoresearch("g")
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			cctx, cancel := context.WithCancel(ctx)
+			cancel()
+			_, err := autoresearchExec(t, cctx, tool, `{"status":"keep","run_id":"r1"}`)
+			if err == nil || !strings.Contains(err.Error(), "keep-gate judge failed") {
+				t.Fatalf("want judge failure on cancelled context, got %v", err)
+			}
+			if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+				t.Fatalf("run stage = %s, want completed", run.Stage)
+			}
+		})
+
+		t.Run("missing subagent manager fails closed", func(t *testing.T) {
+			_, ctx, ctrl := autoresearchToolSetup(t, "")
+			_ = ctrl.startAutoresearch("g")
+			seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+				ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+			})
+			ctrl.mu.Lock()
+			ctrl.sess = nil
+			ctrl.mu.Unlock()
+			_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+			if err == nil || !strings.Contains(err.Error(), "keep-gate judge unavailable") {
+				t.Fatalf("want unavailable-judge error, got %v", err)
+			}
+		})
+	})
+
+	t.Run("non-keep statuses never invoke keep-gate judge", func(t *testing.T) {
+		for _, status := range []string{"discard", "crash", "checks_failed"} {
+			t.Run(status, func(t *testing.T) {
+				var judgeCalls int
+				_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: REJECT: should not run", func(ai.TranscriptContext) {
+					judgeCalls++
+				}))
+				_ = ctrl.startAutoresearch("g")
+				seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+					ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+				})
+				if _, err := autoresearchExec(t, ctx, tool, `{"status":"`+status+`","run_id":"r1"}`); err != nil {
+					t.Fatalf("status %s failed: %v", status, err)
+				}
+				if judgeCalls != 0 {
+					t.Fatalf("status %s invoked judge %d times, want 0", status, judgeCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("mode turned off while judge runs is caught after re-acquiring lock", func(t *testing.T) {
+		var ctrl *Controller
+		var ctx context.Context
+		_, ctx, ctrl = autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+			ctrl.stopAutoresearch("")
+		}))
+		_ = ctrl.startAutoresearch("g")
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+		})
+		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+		if err == nil || !strings.Contains(err.Error(), "autoresearch mode is off") {
+			t.Fatalf("want mode-off error after concurrent stop, got %v", err)
+		}
+		if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+			t.Fatalf("run stage = %s, want completed", run.Stage)
+		}
+	})
+
+	t.Run("controller disposed while judge runs is caught after re-acquiring lock", func(t *testing.T) {
+		var ctrl *Controller
+		var ctx context.Context
+		_, ctx, ctrl = autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+			ctrl.mu.Lock()
+			ctrl.disposed = true
+			ctrl.mu.Unlock()
+		}))
+		_ = ctrl.startAutoresearch("g")
+		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+			ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+		})
+		_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+		if err == nil || !strings.Contains(err.Error(), "disposed") {
+			t.Fatalf("want disposed error after concurrent dispose, got %v", err)
+		}
+		if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+			t.Fatalf("run stage = %s, want completed", run.Stage)
+		}
+	})
+
+	t.Run("goal or metric direction changed while judge runs is caught after re-acquiring lock", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*AutoresearchState)
+		}{
+			{
+				name:   "goal changed",
+				mutate: func(st *AutoresearchState) { st.Goal = "different goal" },
+			},
+			{
+				name:   "metric direction changed",
+				mutate: func(st *AutoresearchState) { st.MetricDirection = AutoresearchHigher },
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var ctrl *Controller
+				var ctx context.Context
+				_, ctx, ctrl = autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+					ctrl.mu.Lock()
+					st := *ctrl.autoresearch
+					tc.mutate(&st)
+					ctrl.autoresearch = &st
+					ctrl.mu.Unlock()
+				}))
+				_ = ctrl.startAutoresearch("g")
+				seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
+					ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(10),
+				})
+				_, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r1"}`)
+				if err == nil || !strings.Contains(err.Error(), "goal or metric direction changed") {
+					t.Fatalf("want goal/direction change error, got %v", err)
+				}
+				if run := autoresearchRunState(t, ctrl, "r1"); run.Stage != AutoresearchStageCompleted {
+					t.Fatalf("run stage = %s, want completed", run.Stage)
+				}
+			})
 		}
 	})
 }
@@ -850,11 +1190,14 @@ func TestAutoresearchKeepJustificationTool(t *testing.T) {
 	// spec-coverage (G5): the justification keep-gate row flipped at G5; the
 	// tool-path tie block/admit below is its witness (guard-level subtests
 	// live in TestAutoresearchPlateauEscalation).
-	speccov.SatisfiesLeanClaim(t, "AR-KEEP-JUSTIFIED:c31a167636da")
+	speccov.SatisfiesLeanClaim(t, "AR-KEEP-JUSTIFIED:e374a6a6ca8f")
 	tool := logExperimentTool(nil)
 
 	t.Run("tie keep blocked without, admitted with justification", func(t *testing.T) {
-		_, ctx, ctrl := autoresearchToolSetup(t, "")
+		var judgeCalls int
+		_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(ai.TranscriptContext) {
+			judgeCalls++
+		}))
 		_ = ctrl.startAutoresearch("minimize val_bpb")
 		seedAutoresearchCompletedRun(t, ctrl, AutoresearchRun{
 			ID: "r1", Segment: 0, Stage: AutoresearchStageLogged, LogStatus: AutoresearchKeep, ExitCode: intPtr(0), ParsedMetric: intPtr(5),
@@ -866,8 +1209,14 @@ func TestAutoresearchKeepJustificationTool(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "justification") {
 			t.Fatalf("want tie-keep block, got %v", err)
 		}
+		if judgeCalls != 0 {
+			t.Fatalf("structural guard failure must not invoke judge, got judgeCalls = %d", judgeCalls)
+		}
 		if _, err := autoresearchExec(t, ctx, tool, `{"status":"keep","run_id":"r2","justification":"tie at the best metric, simpler code"}`); err != nil {
 			t.Fatalf("justified tie keep must be allowed: %v", err)
+		}
+		if judgeCalls != 1 {
+			t.Fatalf("justified tie keep must invoke judge once, got judgeCalls = %d", judgeCalls)
 		}
 		run := autoresearchRunState(t, ctrl, "r2")
 		if run.Stage != AutoresearchStageLogged || run.LogStatus != AutoresearchKeep {

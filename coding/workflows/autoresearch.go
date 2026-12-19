@@ -1182,7 +1182,7 @@ func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
 		return
 	}
 	if ans.WriteIn != "" {
-		c.pi.SendUserMessage(fmt.Sprintf("Refine the /autoresearch plan based on user feedback: %s", ans.WriteIn), nil)
+		c.pi.SendUserMessage(fmt.Sprintf("Refine the /autoresearch plan based on user feedback: %s", ans.WriteIn), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		return
 	}
 	if len(ans.Selected) == 0 {
@@ -1196,7 +1196,7 @@ func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
 			ui.Notify(err.Error(), "warning")
 			return
 		}
-		c.pi.SendUserMessage(autoresearchStartMessage(goal), nil)
+		c.pi.SendUserMessage(autoresearchStartMessage(goal), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 	case "Cancel":
 		clearPlanning()
 	default:
@@ -1259,7 +1259,7 @@ func registerAutoresearchCommand(pi extension.API) {
 					}
 					return errors.New(msg)
 				}
-				pi.SendUserMessage(autoresearchPlanMessage(initialIdea), nil)
+				pi.SendUserMessage(autoresearchPlanMessage(initialIdea), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			case "empty":
 				// OMP empty-arg route (index.ts:150-153): off if on, else
@@ -1291,7 +1291,7 @@ func registerAutoresearchCommand(pi extension.API) {
 					}
 					return err
 				}
-				pi.SendUserMessage(autoresearchStartMessage(goal), nil)
+				pi.SendUserMessage(autoresearchStartMessage(goal), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			}
 		},

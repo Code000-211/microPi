@@ -96,7 +96,7 @@ func registerGrillCommand(pi extension.API) {
 			if trimmed != "" {
 				prompt = fmt.Sprintf("Start a structured /grill-me design interview for: %s\n\nInspect relevant codebase files first so you only ask what cannot be answered from code, then ask your first focused question using ask_question.", trimmed)
 			}
-			pi.SendUserMessage(prompt, nil)
+			pi.SendUserMessage(prompt, &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 			return nil
 		},
 	})

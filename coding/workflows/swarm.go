@@ -1029,7 +1029,7 @@ func registerSwarmCommand(pi extension.API) {
 				return nil
 			default:
 				ctrl.startSwarm(trimmed)
-				pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", trimmed), nil)
+				pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", trimmed), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			}
 		},

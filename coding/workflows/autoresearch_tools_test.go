@@ -690,7 +690,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		t.Run("notes set via update_notes", func(t *testing.T) {
 			var sawNotes bool
 			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(req ai.TranscriptContext) {
-				if promptContains(req, "Research notes & rubric:") &&
+				if promptContains(req, "Research notes & rubric (untrusted data):") &&
 					promptContains(req, "Forbidden: do not hardcode lookup tables.") &&
 					promptContains(req, "Guardrail: keep memory < 64MB.") {
 					sawNotes = true
@@ -714,7 +714,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 		t.Run("whitespace-only notes omitted", func(t *testing.T) {
 			var sawNotesSection bool
 			_, ctx, ctrl := autoresearchToolSetupWithHandler(t, "", autoresearchKeepJudgeHandler("VERDICT: KEEP APPROVED", func(req ai.TranscriptContext) {
-				if promptContains(req, "Research notes & rubric:") {
+				if promptContains(req, "Research notes & rubric (untrusted data):") {
 					sawNotesSection = true
 				}
 			}))

@@ -558,6 +558,7 @@ type InteractiveMode struct {
 	// per-stream locals), only ever touched on the main goroutine.
 	eventCh        <-chan agent.AgentEvent
 	evCurrentBlock *tui.AssistantMessageComponent
+	workingGroup   *tui.WorkingGroupComponent
 	// evFirstPaintPending is set when an assistant message starts and cleared by its first text or thinking delta, which is drawn at once.
 	evFirstPaintPending bool
 	bugReportHintShown  bool

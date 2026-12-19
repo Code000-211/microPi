@@ -196,6 +196,22 @@ func appendShellStatus(text, status string) string {
 	return text + "\n\n" + status
 }
 
+// prefixShellNote puts note on its own line before the result's text.
+func prefixShellNote(result agent.AgentToolResult, note string) agent.AgentToolResult {
+	if note == "" || len(result.Content) == 0 {
+		return result
+	}
+	if tc, ok := result.Content[0].(ai.TextContent); ok {
+		if tc.Text == "" {
+			tc.Text = note
+		} else {
+			tc.Text = note + "\n" + tc.Text
+		}
+		result.Content[0] = tc
+	}
+	return result
+}
+
 // MovedToBackgroundNote is microPi's MOVED_TO_BACKGROUND_NOTE: words every result of the bash tool that moved its
 // command to the background carries, whatever started the move.
 const MovedToBackgroundNote = "moved to the background as job"
@@ -341,7 +357,7 @@ func lastChars(text string, n int) string {
 // abort, timeout, and exit-code statuses. µPi: with background jobs, a command
 // still running after a while (or at once, when the call asks) goes on in the
 // background as a job.
-func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawParams json.RawMessage, onUpdate agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
+func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawParams json.RawMessage, onUpdate agent.ToolUpdateCallback) (toolResult agent.AgentToolResult, funcErr error) {
 	var p shellParams
 	if err := json.Unmarshal(rawParams, &p); err != nil {
 		return agent.AgentToolResult{}, fmt.Errorf("%s: invalid params: %w", cfg.name, err)
@@ -352,8 +368,13 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	}
 	// µPi: when shell-state persistence is active locally, resolve relative paths and spawn dir against persisted cwd.
 	effectiveCWD := cwd
+	cwdNote := ""
 	if cfg.shellState != nil && cfg.local {
-		effectiveCWD = cfg.shellState.EffectiveCWD(cwd)
+		effectiveCWD, cwdNote = cfg.shellState.EffectiveCWDWithFallback(cwd)
+	}
+	if cwdNote != "" {
+		// µPi: the deleted-cwd fallback note prefixes every result of this call, including errors.
+		defer func() { toolResult = prefixShellNote(toolResult, cwdNote) }()
 	}
 	background := p.Background != nil && *p.Background
 	command := p.Command

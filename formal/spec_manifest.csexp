@@ -157,9 +157,9 @@
       :lean
       "Autoresearch.AR_KEEP_JUSTIFIED"
       :hash
-      "c31a167636da751f"
+      "e374a6a6ca8f7210"
       :ref
-      "AR-KEEP-JUSTIFIED:c31a167636da"
+      "AR-KEEP-JUSTIFIED:e374a6a6ca8f"
       :go
       "logExperimentGuard keep conjunct + autoresearchKeepJustificationOK (coding/workflows/autoresearch.go); log_experiment :justification parameter (coding/workflows/autoresearch_tools.go)"
       :tests
@@ -282,9 +282,9 @@
       :lean
       "Autoresearch.AR_PLATEAU_LEDGER_LOCAL"
       :hash
-      "6d062813b5997859"
+      "28dfe250a1cb6a62"
       :ref
-      "AR-PLATEAU-LEDGER_LOCAL:6d062813b599"
+      "AR-PLATEAU-LEDGER_LOCAL:28dfe250a1cb"
       :go
       "plateauStreak derived from the run ledger (coding/workflows/autoresearch.go); non-terminal half: no settle-hook branch reads the streak - onAutoresearchBeforeSettle decides via continueLoopGuard only (coding/workflows/autoresearch_loop.go)"
       :tests
@@ -304,9 +304,9 @@
       :lean
       "Autoresearch.AR_RESUME_ARMED"
       :hash
-      "d3e834e629ce8e3b"
+      "d5793af8f9b5a0e6"
       :ref
-      "AR-RESUME-ARMED:d3e834e629ce"
+      "AR-RESUME-ARMED:d5793af8f9b5"
       :go
       "continueLoopGuard ArmedResume conjunct + the settle hook's armed check (coding/workflows/autoresearch.go, autoresearch_loop.go)"
       :tests

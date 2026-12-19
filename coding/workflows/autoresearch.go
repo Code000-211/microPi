@@ -339,11 +339,14 @@ func runCompleteGuard(s AutoresearchState, runID string) bool {
 // warns, log-experiment.ts:96, :154-158); keep-justification gate (note 17):
 // a `keep` must additionally have no prior kept run to improve on, STRICTLY
 // improve the direction-aware best, or carry a justification
-// (autoresearchKeepJustificationOK); cap (note 5): when a cap is set, the
-// segment's logged count must be strictly below it. The justification is
-// event-local (nil = Lean none; a missing event argument decodes to none) and
-// the effect does not persist it.
-func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus, justification *string) bool {
+// (autoresearchKeepJustificationOK); keep-judge gate (note 18): `keep`
+// requires judgeApproved (blocking keeps on judge rejection; discard/crash/
+// checks_failed do not); cap (note 5): when a cap is set, the segment's
+// logged count must be strictly below it. Both justification (nil = Lean
+// none; a missing event argument decodes to none) and judgeApproved (default
+// true when omitted in oracle events) are event-local and the effect does not
+// persist them.
+func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLogStatus, justification *string, judgeApproved bool) bool {
 	if !s.SessionOpened {
 		return false
 	}
@@ -352,7 +355,7 @@ func logExperimentGuard(s AutoresearchState, runID string, status AutoresearchLo
 		return false
 	}
 	if status == AutoresearchKeep && (r.ExitCode == nil || *r.ExitCode != 0 || r.ParsedMetric == nil ||
-		!autoresearchKeepJustificationOK(s, r, justification)) {
+		!autoresearchKeepJustificationOK(s, r, justification) || !judgeApproved) {
 		return false
 	}
 	if s.MaxIterations != nil && autoresearchSegmentLoggedCount(s) >= *s.MaxIterations {
@@ -923,6 +926,8 @@ func (c *Controller) startAutoresearch(goal string) error {
 	next.ActiveBranch = branch
 	*c.autoresearch = next
 	c.activeMode = "autoresearch"
+	c.autoresearchPlanning = false
+	c.autoresearchPlanGoal = ""
 	c.persistAutoresearchLocked()
 	ui := c.lastUI
 	c.mu.Unlock()
@@ -956,6 +961,8 @@ func (c *Controller) stopAutoresearch(reason string) {
 	if c.activeMode == "autoresearch" {
 		c.activeMode = ""
 	}
+	c.autoresearchPlanning = false
+	c.autoresearchPlanGoal = ""
 	c.persistAutoresearchLocked()
 	ui := c.lastUI
 	c.mu.Unlock()
@@ -1056,6 +1063,8 @@ func parseAutoresearchCommandClass(args string) string {
 		return "status"
 	case lower == "clear", strings.HasPrefix(lower, "clear "):
 		return "clear"
+	case lower == "plan", strings.HasPrefix(lower, "plan "), strings.HasPrefix(lower, "plan\t"), strings.HasPrefix(lower, "plan\n"), strings.HasPrefix(lower, "plan\r"):
+		return "plan"
 	case trimmed == "":
 		return "empty"
 	default:
@@ -1087,9 +1096,103 @@ func autoresearchStartMessage(goal string) string {
 	return fmt.Sprintf("Start /autoresearch for: %s\n\n%s", goal, autoresearchResearcherClause)
 }
 
+// autoresearchPlanMessage renders the interactive planning prompt for
+// /autoresearch plan [<initial idea>]. Planning runs outside active
+// /autoresearch mode so ask_question remains unblocked and update_notes is
+// not yet active; the rubric/notes are drafted in the plan and persisted via
+// update_notes only after /autoresearch <goal> starts.
+func autoresearchPlanMessage(initialIdea string) string {
+	header := "Plan an /autoresearch experiment"
+	if idea := strings.TrimSpace(initialIdea); idea != "" {
+		header += " for: " + idea
+	}
+	return header + ".\n\n" +
+		"Do NOT start /autoresearch yet.\n\n" +
+		"Step 1: Interview the user via ask_question to gather and clarify:\n" +
+		"- Goal: concrete optimization objective.\n" +
+		"- Primary metric: metric name, direction (`lower` or `higher`), and how `METRIC <name>=<value>` will be emitted.\n" +
+		"- Optional iteration cap: per-segment `max_iterations` (or unbounded).\n" +
+		"- In-scope files: allowed change surface.\n" +
+		"- Guardrails, hard constraints, and forbidden techniques (drafted as the rubric/notes).\n\n" +
+		"Step 2: Once answered, scaffold the `autoresearch/<slug>` branch (e.g. `autoresearch/<slug>-<YYYYMMDD>` on a clean tree) and the `autoresearch.sh` benchmark harness, and draft the rubric/notes in the plan summary (note that `update_notes` only becomes active after `/autoresearch <goal>` starts, so do NOT call `update_notes` during planning).\n\n" +
+		"Step 3: Present the plan and drafted rubric/notes clearly in your final response (do NOT call `ask_question` for final confirmation — the harness will present the approval menu). Once `/autoresearch <goal>` is started, call `update_notes` to persist the agreed rubric/notes before running experiments."
+}
+
+// onAutoresearchPlanAgentSettled presents the harness-level approval menu
+// after /autoresearch plan finishes a turn, mirroring onPlanAgentSettled.
+func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
+	if c == nil || c.pi == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.disposed || !c.autoresearchPlanning {
+		c.mu.Unlock()
+		return
+	}
+	goal := strings.TrimSpace(c.autoresearchPlanGoal)
+	c.mu.Unlock()
+
+	if goal == "" {
+		goal = "Autoresearch experiment"
+	}
+	ui := c.uiContext(ctx)
+	if ui == nil {
+		return
+	}
+	resp, err := askStructured(ctx, ui, extension.AskQuestionsRequest{
+		Title: "Autoresearch Plan Ready",
+		Questions: []extension.AskQuestionItem{{
+			ID:           "autoresearch_plan_approval",
+			Question:     "How would you like to proceed with this /autoresearch plan?",
+			AllowWriteIn: true,
+			Options: []extension.AskQuestionOption{
+				{Label: "Start /autoresearch", Description: "Start /autoresearch mode and begin the experiment loop", Recommended: true},
+				{Label: "Keep planning", Description: "Stay in planning to refine the goal, harness, or rubric"},
+				{Label: "Cancel", Description: "Exit autoresearch planning without starting"},
+			},
+		}},
+	})
+	clearPlanning := func() {
+		c.mu.Lock()
+		c.autoresearchPlanning = false
+		c.autoresearchPlanGoal = ""
+		c.mu.Unlock()
+	}
+	if err != nil || resp.Cancelled || len(resp.Answers) == 0 {
+		clearPlanning()
+		return
+	}
+	ans := resp.Answers[0]
+	if ans.Skipped {
+		clearPlanning()
+		return
+	}
+	if ans.WriteIn != "" {
+		c.pi.SendUserMessage(fmt.Sprintf("Refine the /autoresearch plan based on user feedback: %s", ans.WriteIn), nil)
+		return
+	}
+	if len(ans.Selected) == 0 {
+		clearPlanning()
+		return
+	}
+	switch ans.Selected[0] {
+	case "Start /autoresearch":
+		clearPlanning()
+		if err := c.startAutoresearch(goal); err != nil {
+			ui.Notify(err.Error(), "warning")
+			return
+		}
+		c.pi.SendUserMessage(autoresearchStartMessage(goal), nil)
+	case "Cancel":
+		clearPlanning()
+	default:
+		// Keep planning: leave autoresearchPlanning=true for further refinement.
+	}
+}
+
 func registerAutoresearchCommand(pi extension.API) {
 	pi.RegisterCommand("autoresearch", extension.CommandOptions{
-		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | status | off | clear)",
+		Description: "Karpathy-style autonomous optimize loop (/autoresearch <goal> | plan [<idea>] | status | off | clear)",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -1112,6 +1215,37 @@ func registerAutoresearchCommand(pi extension.API) {
 					}
 					return err
 				}
+				return nil
+			case "plan":
+				trimmed := strings.TrimSpace(args)
+				initialIdea := strings.TrimSpace(trimmed[len("plan"):])
+				ctrl.mu.Lock()
+				otherMode := ""
+				if ctrl.activeMode != "" && ctrl.activeMode != "autoresearch" {
+					otherMode = ctrl.activeMode
+				}
+				active := ctrl.activeMode == "autoresearch" || (ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened)
+				if !active && otherMode == "" {
+					ctrl.autoresearchPlanning = true
+					ctrl.autoresearchPlanGoal = initialIdea
+				}
+				ui := ctrl.lastUI
+				ctrl.mu.Unlock()
+				if otherMode != "" {
+					msg := fmt.Sprintf("/autoresearch plan cannot run while /%s is active; stop it first", otherMode)
+					if ui != nil {
+						ui.Notify(msg, "warning")
+					}
+					return errors.New(msg)
+				}
+				if active {
+					const msg = "/autoresearch plan cannot run while /autoresearch is active; use /autoresearch off first"
+					if ui != nil {
+						ui.Notify(msg, "warning")
+					}
+					return errors.New(msg)
+				}
+				pi.SendUserMessage(autoresearchPlanMessage(initialIdea), nil)
 				return nil
 			case "empty":
 				// OMP empty-arg route (index.ts:150-153): off if on, else

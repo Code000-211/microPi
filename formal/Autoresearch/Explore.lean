@@ -72,8 +72,8 @@ def successors (s : State) (e : Event) : List State :=
       if runExperimentGuard s runId then [runExperimentEffect s runId] else []
   | .RunComplete runId exitCode parsedMetric =>
       if runCompleteGuard s runId then [runCompleteEffect s runId exitCode parsedMetric] else []
-  | .LogExperiment runId status justification =>
-      if logExperimentGuard s runId status justification then [logExperimentEffect s runId status] else []
+  | .LogExperiment runId status justification judgeApproved =>
+      if logExperimentGuard s runId status justification judgeApproved then [logExperimentEffect s runId status] else []
   | .UpdateNotes body =>
       if updateNotesGuard s then [updateNotesEffect s body] else []
   | .ContinueLoop =>
@@ -219,9 +219,9 @@ theorem successors_sound {s s' : State} {e : Event} (h : s' ∈ successors s e) 
     by_cases hg : runCompleteGuard s runId = true
     · simp [hg] at h; exact ⟨hg, h⟩
     · simp [neTrue_eq_false hg] at h
-  | LogExperiment runId status justification =>
+  | LogExperiment runId status justification judgeApproved =>
     simp only [successors] at h
-    by_cases hg : logExperimentGuard s runId status justification = true
+    by_cases hg : logExperimentGuard s runId status justification judgeApproved = true
     · simp [hg] at h; exact ⟨hg, h⟩
     · simp [neTrue_eq_false hg] at h
   | UpdateNotes body =>

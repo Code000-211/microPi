@@ -309,7 +309,7 @@ theorem keepRunsClean_of_step {s s' : State} {e : Event} (h : step s e s')
         rw [← hrx, hsel] at hst hkeep
         rw [← hrx, hsel]
         exact hk x hx hst hkeep
-  | LogExperiment runId status justification =>
+  | LogExperiment runId status justification judgeApproved =>
       obtain ⟨hg, rfl⟩ := h
       obtain ⟨r0, hr0, _⟩ := logExperimentGuard_findRun hg
       intro r hrM hst hkeep
@@ -335,7 +335,7 @@ theorem keepRunsClean_of_step {s s' : State} {e : Event} (h : step s e s')
         rw [← hrx, hsel] at hkeep
         rw [← hrx, hsel]
         have hstatus : status = .keep := by simpa using hkeep
-        have hguard : logExperimentGuard s runId .keep justification = true := by
+        have hguard : logExperimentGuard s runId .keep justification judgeApproved = true := by
           rw [← hstatus]; exact hg
         obtain ⟨r1, hr1, _, _, hexit, hmet⟩ := logExperimentGuard_keep_clean hguard
         -- The guard's run `r1` and the effect's run `r0` are the same record.
@@ -412,16 +412,16 @@ This is the provable form of AR-CAP-BOUNDED. The unconditional count bound
 smaller cap (`init-experiment.ts:105-112` re-supply path) and preserves count 2
 under cap 1. -/
 def logGateHolds (s : State) : Prop :=
-  (∀ (runId : String) (status : LogStatus) (j : Option String) (cap : Nat),
-      logExperimentGuard s runId status j = true → s.maxIterations = some cap →
+  (∀ (runId : String) (status : LogStatus) (j : Option String) (ja : Bool) (cap : Nat),
+      logExperimentGuard s runId status j ja = true → s.maxIterations = some cap →
         segmentLoggedCount s < cap) ∧
-  (∀ (runId : String) (status : LogStatus) (j : Option String),
-      logExperimentGuard s runId status j = true →
+  (∀ (runId : String) (status : LogStatus) (j : Option String) (ja : Bool),
+      logExperimentGuard s runId status j ja = true →
         ∃ r, findRun s runId = some r ∧ r.stage = .Completed ∧ r.segment = s.segment)
 
 theorem logGateHolds_of_state (s : State) : logGateHolds s :=
-  ⟨fun _ _ _ _cap hg hmax => logExperimentGuard_cap hg hmax,
-   fun _ _ _ hg => logExperimentGuard_findRun hg⟩
+  ⟨fun _ _ _ _ _cap hg hmax => logExperimentGuard_cap hg hmax,
+   fun _ _ _ _ hg => logExperimentGuard_findRun hg⟩
 
 /-- **AR-CAP-BOUNDED (log-gate form).** The log-gate property holds at every state
 reachable along any trace.
@@ -480,7 +480,7 @@ theorem AR_RESUME_ARMED {a b : State} (h : StepStar a b) :
          (∃ dir cap, e = .InitExperiment dir cap) ∨
          (∃ runId, e = .RunExperiment runId) ∨
          (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-         (∃ runId st j, e = .LogExperiment runId st j) ∨
+         (∃ runId st j ja, e = .LogExperiment runId st j ja) ∨
          (∃ body, e = .UpdateNotes body))) := by
   constructor
   · intro s hs
@@ -512,7 +512,7 @@ example : ∃ (t₁ t₂ : State) (e : Event),
      (∃ dir cap, e = .InitExperiment dir cap) ∨
      (∃ runId, e = .RunExperiment runId) ∨
      (∃ runId ec pm, e = .RunComplete runId ec pm) ∨
-     (∃ runId st j, e = .LogExperiment runId st j) ∨
+     (∃ runId st j ja, e = .LogExperiment runId st j ja) ∨
      (∃ body, e = .UpdateNotes body)) :=
   (AR_RESUME_ARMED traceHappyInit).2 (by decide) (by decide)
 #eval happyS2.armedResume
@@ -675,7 +675,7 @@ theorem AR_BRANCH_SCOPED_CLEAR {a b : State} {target other : String}
           | RunComplete runId ec pm =>
               obtain ⟨_, rfl⟩ := h₁
               exact hx
-          | LogExperiment runId status =>
+          | LogExperiment runId status justification judgeApproved =>
               obtain ⟨_, rfl⟩ := h₁
               exact hx
           | UpdateNotes text =>
@@ -727,7 +727,7 @@ theorem AR_BRANCH_SCOPED_CLEAR {a b : State} {target other : String}
           | RunComplete runId ec pm =>
               obtain ⟨_, rfl⟩ := h₁
               exact ho
-          | LogExperiment runId status =>
+          | LogExperiment runId status justification judgeApproved =>
               obtain ⟨_, rfl⟩ := h₁
               exact ho
           | UpdateNotes text =>
@@ -916,8 +916,8 @@ OMP anchor: plan note 17 (L2 keep-gate justification fragment); `keepJustificati
 Strategy: unfold the guard chain to the keep conjunct, reduce `.keep != .keep` to
 `false`, read `keepJustificationOK s r j = true`, and case-split on `bestMetric s`
 and `r.parsedMetric` (the latter is `some` by the clean-record conjunct). -/ 
-theorem AR_KEEP_JUSTIFIED {s : State} {runId : String} {j : Option String}
-    (h : logExperimentGuard s runId .keep j = true) :
+theorem AR_KEEP_JUSTIFIED {s : State} {runId : String} {j : Option String} {ja : Bool}
+    (h : logExperimentGuard s runId .keep j ja = true) :
     ∃ r m, findRun s runId = some r ∧ r.parsedMetric = some m ∧
       (bestMetric s = none ∨
        (∃ b, bestMetric s = some b ∧ metricImproves s.metricDirection b m = true) ∨
@@ -931,15 +931,17 @@ theorem AR_KEEP_JUSTIFIED {s : State} {runId : String} {j : Option String}
   obtain ⟨h2, _⟩ := h1
   rw [Bool.and_eq_true] at h2
   obtain ⟨_, hkeep⟩ := h2
-  -- hkeep : (.keep != .keep || ((r.exitCode == some 0 && r.parsedMetric != none) &&
-  --          keepJustificationOK s r j)) = true
+  -- hkeep : (.keep != .keep || (((r.exitCode == some 0 && r.parsedMetric != none) &&
+  --          keepJustificationOK s r j) && ja)) = true
   have hfalse : (LogStatus.keep != LogStatus.keep) = false := by decide
-  have hred : ((r.exitCode == some 0 && r.parsedMetric != none) &&
-      keepJustificationOK s r j) = true := by
+  have hred : (((r.exitCode == some 0 && r.parsedMetric != none) &&
+      keepJustificationOK s r j) && ja) = true := by
     simp only [hfalse, Bool.false_or] at hkeep
     exact hkeep
   rw [Bool.and_eq_true] at hred
-  obtain ⟨hclean, hjust⟩ := hred
+  obtain ⟨hred', _⟩ := hred
+  rw [Bool.and_eq_true] at hred'
+  obtain ⟨hclean, hjust⟩ := hred'
   -- hclean : (r.exitCode == some 0 && r.parsedMetric != none) = true
   -- hjust  : keepJustificationOK s r j = true
   have hmet : r.parsedMetric ≠ none := by
@@ -1003,7 +1005,7 @@ theorem AR_PLATEAU_LEDGER_LOCAL {s s' : State} {e : Event} (h : step s e s')
     (hv : runsInCurrentSegment s) (hd : noDupRunIds s) :
     match e with
     | .NewSegment _ => plateauStreak s' = 0
-    | .LogExperiment runId status _ =>
+    | .LogExperiment runId status _ _ =>
       ∃ r0 as bs, s.runs = as ++ r0 :: bs ∧ findRun s runId = some r0 ∧
         r0.stage = .Completed ∧ r0.segment = s.segment ∧
         plateauStreak s' =
@@ -1088,7 +1090,7 @@ theorem AR_PLATEAU_LEDGER_LOCAL {s s' : State} {e : Event} (h : step s e s')
       rw [hruns, hsg, hsplit, List.map_append, List.map_cons, has_map, hr0, hbs_map]
       simp [List.filter_append, hcomp, hcomp0]
     exact hQ
-  | LogExperiment runId status justification =>
+  | LogExperiment runId status justification judgeApproved =>
     obtain ⟨hg, rfl⟩ := h
     obtain ⟨r0, hr, hrstage, hrseg⟩ := logExperimentGuard_findRun hg
     obtain ⟨hrp, as, bs, hsplit, hno⟩ := List.find?_eq_some_iff_append.mp hr

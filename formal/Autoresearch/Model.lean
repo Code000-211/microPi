@@ -537,6 +537,7 @@ inductive Event where
   hook). -/
   | LogExperiment (runId : String) (status : LogStatus)
       (justification : Option String := none)
+      (judgeApproved : Bool := true)
   /-- `update_notes`: replace the notes body (tools/update-notes.ts:10-90;
   the append_idea-under-## Ideas variant is plumbing, note 15). Notes are
   replayed every iteration (prompt content elided). -/
@@ -615,7 +616,7 @@ a cap is set, the segment's logged count is below it. The run must belong to
 the CURRENT segment (iteration 2): the cap counts the current segment's logged
 runs, so logging an old-segment run would bypass that segment's cap. -/
 def logExperimentGuard (s : State) (runId : String) (status : LogStatus)
-    (justification : Option String := none) : Bool :=
+    (justification : Option String := none) (judgeApproved : Bool := true) : Bool :=
   s.sessionOpened &&
     (match findRun s runId with
      | none => false
@@ -623,8 +624,9 @@ def logExperimentGuard (s : State) (runId : String) (status : LogStatus)
          r.stage == .Completed &&
          r.segment == s.segment &&
          (status != .keep ||
-           ((r.exitCode == some 0 && r.parsedMetric != none) &&
-            keepJustificationOK s r justification)) &&
+           (((r.exitCode == some 0 && r.parsedMetric != none) &&
+             keepJustificationOK s r justification) &&
+            judgeApproved)) &&
          (match s.maxIterations with
           | none => true
           | some cap => segmentLoggedCount s < cap))
@@ -775,8 +777,8 @@ def stepCase (s : State) (e : Event) (s' : State) : Prop :=
   | .RunComplete runId exitCode parsedMetric =>
       (runCompleteGuard s runId = true) ∧
         s' = runCompleteEffect s runId exitCode parsedMetric
-  | .LogExperiment runId status justification =>
-      (logExperimentGuard s runId status justification = true) ∧
+  | .LogExperiment runId status justification judgeApproved =>
+      (logExperimentGuard s runId status justification judgeApproved = true) ∧
         s' = logExperimentEffect s runId status
   | .UpdateNotes body =>
       (updateNotesGuard s = true) ∧ s' = updateNotesEffect s body
@@ -958,6 +960,17 @@ blocked without a justification — pins the strictness of `metricImproves`. -/
 example : ¬ step justS12 (.LogExperiment "r4" .keep none)
     (logExperimentEffect justS12 "r4" .keep) :=
   fun h => absurd h.1 (by decide)
+
+/-! ### Keep-judge gate (event-local `judgeApproved`): `keep` with
+`judgeApproved = false` is blocked even when clean and otherwise justified,
+while `discard` with `judgeApproved = false` passes. -/
+
+example : ¬ step justS3 (.LogExperiment "r1" .keep none false)
+    (logExperimentEffect justS3 "r1" .keep) :=
+  fun h => absurd h.1 (by decide)
+example : step justS3 (.LogExperiment "r1" .discard none false)
+    (logExperimentEffect justS3 "r1" .discard) :=
+  ⟨by decide, rfl⟩
 
 /-! ### Double-pending block (AR-ONE-PENDING, note 3, D1 hardening): a second
 run while one is Pending is rejected; once the first completes, a new run may

@@ -314,6 +314,13 @@ func Factory() extension.ExtensionFactory {
 			}
 			h, err := stateFor(sess).handleFor(sess.CWD())
 			if err != nil {
+				if extCtx := extension.FromContext(ctx); extCtx != nil {
+					if hasUI, _ := extCtx.HasUI(); hasUI {
+						if ui, uiErr := extCtx.UI(); uiErr == nil && ui != nil {
+							ui.Notify("memory auto-recall failed: "+err.Error(), "warning")
+						}
+					}
+				}
 				return extension.BeforeAgentStartEventResult{}, nil
 			}
 			repoRoot := ""
@@ -327,14 +334,24 @@ func Factory() extension.ExtensionFactory {
 				IncludeSystem: settings.IncludeSystemInRecall,
 				RepoRoot:      repoRoot,
 			})
-			if err != nil || len(res.Hits) == 0 || res.FencedBlock == "" {
+			if err != nil {
+				if extCtx := extension.FromContext(ctx); extCtx != nil {
+					if hasUI, _ := extCtx.HasUI(); hasUI {
+						if ui, uiErr := extCtx.UI(); uiErr == nil && ui != nil {
+							ui.Notify("memory auto-recall failed: "+err.Error(), "warning")
+						}
+					}
+				}
+				return extension.BeforeAgentStartEventResult{}, nil
+			}
+			if len(res.Hits) == 0 || res.FencedBlock == "" {
 				return extension.BeforeAgentStartEventResult{}, nil
 			}
 			return extension.BeforeAgentStartEventResult{
 				Message: &extension.CustomMessageRef{
 					CustomType: recallCustomType,
 					Content:    res.FencedBlock,
-					Display:    false,
+					Display:    true,
 				},
 			}, nil
 		})

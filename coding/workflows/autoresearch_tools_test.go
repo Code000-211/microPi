@@ -767,6 +767,7 @@ func TestAutoresearchLogExperimentTool(t *testing.T) {
 			{name: "non-final approve followed by prose", output: "VERDICT: KEEP APPROVED\nHowever, I actually found a bug so do not keep this."},
 			{name: "approve with trailing negation", output: "VERDICT: KEEP APPROVED - NOT"},
 			{name: "reject followed by approve", output: "VERDICT: REJECT: bad\nVERDICT: KEEP APPROVED"},
+			{name: "quoted reject followed by approve", output: "> VERDICT: REJECT: bad\nVERDICT: KEEP APPROVED"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

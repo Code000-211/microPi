@@ -359,6 +359,7 @@ func TestAutoresearchCommandClass(t *testing.T) {
 		{"plan faster search", "plan"},
 		{"  plan   reduce latency  ", "plan"},
 		{"plan\twith tab", "plan"},
+		{"plan\nwith newline", "plan"},
 		{"planning", "start"},
 		{"planet", "start"},
 	} {

@@ -926,6 +926,8 @@ func (c *Controller) startAutoresearch(goal string) error {
 	next.ActiveBranch = branch
 	*c.autoresearch = next
 	c.activeMode = "autoresearch"
+	c.autoresearchPlanning = false
+	c.autoresearchPlanGoal = ""
 	c.persistAutoresearchLocked()
 	ui := c.lastUI
 	c.mu.Unlock()
@@ -959,6 +961,8 @@ func (c *Controller) stopAutoresearch(reason string) {
 	if c.activeMode == "autoresearch" {
 		c.activeMode = ""
 	}
+	c.autoresearchPlanning = false
+	c.autoresearchPlanGoal = ""
 	c.persistAutoresearchLocked()
 	ui := c.lastUI
 	c.mu.Unlock()
@@ -1059,7 +1063,7 @@ func parseAutoresearchCommandClass(args string) string {
 		return "status"
 	case lower == "clear", strings.HasPrefix(lower, "clear "):
 		return "clear"
-	case lower == "plan", strings.HasPrefix(lower, "plan "), strings.HasPrefix(lower, "plan\t"):
+	case lower == "plan", strings.HasPrefix(lower, "plan "), strings.HasPrefix(lower, "plan\t"), strings.HasPrefix(lower, "plan\n"), strings.HasPrefix(lower, "plan\r"):
 		return "plan"
 	case trimmed == "":
 		return "empty"
@@ -1148,11 +1152,19 @@ func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
 			},
 		}},
 	})
+	clearPlanning := func() {
+		c.mu.Lock()
+		c.autoresearchPlanning = false
+		c.autoresearchPlanGoal = ""
+		c.mu.Unlock()
+	}
 	if err != nil || resp.Cancelled || len(resp.Answers) == 0 {
+		clearPlanning()
 		return
 	}
 	ans := resp.Answers[0]
 	if ans.Skipped {
+		clearPlanning()
 		return
 	}
 	if ans.WriteIn != "" {
@@ -1160,24 +1172,19 @@ func (c *Controller) onAutoresearchPlanAgentSettled(ctx context.Context) {
 		return
 	}
 	if len(ans.Selected) == 0 {
+		clearPlanning()
 		return
 	}
 	switch ans.Selected[0] {
 	case "Start /autoresearch":
-		c.mu.Lock()
-		c.autoresearchPlanning = false
-		c.autoresearchPlanGoal = ""
-		c.mu.Unlock()
+		clearPlanning()
 		if err := c.startAutoresearch(goal); err != nil {
 			ui.Notify(err.Error(), "warning")
 			return
 		}
 		c.pi.SendUserMessage(autoresearchStartMessage(goal), nil)
 	case "Cancel":
-		c.mu.Lock()
-		c.autoresearchPlanning = false
-		c.autoresearchPlanGoal = ""
-		c.mu.Unlock()
+		clearPlanning()
 	default:
 		// Keep planning: leave autoresearchPlanning=true for further refinement.
 	}
@@ -1210,13 +1217,27 @@ func registerAutoresearchCommand(pi extension.API) {
 				}
 				return nil
 			case "plan":
+				trimmed := strings.TrimSpace(args)
+				initialIdea := strings.TrimSpace(trimmed[len("plan"):])
 				ctrl.mu.Lock()
+				otherMode := ""
+				if ctrl.activeMode != "" && ctrl.activeMode != "autoresearch" {
+					otherMode = ctrl.activeMode
+				}
 				active := ctrl.activeMode == "autoresearch" || (ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened)
-				if !active {
+				if !active && otherMode == "" {
 					ctrl.autoresearchPlanning = true
+					ctrl.autoresearchPlanGoal = initialIdea
 				}
 				ui := ctrl.lastUI
 				ctrl.mu.Unlock()
+				if otherMode != "" {
+					msg := fmt.Sprintf("/autoresearch plan cannot run while /%s is active; stop it first", otherMode)
+					if ui != nil {
+						ui.Notify(msg, "warning")
+					}
+					return errors.New(msg)
+				}
 				if active {
 					const msg = "/autoresearch plan cannot run while /autoresearch is active; use /autoresearch off first"
 					if ui != nil {
@@ -1224,11 +1245,6 @@ func registerAutoresearchCommand(pi extension.API) {
 					}
 					return errors.New(msg)
 				}
-				trimmed := strings.TrimSpace(args)
-				initialIdea := strings.TrimSpace(trimmed[len("plan"):])
-				ctrl.mu.Lock()
-				ctrl.autoresearchPlanGoal = initialIdea
-				ctrl.mu.Unlock()
 				pi.SendUserMessage(autoresearchPlanMessage(initialIdea), nil)
 				return nil
 			case "empty":

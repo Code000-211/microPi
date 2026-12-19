@@ -78,6 +78,11 @@ func TestChildTurnReportWakesSubagentParentScopedWait(t *testing.T) {
 		resCh <- waitRes{o, e}
 	}()
 	for !hub.HasWaiters() {
+		// If the child turn completed before the waiter goroutine parked, WaitAndTakeUnreportedScoped
+		// may already have claimed the report and returned without leaving a registered waiter.
+		if len(resCh) > 0 {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("orchestrator scoped waiter never registered")
 		}

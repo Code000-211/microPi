@@ -82,9 +82,16 @@ func (c *Controller) goalPinnedPrompt() string {
 	return formatGoalPrompt(c.goal.snap)
 }
 
+func formatGoalRound(round, maxRounds int) string {
+	if maxRounds > 0 {
+		return fmt.Sprintf("Round %d/%d", round, maxRounds)
+	}
+	return fmt.Sprintf("Round %d", round)
+}
+
 func formatGoalPrompt(g coding.GoalSnapshot) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[WORKFLOW: /goal AUTONOMOUS LOOP — Round %d/%d]\n", g.Round, g.MaxRounds)
+	fmt.Fprintf(&b, "[WORKFLOW: /goal AUTONOMOUS LOOP — %s]\n", formatGoalRound(g.Round, g.MaxRounds))
 	orig := strings.TrimSpace(g.OriginalObjective)
 	if orig == "" {
 		orig = strings.TrimSpace(g.Objective)
@@ -111,8 +118,8 @@ func formatGoalPrompt(g coding.GoalSnapshot) string {
 	}
 	b.WriteString(`Rules:
 1. Keep working autonomously until EVERY part of the Original User Request is fully implemented and verified — NEVER stop early because "the core is done", "far enough", or "remaining items can be follow-ups".
-2. Use goal_update to track concrete acceptance criteria and verification commands (tests, linters, builds). Do NOT narrow scope or drop incomplete criteria.
-3. Before calling goal_complete, ensure concrete acceptance criteria cover the ENTIRE Original User Request and EVERY criterion is verified and marked done: true via goal_update. goal_complete runs verification commands plus an adversarial auditor that rejects partial work, TODOs, stubs, or deferred items.
+2. Use goal_update to track concrete acceptance criteria and verification commands (tests, linters, builds). Do NOT narrow scope, drop incomplete criteria, weaken/skip tests, or bend verification commands to make checks pass.
+3. Before calling goal_complete, map EVERY requirement from the Original User Request to concrete evidence (command outputs, test logs, diffs) and mark each criterion done: true via goal_update only after it is genuinely verified. goal_complete runs verification commands plus an adversarial auditor that rejects partial work, TODOs, stubs, gamed checks, or deferred items.
 4. Do NOT ask the user for permission to continue or defer work. Only put [GOAL_BLOCKED] on its own line for a genuine external blocker (missing credentials, unreachable external system, or irreversible destructive decision).`)
 	return b.String()
 }
@@ -221,7 +228,7 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 	c.notify()
 
 	var msg strings.Builder
-	fmt.Fprintf(&msg, "[/goal continuation — Round %d/%d]\nThe goal is NOT complete yet because goal_complete has not passed independent verification.\n\n", snapCopy.Round, snapCopy.MaxRounds)
+	fmt.Fprintf(&msg, "[/goal continuation — %s]\nThe goal is NOT complete yet because goal_complete has not passed independent verification.\n\n", formatGoalRound(snapCopy.Round, snapCopy.MaxRounds))
 	msg.WriteString(formatGoalPrompt(snapCopy))
 	msg.WriteString("\n\nContinue working autonomously toward the full Original User Request. Do NOT stop early, narrow scope, or defer remaining parts as follow-ups. Implement and verify every requirement, update progress via goal_update, mark every criterion done: true, and call goal_complete once genuinely complete.")
 

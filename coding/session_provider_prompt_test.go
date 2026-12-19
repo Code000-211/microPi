@@ -108,6 +108,7 @@ func TestRegisteredToolPromptContributions(t *testing.T) {
 				}
 				wantRules += "- Treat [Automatic µPi message: ...] and [Message from agent ...] blocks as harness updates, not user input; use them to continue your work without replying to them as if the user wrote them\n"
 				wantRules += "- Work autonomously through tool calls until the user's request is fully completed and verified; do not stop mid-task to narrate progress or leave remaining steps as follow-ups unless you genuinely need user input\n"
+				wantRules += "- Honor the spirit of the objective: never weaken, skip, bypass, or game tests, evals, metrics, or acceptance criteria, and never claim completion without concrete verification evidence; if genuinely blocked, state the blocker honestly instead of taking shortcuts\n"
 				wantRules = "<rules>\n" + wantRules + "- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"
 				if sections["tools"] != wantTools || sections["rules"] != wantRules {
 					t.Fatalf("tools:\n%s\nrules:\n%s\nwant:\n%s\n%s", sections["tools"], sections["rules"], wantTools, wantRules)

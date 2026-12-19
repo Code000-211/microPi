@@ -889,8 +889,8 @@ func TestAuditTier1_WorkflowsModeGatedToolSchemas(t *testing.T) {
 		if auditIsSubagentRequest(req, "") {
 			return auditTextTurn("SUB_ACK")
 		}
-		// Include [GOAL_BLOCKED] so /goal settles cleanly after 1 round without looping.
-		return auditTextTurn("Checking goal tools. [GOAL_BLOCKED]")
+		// Put [GOAL_BLOCKED] on its own line so /goal settles cleanly after 1 round without looping.
+		return auditTextTurn("Checking goal tools.\n[GOAL_BLOCKED]")
 	})
 	if err := sess.Prompt("/goal build feature"); err != nil {
 		t.Fatalf("/goal prompt: %v", err)

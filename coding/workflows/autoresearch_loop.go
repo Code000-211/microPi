@@ -141,18 +141,16 @@ func (c *Controller) onAutoresearchBeforeSettle(ctx context.Context, evt *extens
 		return quiet()
 	}
 
-	// Stop 1 pause, Stop 4 quiet, stale arm (note 9) and the nudge cap (note
-	// 10) all land here: the mode stays on, nothing is consumed, no resume is
-	// sent. In particular at the nudge cap the mode stays on but no further
-	// continuation fires (the anchor table's nudge-cap stop).
-	if !continueLoopGuard(st) {
+	// Stop 1 pause, Stop 4 quiet, stale arm (note 9) and an optional configured
+	// nudge cap (default 0 = unbounded in the live loop) all land here.
+	maxNudges := c.config().Autoresearch.MaxNudges
+	if !continueLoopGuardWithCap(st, maxNudges) {
 		c.mu.Unlock()
 		return quiet()
 	}
 
 	// Continue: consume the arm (one resume per arming, note 9) and bump the
-	// nudge counter (note 10; AR-NUDGE-BOUNDED holds because the guard
-	// requires NudgeCount < maxAutoresearchNudges).
+	// nudge counter.
 	nudgeNum := st.NudgeCount + 1
 	st = continueLoopEffect(st)
 	c.autoresearch = &st
@@ -165,7 +163,7 @@ func (c *Controller) onAutoresearchBeforeSettle(ctx context.Context, evt *extens
 	drafts = append(drafts, extension.SessionBoundaryDraft{
 		Type:       extension.SessionBoundaryDraftCustomMessage,
 		CustomType: autoresearchContinueCustomType,
-		Content:    autoresearchContinueNudge(&st, nudgeNum),
+		Content:    autoresearchContinueNudge(&st, nudgeNum, maxNudges),
 		Display:    false,
 	})
 	return extension.AgentBeforeSettleEventResult{
@@ -178,7 +176,7 @@ func (c *Controller) onAutoresearchBeforeSettle(ctx context.Context, evt *extens
 // facts the agent needs to pick the next iteration up, plus the researcher
 // doctrine clause (G3). Prompt content is deliberately elided in the model
 // (note 15) — the doctrine lives Go/doc-side only, never in the state.
-func autoresearchContinueNudge(st *AutoresearchState, nudgeNum int) string {
+func autoresearchContinueNudge(st *AutoresearchState, nudgeNum, maxNudges int) string {
 	capStr := "none"
 	if st.MaxIterations != nil {
 		capStr = strconv.Itoa(*st.MaxIterations)
@@ -203,7 +201,11 @@ func autoresearchContinueNudge(st *AutoresearchState, nudgeNum int) string {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[/autoresearch continuation — nudge %d/%d]\n", nudgeNum, maxAutoresearchNudges)
+	if maxNudges > 0 {
+		fmt.Fprintf(&b, "[/autoresearch continuation — nudge %d/%d]\n", nudgeNum, maxNudges)
+	} else {
+		fmt.Fprintf(&b, "[/autoresearch continuation — nudge %d]\n", nudgeNum)
+	}
 	b.WriteString("The loop was armed by tool activity, but the run settled without continuing the experiment loop.\n")
 	fmt.Fprintf(&b, "Goal: %s\nBranch: %s | Segment: %d | Iteration cap: %s | Baseline: %s\n",
 		st.Goal, branch, st.Segment, capStr, baseline)

@@ -140,6 +140,17 @@ func Factory() extension.ExtensionFactory {
 			return nil
 		})
 
+		pi.OnMessageUpdate(func(ctx context.Context, evt extension.MessageUpdateEvent) error {
+			n := assistantDeltaBytes(evt.AssistantMessageEvent)
+			if n <= 0 {
+				return nil
+			}
+			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
+				ctrl.recordPigDelta(n)
+			}
+			return nil
+		})
+
 		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
 			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
 				ctrl.stopPigWidget()

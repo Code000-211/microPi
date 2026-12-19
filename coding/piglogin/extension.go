@@ -23,7 +23,7 @@ const Name = "pig-login"
 // active sprite's head, so an extension replaces it with setHeader exactly as in Pi. `/sprite preview` shows a sprite's
 // full art, the wordmark and the pig, in an overlay until a key is pressed.
 func Extension(pi extension.API) error {
-	pi.RegisterCommand("sprite", extension.CommandOptions{Description: "Select the PiG login sprite.", Handler: selectSprite})
+	pi.RegisterCommand("sprite", extension.CommandOptions{Description: "Select the PiG login sprite.", Group: "Model", Handler: selectSprite})
 	return nil
 }
 

@@ -4302,6 +4302,7 @@ func (h *Host) buildExtension(me *managedExt, reg *RegisterPayload) *extension.E
 		registered := extension.RegisteredCommand{
 			Name:        cmd.Name,
 			Description: cmd.Description,
+			Group:       cmd.Group,
 			SourceInfo:  ext.SourceInfo,
 			Handler:     h.makeCommandHandler(me, cmd.Name),
 		}

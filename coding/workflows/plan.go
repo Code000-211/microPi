@@ -449,6 +449,7 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 func registerPlanCommand(pi extension.API) {
 	pi.RegisterCommand("plan", extension.CommandOptions{
 		Description: "Strict read-only planning mode with persisted plan artifact and approval gate (/plan [task|status|approve|exit])",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {

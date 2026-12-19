@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension/extensiontest"
 	"github.com/MichaelKinsy/PiG/internal/speccov"
 	"github.com/MichaelKinsy/PiG/internal/specsexp"
 )
@@ -44,7 +45,7 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 	speccov.SatisfiesLeanClaim(t, "AR-ONE-PENDING:b7b8d0195912")
 	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
 	speccov.SatisfiesLeanClaim(t, "AR-KEEP-CLEAN:bf01a2b43c52")
-	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:d3e834e629ce")
+	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:d5793af8f9b5")
 	speccov.SatisfiesLeanClaim(t, "AR-NUDGE-BOUNDED:06a819cff7d3")
 	speccov.SatisfiesLeanClaim(t, "AR-MODE-EXCLUSIVITY-START:cd3d7c54a5e1")
 	speccov.SatisfiesLeanClaim(t, "AR-BRANCH-SCOPED-CLEAR:bb0aab0e56a8")
@@ -88,12 +89,12 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		forced.SessionOpened = true
 		forced = runExperimentEffect(forced, "r3")
 		forced = runCompleteEffect(forced, "r3", 0, arIntPtr(8))
-		if logExperimentGuard(forced, "r3", AutoresearchDiscard, nil) {
+		if logExperimentGuard(forced, "r3", AutoresearchDiscard, nil, true) {
 			t.Fatal("over-cap log must be blocked even with mode forced on")
 		}
 		// Cap re-supply (note 5): re-init without a cap clears it.
 		recapped := initExperimentEffect(forced, AutoresearchLower, nil)
-		if !logExperimentGuard(recapped, "r3", AutoresearchDiscard, nil) {
+		if !logExperimentGuard(recapped, "r3", AutoresearchDiscard, nil, true) {
 			t.Fatal("re-init without cap must lift the cap")
 		}
 	})
@@ -127,12 +128,12 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		s := runExperimentEffect(base, "r1")
 		s = runCompleteEffect(s, "r1", 0, arIntPtr(5))
 		s = newSegmentEffect(s, "base42") // r1 stays on segment 0, current segment is 1
-		if logExperimentGuard(s, "r1", AutoresearchDiscard, nil) {
+		if logExperimentGuard(s, "r1", AutoresearchDiscard, nil, true) {
 			t.Fatal("old-segment completed run must not pass the new segment's cap gate")
 		}
 		s = runExperimentEffect(s, "r2")
 		s = runCompleteEffect(s, "r2", 0, arIntPtr(4))
-		if !logExperimentGuard(s, "r2", AutoresearchDiscard, nil) {
+		if !logExperimentGuard(s, "r2", AutoresearchDiscard, nil, true) {
 			t.Fatal("same-segment run must log fine after NewSegment")
 		}
 	})
@@ -142,23 +143,23 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		// Dirty run: exit 1, no parsed metric (keepS3).
 		s = runExperimentEffect(s, "r1")
 		s = runCompleteEffect(s, "r1", 1, nil)
-		if logExperimentGuard(s, "r1", AutoresearchKeep, nil) {
+		if logExperimentGuard(s, "r1", AutoresearchKeep, nil, true) {
 			t.Fatal("keep on a dirty run must be blocked (D3 hardening)")
 		}
-		if !logExperimentGuard(s, "r1", AutoresearchCrash, nil) {
+		if !logExperimentGuard(s, "r1", AutoresearchCrash, nil, true) {
 			t.Fatal("crash on the same run must be accepted")
 		}
 		s = logExperimentEffect(s, "r1", AutoresearchCrash)
 		// Exit 0 but no parsed primary metric (keepS6): keep still blocked.
 		s = runExperimentEffect(s, "r2")
 		s = runCompleteEffect(s, "r2", 0, nil)
-		if logExperimentGuard(s, "r2", AutoresearchKeep, nil) {
+		if logExperimentGuard(s, "r2", AutoresearchKeep, nil, true) {
 			t.Fatal("keep without a parsed primary metric must be blocked")
 		}
 		// Clean run (keepS8): gate passes.
 		s = runExperimentEffect(s, "r3")
 		s = runCompleteEffect(s, "r3", 0, arIntPtr(5))
-		if !logExperimentGuard(s, "r3", AutoresearchKeep, nil) {
+		if !logExperimentGuard(s, "r3", AutoresearchKeep, nil, true) {
 			t.Fatal("clean run keep must pass the gate")
 		}
 	})
@@ -230,7 +231,7 @@ func TestAutoresearchGuardFixtures(t *testing.T) {
 		}
 		s = stopAutoresearchEffect(s)
 		if initExperimentGuard(s) || updateNotesGuard(s) || runExperimentGuard(s, "r9") ||
-			newSegmentGuard(s) || logExperimentGuard(s, "r9", AutoresearchKeep, nil) || continueLoopGuard(s) ||
+			newSegmentGuard(s) || logExperimentGuard(s, "r9", AutoresearchKeep, nil, true) || continueLoopGuard(s) ||
 			budgetExhaustedGuard(s) || stopAutoresearchGuard(s) {
 			t.Fatal("all mode-gated guards must be false with the mode off")
 		}
@@ -353,10 +354,105 @@ func TestAutoresearchCommandClass(t *testing.T) {
 		{"", "empty"},
 		{"   ", "empty"},
 		{"offside", "start"}, // not a keyword
+		{"plan", "plan"},
+		{"PLAN", "plan"},
+		{"plan faster search", "plan"},
+		{"  plan   reduce latency  ", "plan"},
+		{"plan\twith tab", "plan"},
+		{"plan\nwith newline", "plan"},
+		{"planning", "start"},
+		{"planet", "start"},
 	} {
 		if got := parseAutoresearchCommandClass(tc.args); got != tc.want {
 			t.Errorf("parseAutoresearchCommandClass(%q) = %q, want %q", tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestAutoresearchPlanMessage(t *testing.T) {
+	required := []string{
+		"Do NOT start /autoresearch yet.",
+		"ask_question",
+		"METRIC <name>=<value>",
+		"lower",
+		"higher",
+		"max_iterations",
+		"autoresearch/<slug>",
+		"autoresearch.sh",
+		"do NOT call `update_notes` during planning",
+		"Once `/autoresearch <goal>` is started, call `update_notes`",
+		"final confirmation",
+	}
+
+	emptyMsg := autoresearchPlanMessage("   ")
+	if strings.Contains(emptyMsg, "for: ") {
+		t.Fatalf("empty/whitespace idea should not include 'for: ': %q", emptyMsg)
+	}
+	for _, want := range required {
+		if !strings.Contains(emptyMsg, want) {
+			t.Fatalf("empty plan message missing %q:\n%s", want, emptyMsg)
+		}
+	}
+
+	withIdea := autoresearchPlanMessage("  Reduce Latency  ")
+	if !strings.Contains(withIdea, "for: Reduce Latency") {
+		t.Fatalf("plan message with idea missing trimmed 'for: Reduce Latency': %q", withIdea)
+	}
+	for _, want := range required {
+		if !strings.Contains(withIdea, want) {
+			t.Fatalf("plan message with idea missing %q:\n%s", want, withIdea)
+		}
+	}
+}
+
+func TestAutoresearchCommandPlanDispatch(t *testing.T) {
+	_, ctx, ctrl := autoresearchToolSetup(t, "")
+	pi := extensiontest.NewFake()
+	registerAutoresearchCommand(pi)
+
+	if len(pi.RegisterCommandCalls) != 1 || pi.RegisterCommandCalls[0].Name != "autoresearch" {
+		t.Fatalf("expected autoresearch command registration, got %+v", pi.RegisterCommandCalls)
+	}
+	cmd := pi.RegisterCommandCalls[0]
+	if !strings.Contains(cmd.Options.Description, "plan") {
+		t.Fatalf("command description %q should mention plan", cmd.Options.Description)
+	}
+
+	if err := cmd.Options.Handler(ctx, "plan   Reduce Latency"); err != nil {
+		t.Fatalf("plan with idea failed: %v", err)
+	}
+	if err := cmd.Options.Handler(ctx, "PLAN"); err != nil {
+		t.Fatalf("bare PLAN failed: %v", err)
+	}
+	if len(pi.SendUserMessageCalls) != 2 {
+		t.Fatalf("SendUserMessageCalls = %d, want 2", len(pi.SendUserMessageCalls))
+	}
+	if got := pi.SendUserMessageCalls[0].Content; got != autoresearchPlanMessage("Reduce Latency") {
+		t.Fatalf("first SendUserMessage content = %q, want %q", got, autoresearchPlanMessage("Reduce Latency"))
+	}
+	if got := pi.SendUserMessageCalls[1].Content; got != autoresearchPlanMessage("") {
+		t.Fatalf("second SendUserMessage content = %q, want %q", got, autoresearchPlanMessage(""))
+	}
+
+	ctrl.mu.Lock()
+	activeMode := ctrl.activeMode
+	sessionOpened := ctrl.autoresearch != nil && ctrl.autoresearch.SessionOpened
+	ctrl.mu.Unlock()
+	if activeMode != "" || sessionOpened {
+		t.Fatalf("plan must not open autoresearch mode: activeMode=%q sessionOpened=%v", activeMode, sessionOpened)
+	}
+	if blocked, reason := ctrl.checkAutoresearchAskQuestionToolCall("ask_question"); blocked {
+		t.Fatalf("ask_question must remain unblocked during plan, got blocked: %q", reason)
+	}
+
+	if err := ctrl.startAutoresearch("minimize val_bpb"); err != nil {
+		t.Fatalf("startAutoresearch failed: %v", err)
+	}
+	if err := cmd.Options.Handler(ctx, "plan another idea"); err == nil {
+		t.Fatal("plan while autoresearch is active must return an error")
+	}
+	if len(pi.SendUserMessageCalls) != 2 {
+		t.Fatalf("SendUserMessageCalls = %d, want 2 (must not send when active)", len(pi.SendUserMessageCalls))
 	}
 }
 
@@ -635,7 +731,7 @@ func TestAutoresearchPlateauEscalation(t *testing.T) {
 	// construction). The non-terminal half of the plateau row and the
 	// escalation tool path are witnessed by TestAutoresearchBeforeSettleTable
 	// / TestAutoresearchEscalateTool and the fixture differential.
-	speccov.SatisfiesLeanClaim(t, "AR-PLATEAU-LEDGER_LOCAL:6d062813b599")
+	speccov.SatisfiesLeanClaim(t, "AR-PLATEAU-LEDGER_LOCAL:28dfe250a1cb")
 	speccov.SatisfiesLeanClaim(t, "AR-BEST-METRIC:64c015ef546e")
 	arLogged := func(id string, segment int, status AutoresearchLogStatus, metric *int) AutoresearchRun {
 		return AutoresearchRun{ID: id, Segment: segment, Stage: AutoresearchStageLogged, LogStatus: status, ParsedMetric: metric}
@@ -729,38 +825,38 @@ func TestAutoresearchPlateauEscalation(t *testing.T) {
 		// run with a parsed metric — nothing to improve on).
 		s := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchLower, Segment: 0}
 		s.Runs = []AutoresearchRun{completed("r1", 0, 5)}
-		if !logExperimentGuard(s, "r1", AutoresearchKeep, nil) {
+		if !logExperimentGuard(s, "r1", AutoresearchKeep, nil, true) {
 			t.Fatal("the first keep must pass without a justification")
 		}
 		// Lower direction: a TIE at the best (5) is not an improvement.
 		s2 := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchLower, Segment: 1}
 		s2.Runs = []AutoresearchRun{arLogged("r1", 0, AutoresearchKeep, lower(5)), completed("r2", 1, 5)}
-		if logExperimentGuard(s2, "r2", AutoresearchKeep, nil) {
+		if logExperimentGuard(s2, "r2", AutoresearchKeep, nil, true) {
 			t.Fatal("a tie at the best metric must be blocked without a justification")
 		}
-		if !logExperimentGuard(s2, "r2", AutoresearchKeep, arStr("tie at best, simpler code")) {
+		if !logExperimentGuard(s2, "r2", AutoresearchKeep, arStr("tie at best, simpler code"), true) {
 			t.Fatal("a tie WITH a justification must pass")
 		}
 		// some "" is present (Lean Option semantics: distinct from none).
-		if !logExperimentGuard(s2, "r2", AutoresearchKeep, arStr("")) {
+		if !logExperimentGuard(s2, "r2", AutoresearchKeep, arStr(""), true) {
 			t.Fatal(`some empty-string justification is present (Lean some "" semantics) and must pass`)
 		}
 		// Strict improvement passes without a justification.
 		s3 := s2
 		s3.Runs = append([]AutoresearchRun(nil), s2.Runs...)
 		s3.Runs[1] = completed("r2", 1, 4)
-		if !logExperimentGuard(s3, "r2", AutoresearchKeep, nil) {
+		if !logExperimentGuard(s3, "r2", AutoresearchKeep, nil, true) {
 			t.Fatal("a strict improvement (lower 4 < best 5) must pass without a justification")
 		}
 		// Higher direction: strictness folds the other way (best < m).
 		s4 := AutoresearchState{SessionOpened: true, MetricDirection: AutoresearchHigher, Segment: 0}
 		s4.Runs = []AutoresearchRun{arLogged("r1", 0, AutoresearchKeep, arIntPtr(7)),
 			{ID: "r2", Stage: AutoresearchStageCompleted, ExitCode: arIntPtr(0), ParsedMetric: arIntPtr(9)}}
-		if !logExperimentGuard(s4, "r2", AutoresearchKeep, nil) {
+		if !logExperimentGuard(s4, "r2", AutoresearchKeep, nil, true) {
 			t.Fatal("higher direction: 9 > best 7 must pass without a justification")
 		}
 		s4.Runs[1] = AutoresearchRun{ID: "r2", Stage: AutoresearchStageCompleted, ExitCode: arIntPtr(0), ParsedMetric: arIntPtr(7)}
-		if logExperimentGuard(s4, "r2", AutoresearchKeep, nil) {
+		if logExperimentGuard(s4, "r2", AutoresearchKeep, nil, true) {
 			t.Fatal("higher direction: a tie at best 7 must be blocked without a justification")
 		}
 		// bestMetric folds direction-aware over kept runs with parsed metrics.
@@ -825,5 +921,95 @@ func TestAutoresearchOracleKeywordWithoutValueErrors(t *testing.T) {
 	v, err := oracleArgOptString(specsexp.List{specsexp.Symbol("LogExperiment")}, "justification")
 	if v != nil || err != nil {
 		t.Fatalf("absent :justification must decode as nil/nil, got %v/%v", v, err)
+	}
+}
+
+// TestAutoresearchLogExperimentJudgeApproved guards the judgeApproved gate on
+// logExperimentGuard and the LogExperiment oracle step (:judgeApproved opt bool).
+func TestAutoresearchLogExperimentJudgeApproved(t *testing.T) {
+	st := AutoresearchState{
+		SessionOpened:   true,
+		MetricDirection: AutoresearchLower,
+		Segment:         0,
+		Runs: []AutoresearchRun{
+			{ID: "r0", Segment: 0, Stage: AutoresearchStageLogged, ExitCode: intPtr(0), ParsedMetric: intPtr(10), LogStatus: AutoresearchKeep},
+			{ID: "r1", Segment: 0, Stage: AutoresearchStageCompleted, ExitCode: intPtr(0), ParsedMetric: intPtr(5)},
+		},
+	}
+
+	// Clean, strictly improving, justified keep is still blocked when judgeApproved == false.
+	justification := "justified"
+	if logExperimentGuard(st, "r1", AutoresearchKeep, &justification, false) {
+		t.Fatal("keep must be blocked when judgeApproved is false even when clean, improving, and justified")
+	}
+	if !logExperimentGuard(st, "r1", AutoresearchKeep, nil, true) {
+		t.Fatal("keep must pass when judgeApproved is true on a clean improving run")
+	}
+
+	// Non-keep statuses are not blocked by judgeApproved == false.
+	for _, status := range []AutoresearchLogStatus{AutoresearchDiscard, AutoresearchCrash, AutoresearchChecksFailed} {
+		if !logExperimentGuard(st, "r1", status, nil, false) {
+			t.Fatalf("%s must be allowed when judgeApproved is false", status)
+		}
+	}
+
+	toState := specsexp.List{specsexp.Symbol("State")}
+
+	// Oracle: :judgeApproved false blocks keep and allows discard.
+	out, err := autoresearchOracleStep(st, specsexp.List{
+		specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"),
+		specsexp.Keyword("status"), specsexp.Symbol("keep"),
+		specsexp.Keyword("judgeApproved"), specsexp.Bool(false),
+	}, toState)
+	if err != nil {
+		t.Fatalf("oracle keep with :judgeApproved false unexpected error: %v", err)
+	}
+	if b, ok := out.(specsexp.Bool); !ok || bool(b) {
+		t.Fatalf("oracle keep with :judgeApproved false = %v, want Bool(false)", out)
+	}
+
+	out, err = autoresearchOracleStep(st, specsexp.List{
+		specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"),
+		specsexp.Keyword("status"), specsexp.Symbol("discard"),
+		specsexp.Keyword("judgeApproved"), specsexp.Bool(false),
+	}, toState)
+	if err != nil {
+		t.Fatalf("oracle discard with :judgeApproved false unexpected error: %v", err)
+	}
+	if head, ok := oracleTermHeadSymbol(out); !ok || head != "AutoresearchState" {
+		t.Fatalf("oracle discard with :judgeApproved false = %v, want AutoresearchState", out)
+	}
+
+	// Oracle: omitting :judgeApproved defaults to true (keep succeeds).
+	out, err = autoresearchOracleStep(st, specsexp.List{
+		specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"),
+		specsexp.Keyword("status"), specsexp.Symbol("keep"),
+	}, toState)
+	if err != nil {
+		t.Fatalf("oracle keep with omitted :judgeApproved unexpected error: %v", err)
+	}
+	if head, ok := oracleTermHeadSymbol(out); !ok || head != "AutoresearchState" {
+		t.Fatalf("oracle keep with omitted :judgeApproved = %v, want AutoresearchState", out)
+	}
+
+	// Oracle: dangling or non-bool :judgeApproved errors cleanly.
+	if _, err := autoresearchOracleStep(st, specsexp.List{
+		specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"),
+		specsexp.Keyword("status"), specsexp.Symbol("keep"),
+		specsexp.Keyword("judgeApproved"),
+	}, toState); err == nil || !strings.Contains(err.Error(), "has no value") {
+		t.Fatalf("dangling :judgeApproved must error with 'has no value', got %v", err)
+	}
+	if _, err := autoresearchOracleStep(st, specsexp.List{
+		specsexp.Symbol("LogExperiment"),
+		specsexp.Keyword("runId"), specsexp.String("r1"),
+		specsexp.Keyword("status"), specsexp.Symbol("keep"),
+		specsexp.Keyword("judgeApproved"), specsexp.String("false"),
+	}, toState); err == nil || !strings.Contains(err.Error(), "must be a boolean") {
+		t.Fatalf("non-bool :judgeApproved must error with 'must be a boolean', got %v", err)
 	}
 }

@@ -51,6 +51,7 @@ type Controller struct {
 	teamworkToolsOnce sync.Once
 	pigStop           context.CancelFunc
 	pigDone           chan struct{}
+	pigMeter          *tokMeter
 	lastUI            extension.UIContext
 	lastStatus        string
 	subscribers       map[int]func(coding.WorkflowSnapshot)

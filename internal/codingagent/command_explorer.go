@@ -525,12 +525,18 @@ func (c *CommandExplorerComponent) renderItemRow(item CommandExplorerItem, selec
 		} else {
 			leftStyled = t.Bold(leftPlain)
 		}
-	} else {
-		trimmedHint := leftPlain[len(cmdText):]
+	} else if strings.HasPrefix(leftPlain, cmdText) {
+		trimmedHint := strings.TrimPrefix(leftPlain, cmdText)
 		if selected {
 			leftStyled = t.Fg("accent", t.Bold(cmdText)) + t.Fg("muted", trimmedHint)
 		} else {
 			leftStyled = t.Bold(cmdText) + t.Fg("muted", trimmedHint)
+		}
+	} else {
+		if selected {
+			leftStyled = t.Fg("accent", t.Bold(leftPlain))
+		} else {
+			leftStyled = t.Bold(leftPlain)
 		}
 	}
 
@@ -543,9 +549,9 @@ func (c *CommandExplorerComponent) renderItemRow(item CommandExplorerItem, selec
 	row := pointer + leftStyled + strings.Repeat(" ", leftPad) + desc
 	if groupBadge != "" {
 		used := widthx.VisibleWidth(row)
-		gap := max(0, width-used-groupBadgeW+2)
-		if gap > 0 && used+gap+groupBadgeW-2 <= width {
-			row += strings.Repeat(" ", gap-2) + groupBadge
+		gap := width - used - groupBadgeW
+		if gap >= 0 {
+			row += strings.Repeat(" ", gap) + groupBadge
 		}
 	}
 	return row
@@ -645,8 +651,14 @@ func (m *InteractiveMode) collectCommandExplorerItems() []CommandExplorerItem {
 // openCommandExplorer opens the Mason-style slash command explorer modal.
 // µPi: triggered by typing `//` in an empty editor.
 func (m *InteractiveMode) openCommandExplorer() {
-	if m.commandExplorer != nil || m.tuiInst == nil {
+	if m.tuiInst == nil {
 		return
+	}
+	if m.commandExplorer != nil {
+		if m.tuiInst.ActiveOverlay() != nil {
+			return
+		}
+		m.commandExplorer = nil
 	}
 	var handle *tui.OverlayHandle
 	var explorer *CommandExplorerComponent

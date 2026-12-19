@@ -111,6 +111,25 @@ func TestCommandExplorerRenderWidthAndHeight(t *testing.T) {
 	if !strings.Contains(joined, "/new") || !strings.Contains(joined, "/model") {
 		t.Fatalf("rendered output missing commands:\n%s", joined)
 	}
+
+	// Regression: narrow width with a long custom group name must not panic on strings.Repeat.
+	longGroupItems := []CommandExplorerItem{
+		{Name: "custom", Group: strings.Repeat("g", 30), Description: "Long group"},
+	}
+	longC := NewCommandExplorerComponent(longGroupItems, CommandExplorerOptions{
+		Rows: func() int { return 10 },
+	})
+	for _, w := range []int{44, 45, 48, 52} {
+		out := longC.Render(w)
+		if len(out) != 10 {
+			t.Fatalf("width %d rendered %d lines, want 10", w, len(out))
+		}
+		for i, line := range out {
+			if vw := widthx.VisibleWidth(line); vw != w {
+				t.Fatalf("width %d line %d visible width = %d, want %d", w, i, vw, w)
+			}
+		}
+	}
 }
 
 func TestBuiltinSlashCommandsHaveGroups(t *testing.T) {

@@ -383,6 +383,29 @@ func HostForget(ctx context.Context, cwd, memoryID, reason string) error {
 	return nil
 }
 
+func containFileInCWD(cwd, path string) (string, bool) {
+	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(path) == "" {
+		return "", false
+	}
+	absRoot, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", false
+	}
+	full := path
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(absRoot, path)
+	}
+	absFull, err := filepath.Abs(full)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absFull)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return absFull, true
+}
+
 // HostAddHuman adds a verified persistent memory authored by a human to an explicit target ("project" or "system").
 func HostAddHuman(ctx context.Context, cwd string, in HostAddInput) (string, error) {
 	target := strings.ToLower(strings.TrimSpace(in.Target))
@@ -410,12 +433,10 @@ func HostAddHuman(ctx context.Context, cwd string, in HostAddInput) (string, err
 	hashes := map[string]string{}
 	if target == "project" {
 		for _, rel := range in.FilePaths {
-			full := rel
-			if !filepath.IsAbs(full) {
-				full = filepath.Join(cwd, rel)
-			}
-			if digest, err := memory.HashFile(full); err == nil {
-				hashes[rel] = digest
+			if full, ok := containFileInCWD(cwd, rel); ok {
+				if digest, err := memory.HashFile(full); err == nil {
+					hashes[rel] = digest
+				}
 			}
 		}
 	}

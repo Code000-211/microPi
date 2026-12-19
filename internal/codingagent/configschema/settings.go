@@ -16,6 +16,7 @@ var settingsDefaults = struct {
 	hideThinkingBlock, showCacheMissNotices, quietStartup                                 bool
 	defaultProjectTrust                                                                   string
 	collapseChangelog, enableInstallTelemetry, enableAnalytics, enableSkillCommands       bool
+	collapseToolCalls, collapseThinking                                                   bool
 	terminalShowImages                                                                    bool
 	terminalImageWidthCells                                                               int
 	terminalClearOnShrink, terminalShowTerminalProgress                                   bool
@@ -152,6 +153,8 @@ func settingsSchema() *Schema {
 		Optional("npmCommand", stringArray(D(`Command used for npm package lookup and installation, in argv form such as ["mise", "exec", "node@20", "--", "npm"].`))),
 		Optional("selfUpdateCommand", Array(String(), Opt{"minItems", 1}, D("Command `pi update` runs to update Pi itself, in argv form such as [\"mise\", \"use\", \"-g\", \"npm:{packageName}@{version}\"]. Placeholders: {packageName}, {version}, {installSpec}. PI_SELF_UPDATE_COMMAND takes precedence. Global setting only."))),
 		Optional("collapseChangelog", Boolean(D("Show the condensed changelog after update; use /changelog for the full changelog."), Default(d.collapseChangelog))),
+		Optional("collapseToolCalls", Boolean(D("Group tool calls in a turn into a single collapsible Working/Worked block (toggle with Ctrl+O)."), Default(d.collapseToolCalls))),
+		Optional("collapseThinking", Boolean(D("When collapseToolCalls is enabled, also fold thinking blocks into the collapsible Working/Worked block."), Default(d.collapseThinking))),
 		Optional("enableInstallTelemetry", Boolean(D("Send an anonymous version and update ping after changelog-detected updates."), Default(d.enableInstallTelemetry))),
 		Optional("enableAnalytics", Boolean(D("Opt in to analytics data sharing."), Default(d.enableAnalytics))),
 		Optional("trackingId", String(D("Analytics tracking identifier, generated when analytics is enabled."))),

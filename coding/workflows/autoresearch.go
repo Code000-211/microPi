@@ -1213,19 +1213,19 @@ func registerAutoresearchCommand(pi extension.API) {
 			if err != nil {
 				return err
 			}
-			ctrl.uiContext(ctx)
+			ui := ctrl.uiContext(ctx)
 			switch parseAutoresearchCommandClass(args) {
 			case "stop":
 				ctrl.stopAutoresearch("Stopped by user")
 				return nil
 			case "status":
-				if ui := ctrl.lastUI; ui != nil {
+				if ui != nil {
 					ui.Notify(ctrl.autoresearchStatusMessage(), "info")
 				}
 				return nil
 			case "clear":
 				if err := ctrl.clearAutoresearch(); err != nil {
-					if ui := ctrl.lastUI; ui != nil {
+					if ui != nil {
 						ui.Notify(err.Error(), "warning")
 					}
 					return err
@@ -1244,7 +1244,6 @@ func registerAutoresearchCommand(pi extension.API) {
 					ctrl.autoresearchPlanning = true
 					ctrl.autoresearchPlanGoal = initialIdea
 				}
-				ui := ctrl.lastUI
 				ctrl.mu.Unlock()
 				if otherMode != "" {
 					msg := fmt.Sprintf("/autoresearch plan cannot run while /%s is active; stop it first", otherMode)
@@ -1280,14 +1279,14 @@ func registerAutoresearchCommand(pi extension.API) {
 				if savedGoal != "" {
 					return ctrl.startAutoresearch(savedGoal)
 				}
-				if ui := ctrl.lastUI; ui != nil {
+				if ui != nil {
 					ui.Notify("No active /autoresearch. Usage: /autoresearch <goal>", "info")
 				}
 				return nil
 			default:
 				goal := strings.TrimSpace(args)
 				if err := ctrl.startAutoresearch(goal); err != nil {
-					if ui := ctrl.lastUI; ui != nil {
+					if ui != nil {
 						ui.Notify(err.Error(), "warning")
 					}
 					return err

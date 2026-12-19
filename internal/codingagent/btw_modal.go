@@ -137,6 +137,10 @@ func (m *BtwModalComponent) Submit(question string) {
 		return
 	}
 	m.mu.Lock()
+	if m.streaming {
+		m.mu.Unlock()
+		return
+	}
 	m.entries = append(m.entries, btwEntry{kind: btwEntryUser, text: q})
 	m.turns++
 	m.streaming = true

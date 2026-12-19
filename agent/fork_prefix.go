@@ -21,14 +21,19 @@ func CompletedTurnPrefix(msgs []AgentMessage) []AgentMessage {
 	if len(msgs) == 0 {
 		return nil
 	}
+	// Snapshot each observed assistant message once so validation and cloning
+	// inspect the exact same state (avoiding TOCTOU on a live streamView).
+	snapped := make([]AgentMessage, len(msgs))
+	copy(snapped, msgs)
 	lastSafeEnd := 0
-	for i := 0; i < len(msgs); i++ {
-		asst := msgs[i].Assistant
+	for i := 0; i < len(snapped); i++ {
+		asst := snapped[i].Assistant
 		if asst == nil {
 			continue
 		}
 		if asst.streamView != nil {
 			asst = asst.Observe()
+			snapped[i].Assistant = asst
 		}
 		if asst.StopReason == ai.StopReasonError || asst.StopReason == ai.StopReasonAborted ||
 			asst.StopReason == ai.StopReasonPending || asst.StopReason == ai.StopReasonDeferred {
@@ -70,9 +75,9 @@ func CompletedTurnPrefix(msgs []AgentMessage) []AgentMessage {
 		}
 		resolved := make(map[string]struct{}, len(callIDs))
 		j := i + 1
-		for j < len(msgs) && msgs[j].ToolResult != nil {
-			if msgs[j].ToolResult.ToolCallID != "" {
-				resolved[msgs[j].ToolResult.ToolCallID] = struct{}{}
+		for j < len(snapped) && snapped[j].ToolResult != nil {
+			if snapped[j].ToolResult.ToolCallID != "" {
+				resolved[snapped[j].ToolResult.ToolCallID] = struct{}{}
 			}
 			j++
 		}
@@ -93,7 +98,7 @@ func CompletedTurnPrefix(msgs []AgentMessage) []AgentMessage {
 	if lastSafeEnd <= 0 {
 		return nil
 	}
-	return CloneMessages(msgs[:lastSafeEnd])
+	return CloneMessages(snapped[:lastSafeEnd])
 }
 
 // CloneMessages deep-clones messages so child or side-conversation mutations never alias parent session memory.

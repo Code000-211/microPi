@@ -455,9 +455,10 @@ func btwReadOnlyGuard() agent.BeforeToolCallHook {
 		}
 		if toolName == "bash" {
 			var bashArgs struct {
-				Command    string `json:"command"`
-				TTY        bool   `json:"tty"`
-				Background bool   `json:"background"`
+				Command         string `json:"command"`
+				TTY             bool   `json:"tty"`
+				Background      bool   `json:"background"`
+				RunInBackground bool   `json:"run_in_background"`
 			}
 			if err := json.Unmarshal(args, &bashArgs); err != nil {
 				return agent.ToolCallHookResult{
@@ -471,7 +472,7 @@ func btwReadOnlyGuard() agent.BeforeToolCallHook {
 					Reason: "/btw side conversations are read-only; interactive tty bash is blocked",
 				}
 			}
-			if bashArgs.Background {
+			if bashArgs.Background || bashArgs.RunInBackground {
 				return agent.ToolCallHookResult{
 					Block:  true,
 					Reason: "/btw side conversations are read-only; background bash is blocked",

@@ -187,6 +187,7 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 		return HubMessage{}, fmt.Errorf("recipient %q cannot receive messages (status: %s)", to, status)
 	}
 	m.appendMessageLocked(msg)
+	prevLastMessage := target.LastMessage
 	target.LastMessage = body
 	// µPi: 'Hardened wait' D6/Bug B: record the message as a claimable addressed entry on the
 	// recipient's job and collect the recipient session's waiters. Inbox delivery below is
@@ -213,6 +214,15 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 				target.PendingAddressed = append(target.PendingAddressed[:i], target.PendingAddressed[i+1:]...)
 				break
 			}
+		}
+		for i, recorded := range m.messages {
+			if recorded.ID == msg.ID {
+				m.messages = append(m.messages[:i], m.messages[i+1:]...)
+				break
+			}
+		}
+		if target.LastMessage == body {
+			target.LastMessage = prevLastMessage
 		}
 		m.mu.Unlock()
 		return HubMessage{}, err

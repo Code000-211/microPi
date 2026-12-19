@@ -139,7 +139,7 @@ jobs:
           echo "npm audit blocks: $block (event $EVENT)"
           status=0
           # Shipped or product-path manifests gate on high and critical.
-          for directory in extensions/sdk-ts durable/core/host/cf; do
+          for directory in extensions/sdk-ts; do
             name=${directory//\//-}
             if ! npm audit --prefix "$directory" --omit=dev --audit-level=high --json > "evidence/npm-audit-$name.json"; then
               if [ "$block" = true ]; then

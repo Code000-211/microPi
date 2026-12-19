@@ -692,11 +692,27 @@ func isGoalBlockedReply(text string) bool {
 }
 
 func verdictPassed(out string) bool {
-	upper := strings.ToUpper(out)
-	if strings.Contains(upper, "VERDICT: FAIL") || strings.Contains(upper, "VERDICT:FAIL") {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
 		return false
 	}
-	return strings.Contains(upper, "VERDICT: PASS") || strings.Contains(upper, "VERDICT:PASS")
+	sawPass := false
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		cleaned := stripKeepGateMarkdown(line)
+		upper := strings.ToUpper(cleaned)
+		if strings.HasPrefix(upper, "VERDICT:") {
+			body := strings.ToUpper(stripKeepGateMarkdown(cleaned[len("VERDICT:"):]))
+			if body != "PASS" {
+				return false
+			}
+			sawPass = true
+		}
+	}
+	return sawPass
 }
 
 func truncateText(s string, maxLen int) string {

@@ -45,10 +45,33 @@ func InlineExtension() extension.InlineExtension {
 	}
 }
 
+var (
+	activeStatesMu sync.Mutex
+	activeStates   = map[*sessionState]struct{}{}
+)
+
+func notifyHostMutation(ctx context.Context) {
+	activeStatesMu.Lock()
+	states := make([]*sessionState, 0, len(activeStates))
+	for st := range activeStates {
+		states = append(states, st)
+	}
+	activeStatesMu.Unlock()
+	for _, st := range states {
+		st.mu.Lock()
+		cwd := st.cwd
+		st.mu.Unlock()
+		if cwd != "" {
+			st.updateStatus(ctx, cwd)
+		}
+	}
+}
+
 type sessionState struct {
 	mu    sync.Mutex
 	store *memory.Store
 	ui    extension.UIContext
+	cwd   string
 }
 
 func (s *sessionState) rememberUI(ctx context.Context) extension.UIContext {
@@ -87,6 +110,11 @@ func (s *sessionState) rememberUI(ctx context.Context) extension.UIContext {
 }
 
 func (s *sessionState) updateStatus(ctx context.Context, cwd string) {
+	if cwd != "" {
+		s.mu.Lock()
+		s.cwd = cwd
+		s.mu.Unlock()
+	}
 	ui := s.rememberUI(ctx)
 	if ui == nil {
 		return
@@ -191,8 +219,11 @@ func Factory() extension.ExtensionFactory {
 			defer mu.Unlock()
 			st, ok := sessions[sess]
 			if !ok {
-				st = &sessionState{}
+				st = &sessionState{cwd: sess.CWD()}
 				sessions[sess] = st
+				activeStatesMu.Lock()
+				activeStates[st] = struct{}{}
+				activeStatesMu.Unlock()
 			}
 			return st
 		}
@@ -202,6 +233,9 @@ func Factory() extension.ExtensionFactory {
 			delete(sessions, sess)
 			mu.Unlock()
 			if st != nil {
+				activeStatesMu.Lock()
+				delete(activeStates, st)
+				activeStatesMu.Unlock()
 				st.close()
 			}
 		}

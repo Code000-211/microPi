@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="µPi Logo">
+  <defs>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="45%" stop-color="#F5BE19"/>
+      <stop offset="100%" stop-color="#B47409"/>
+    </linearGradient>
+    <linearGradient id="goldEdge" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FEF9C3"/>
+      <stop offset="100%" stop-color="#92400E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background rounded square -->
+  <rect width="256" height="256" rx="52" fill="#0F1115"/>
+  <rect x="6" y="6" width="244" height="244" rx="46" fill="none" stroke="#23262F" stroke-width="2"/>
+
+  <!-- Subtle obsidian drop shadow / depth accent -->
+  <g transform="translate(4, 6)" fill="#07080A" opacity="0.75">
+    <!-- µ left stem + descender -->
+    <path d="M52 84 H76 V206 C76 210 72 214 68 214 H60 C56 214 52 210 52 206 Z"/>
+    <!-- µ curved bowl into shared center stem -->
+    <path d="M52 132 H76 C76 154 91 164 108 164 C122 164 132 154 132 132 H156 C156 168 134 188 106 188 C93 188 83 184 76 177 L52 177 Z"/>
+    <!-- π crossbar crowning shared stem -->
+    <path d="M98 76 C103 62 115 56 130 56 H204 C209 56 212 60 212 64 V76 C212 80 209 84 204 84 H134 C124 84 119 88 117 95 L98 95 Z"/>
+    <!-- Shared center stem (right of µ == left leg of π) -->
+    <rect x="132" y="72" width="24" height="114" rx="4"/>
+    <!-- π right leg with subtle flare -->
+    <path d="M174 72 H198 V158 C198 164 202 167 208 167 H212 V186 H200 C183 186 174 176 174 159 Z"/>
+  </g>
+
+  <!-- Main gold & obsidian µπ ligature monogram -->
+  <g stroke="#121216" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <!-- µ left stem + descender -->
+    <path d="M52 84 H76 V204 C76 209 72 213 67 213 H61 C56 213 52 209 52 204 Z" fill="url(#goldGrad)"/>
+
+    <!-- µ bowl merging smoothly into shared center stem -->
+    <path d="M52 130 H76 C76 153 91 163 108 163 C122 163 132 153 132 130 H156 C156 167 134 187 106 187 C92 187 82 182 76 175 V130 Z" fill="url(#goldGrad)"/>
+
+    <!-- Shared center pillar (right stem of µ / left leg of π) -->
+    <rect x="132" y="74" width="24" height="110" rx="5" fill="url(#goldGrad)"/>
+
+    <!-- π right leg with subtle outward foot flare -->
+    <path d="M174 74 H198 V157 C198 163 202 166 209 166 H213 V186 H199 C182 186 174 175 174 157 Z" fill="url(#goldGrad)"/>
+
+    <!-- π top crossbar sweeping gracefully over shared stem -->
+    <path d="M97 79 C102 62 115 55 131 55 H205 C210 55 214 59 214 64 V75 C214 80 210 84 205 84 H134 C123 84 118 89 116 96 L97 96 Z" fill="url(#goldEdge)"/>
+  </g>
+</svg>

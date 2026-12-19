@@ -1,2 +1,0 @@
-# skill b
-body b

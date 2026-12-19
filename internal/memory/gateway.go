@@ -44,6 +44,16 @@ func (h *ScopedHandle) writeMemory(ctx context.Context, actor Actor, in Proposal
 		ContainsSelfScaffolding(in.Value) || ContainsSelfScaffolding(in.EvidenceBody) {
 		return ProposalResult{}, ErrSelfCapture
 	}
+	for _, p := range in.FilePaths {
+		if ContainsSelfScaffolding(p) {
+			return ProposalResult{}, ErrSelfCapture
+		}
+	}
+	for k := range in.FileHashes {
+		if ContainsSelfScaffolding(k) {
+			return ProposalResult{}, ErrSelfCapture
+		}
+	}
 	if initialStatus == StatusVerified && actor != ActorHuman {
 		return ProposalResult{}, ErrUnauthorizedActor
 	}
@@ -218,6 +228,10 @@ func (h *ScopedHandle) Approve(ctx context.Context, actor Actor, memoryID, super
 		rollbackConn(conn)
 		return Memory{}, err
 	}
+	if mem.Status != StatusCandidate {
+		rollbackConn(conn)
+		return Memory{}, fmt.Errorf("%w: only candidate memories can be approved (got %s)", ErrInvalidInput, mem.Status)
+	}
 	beforeJSON, _ := json.Marshal(mem)
 
 	// Re-check tombstones at approval time so a pre-existing candidate cannot launder a rejected value.
@@ -233,6 +247,10 @@ func (h *ScopedHandle) Approve(ctx context.Context, actor Actor, memoryID, super
 
 	if supersedesID == "" {
 		supersedesID = mem.SupersedesID
+	}
+	if supersedesID == mem.ID {
+		rollbackConn(conn)
+		return Memory{}, fmt.Errorf("%w: memory cannot supersede itself", ErrInvalidInput)
 	}
 	if supersedesID != "" {
 		if err := supersedeConn(ctx, conn, h.scopeKey, supersedesID, mem.ID, actor, now); err != nil {
@@ -366,6 +384,9 @@ func (h *ScopedHandle) FlagStale(ctx context.Context, actor Actor, memoryID, rea
 	if reason == "" {
 		return fmt.Errorf("%w: stale reason is required", ErrInvalidInput)
 	}
+	if ContainsSelfScaffolding(reason) {
+		return ErrSelfCapture
+	}
 	now := h.store.now()
 	conn, err := h.store.beginImmediate(ctx)
 	if err != nil {
@@ -406,7 +427,13 @@ func (h *ScopedHandle) FlagStale(ctx context.Context, actor Actor, memoryID, rea
 		rollbackConn(conn)
 		return err
 	}
-	return commitConn(ctx, conn)
+	if err := commitConn(ctx, conn); err != nil {
+		return err
+	}
+	if actor == ActorHuman {
+		_ = h.syncExportedCopies(ctx)
+	}
+	return nil
 }
 
 // ForgetMemory permanently deletes a memory, its FTS entry, and any orphaned evidence,
@@ -498,6 +525,11 @@ func (h *ScopedHandle) ForgetEvidence(ctx context.Context, actor Actor, evidence
 		}
 		derivedIDs = append(derivedIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		rollbackConn(conn)
+		return err
+	}
 	_ = rows.Close()
 
 	beforePayload, _ := json.Marshal(map[string]any{"evidence_id": evidenceID, "derived_memory_ids": derivedIDs})
@@ -547,6 +579,12 @@ func (h *ScopedHandle) PruneOldCandidates(ctx context.Context, maxAge time.Durat
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
+		if _, err := conn.ExecContext(ctx, `
+			DELETE FROM evidence
+			WHERE scope_key = ? AND id NOT IN (SELECT evidence_id FROM memory_evidence)`, h.scopeKey); err != nil {
+			rollbackConn(conn)
+			return 0, err
+		}
 		if err := appendAuditConn(ctx, conn, now, ActorSystem, "prune_candidates", h.scopeKey, "", "", fmt.Sprintf(`{"pruned":%d}`, n), ""); err != nil {
 			rollbackConn(conn)
 			return 0, err
@@ -586,6 +624,11 @@ func (h *ScopedHandle) RunScopedMaintenance(ctx context.Context) (int, error) {
 		}
 		expiredIDs = append(expiredIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		rollbackConn(conn)
+		return 0, err
+	}
 	_ = rows.Close()
 
 	for _, id := range expiredIDs {
@@ -607,6 +650,9 @@ func (h *ScopedHandle) RunScopedMaintenance(ctx context.Context) (int, error) {
 	}
 	if err := commitConn(ctx, conn); err != nil {
 		return 0, err
+	}
+	if len(expiredIDs) > 0 {
+		_ = h.syncExportedCopies(ctx)
 	}
 	return len(expiredIDs), nil
 }
@@ -643,6 +689,11 @@ func (h *ScopedHandle) RebuildIndex(ctx context.Context) error {
 			return err
 		}
 		verified = append(verified, m)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		rollbackConn(conn)
+		return err
 	}
 	_ = rows.Close()
 
@@ -703,13 +754,18 @@ func (h *ScopedHandle) syncExportedCopies(ctx context.Context) error {
 		}
 		paths = append(paths, p)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
 	_ = rows.Close()
+	var errs []error
 	for _, p := range paths {
 		if err := h.writeExportFile(ctx, p); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (h *ScopedHandle) writeExportFile(ctx context.Context, absPath string) error {
@@ -721,11 +777,29 @@ func (h *ScopedHandle) writeExportFile(ctx context.Context, absPath string) erro
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+	dir := filepath.Dir(absPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := absPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".memory-export-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, absPath)
@@ -1098,7 +1172,9 @@ func supersedeConn(ctx context.Context, conn *sql.Conn, scopeKey, oldID, newID s
 		return err
 	}
 	oldMem.Status = StatusSuperseded
-	oldMem.ValidTo = &now
+	if oldMem.ValidTo == nil {
+		oldMem.ValidTo = &now
+	}
 	oldMem.ExpiredAt = &now
 	afterJSON, _ := json.Marshal(oldMem)
 	return appendAuditConn(ctx, conn, now, actor, "supersede", scopeKey, oldID, string(beforeJSON), string(afterJSON), "superseded by "+newID)

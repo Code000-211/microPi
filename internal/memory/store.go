@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -231,24 +232,40 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schemaV1SQL); err != nil {
 		return fmt.Errorf("memory: apply schema: %w", err)
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("memory: begin migration: %w", err)
+	}
+	rollback := func() { _ = tx.Rollback() }
 	var maxVer int
-	_ = s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&maxVer)
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&maxVer); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		rollback()
+		return fmt.Errorf("memory: read schema version: %w", err)
+	}
 	if maxVer == 1 {
 		// Upgrade existing v1 databases by adding periodic review tracking columns.
-		_, _ = s.db.Exec(`ALTER TABLE memories ADD COLUMN last_reviewed_at TEXT`)
-		_, _ = s.db.Exec(`ALTER TABLE memories ADD COLUMN review_interval_days INTEGER NOT NULL DEFAULT 30`)
-		_, _ = s.db.Exec(`UPDATE memories SET last_reviewed_at = COALESCE(approved_at, recorded_at) WHERE status = 'verified' AND last_reviewed_at IS NULL`)
+		for _, stmt := range []string{
+			`ALTER TABLE memories ADD COLUMN last_reviewed_at TEXT`,
+			`ALTER TABLE memories ADD COLUMN review_interval_days INTEGER NOT NULL DEFAULT 30`,
+			`UPDATE memories SET last_reviewed_at = COALESCE(approved_at, recorded_at) WHERE status = 'verified' AND last_reviewed_at IS NULL`,
+		} {
+			if _, err := tx.Exec(stmt); err != nil {
+				rollback()
+				return fmt.Errorf("memory: migrate v1->v2: %w", err)
+			}
+		}
 	}
 	if maxVer < currentSchemaVersion {
-		if _, err := s.db.Exec(
+		if _, err := tx.Exec(
 			`INSERT OR REPLACE INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
 			currentSchemaVersion,
-			s.now().Format(time.RFC3339Nano),
+			formatTime(s.now()),
 		); err != nil {
+			rollback()
 			return fmt.Errorf("memory: record schema version: %w", err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // beginImmediate starts a write transaction using BEGIN IMMEDIATE so concurrent writers
@@ -279,8 +296,12 @@ func commitConn(ctx context.Context, conn *sql.Conn) error {
 	return conn.Close()
 }
 
+// fixedTimeLayout preserves lexicographical ordering in SQLite TEXT comparisons
+// (unlike RFC3339Nano, which strips trailing zeros and makes ".5Z" sort before "Z").
+const fixedTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
 func formatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
+	return t.UTC().Format(fixedTimeLayout)
 }
 
 func parseTime(s string) time.Time {

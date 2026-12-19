@@ -112,6 +112,10 @@ Commands:
 		scopeFilter := ""
 		if len(rest) > 0 {
 			scopeFilter = strings.ToLower(strings.TrimSpace(rest[0]))
+			if scopeFilter != "" && scopeFilter != "project" && scopeFilter != "system" {
+				_, _ = fmt.Fprintf(stderr, "Usage: upi memory list [project|system]\n")
+				return 1
+			}
 		}
 		count := 0
 		for _, m := range snap.Verified {
@@ -137,6 +141,10 @@ Commands:
 		return 0
 
 	case "audit":
+		if len(snap.Audit) == 0 {
+			_, _ = fmt.Fprintln(stdout, "Audit log is empty.")
+			return 0
+		}
 		for _, a := range snap.Audit {
 			_, _ = fmt.Fprintf(stdout, "#%d %s [%s|%s] %s target=%s %s\n", a.Seq, a.Timestamp, a.ScopeLabel, a.Actor, a.Action, a.TargetID, a.Reason)
 		}

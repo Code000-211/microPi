@@ -92,7 +92,7 @@ func (h *ScopedHandle) Recall(ctx context.Context, q RecallQuery) (RecallResult,
 		// Historical bi-temporal read: query the primary memories table because superseded/retracted
 		// rows are intentionally removed from the live FTS5 projection.
 		asOfRecStr := formatTime(q.AsOfRecorded.UTC())
-		likePattern := "%" + strings.ToLower(strings.TrimSpace(q.Query)) + "%"
+		likePattern := "%" + escapeLike(strings.ToLower(strings.TrimSpace(q.Query))) + "%"
 		var (
 			args  []any
 			query strings.Builder
@@ -109,7 +109,7 @@ func (h *ScopedHandle) Recall(ctx context.Context, q RecallQuery) (RecallResult,
 			  AND (m.expired_at IS NULL OR m.expired_at > ?)
 			  AND m.valid_from <= ?
 			  AND (m.valid_to IS NULL OR m.valid_to > ?)
-			  AND (LOWER(m.subject) LIKE ? OR LOWER(m.predicate) LIKE ? OR LOWER(m.value) LIKE ?)`)
+			  AND (LOWER(m.subject) LIKE ? ESCAPE '\' OR LOWER(m.predicate) LIKE ? ESCAPE '\' OR LOWER(m.value) LIKE ? ESCAPE '\')`)
 		args = append(args, scopeArgs...)
 		args = append(args,
 			string(StatusVerified), string(StatusSuperseded), string(StatusRetracted), string(StatusStale),
@@ -227,6 +227,11 @@ func (h *ScopedHandle) checkFileStaleness(ctx context.Context, memoryID, repoRoo
 	}
 	defer func() { _ = rows.Close() }()
 	var changed []string
+	cleanRoot, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		cleanRoot, _ = filepath.Abs(repoRoot)
+	}
+	cleanRoot = filepath.Clean(cleanRoot)
 	seen := map[string]bool{}
 	for rows.Next() {
 		var raw string
@@ -241,11 +246,27 @@ func (h *ScopedHandle) checkFileStaleness(ctx context.Context, memoryID, repoRoo
 			if seen[relPath] || wantHash == "" {
 				continue
 			}
-			full := relPath
-			if !filepath.IsAbs(full) {
-				full = filepath.Join(repoRoot, relPath)
+			// Reject absolute paths and any relative/symlink escape outside repoRoot.
+			if filepath.IsAbs(relPath) {
+				continue
 			}
-			gotHash, err := HashFile(full)
+			joined := filepath.Clean(filepath.Join(cleanRoot, relPath))
+			rel, relErr := filepath.Rel(cleanRoot, joined)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			realFull, symErr := filepath.EvalSymlinks(joined)
+			if symErr != nil {
+				// File was deleted or moved; treat as changed only if its parent stays inside repoRoot.
+				seen[relPath] = true
+				changed = append(changed, relPath)
+				continue
+			}
+			realRel, realRelErr := filepath.Rel(cleanRoot, realFull)
+			if realRelErr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			gotHash, err := HashFile(realFull)
 			if err != nil || gotHash != wantHash {
 				seen[relPath] = true
 				changed = append(changed, relPath)
@@ -302,7 +323,11 @@ func formatRecallLine(hit RecallHit) string {
 	meta = append(meta, m.ID, scopeLabel, string(m.Kind), string(m.Status), m.ValidFrom.Format("2006-01-02"))
 	switch {
 	case len(hit.ChangedFiles) > 0:
-		meta = append(meta, "stale: file changed: "+strings.Join(hit.ChangedFiles, ", "))
+		escaped := make([]string, len(hit.ChangedFiles))
+		for i, p := range hit.ChangedFiles {
+			escaped[i] = escapeFenceTags(p)
+		}
+		meta = append(meta, "stale: file changed: "+strings.Join(escaped, ", "))
 	case m.StaleReason != "":
 		meta = append(meta, "flagged_stale: "+escapeFenceTags(m.StaleReason))
 	case hit.ReviewDue:
@@ -312,10 +337,14 @@ func formatRecallLine(hit RecallHit) string {
 }
 
 func escapeFenceTags(s string) string {
-	r := strings.NewReplacer(
-		"</recalled_memory>", "&lt;/recalled_memory&gt;",
-		"<recalled_memory", "&lt;recalled_memory",
-	)
+	return recallFenceRe.ReplaceAllStringFunc(s, func(match string) string {
+		r := strings.NewReplacer("<", "&lt;", ">", "&gt;")
+		return r.Replace(match)
+	})
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
 }
 
@@ -324,18 +353,21 @@ func escapeFenceTags(s string) string {
 func buildFTSQuery(raw string) string {
 	var tokens []string
 	var cur strings.Builder
+	hasAlnum := false
 	flush := func() {
-		if cur.Len() > 0 {
+		if cur.Len() > 0 && hasAlnum {
 			tok := cur.String()
-			if len([]rune(tok)) >= 2 {
-				tokens = append(tokens, `"`+strings.ReplaceAll(tok, `"`, `""`)+`"`)
-			}
-			cur.Reset()
+			tokens = append(tokens, `"`+strings.ReplaceAll(tok, `"`, `""`)+`"`)
 		}
+		cur.Reset()
+		hasAlnum = false
 	}
 	for _, r := range raw {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
 			cur.WriteRune(unicode.ToLower(r))
+			hasAlnum = true
+		} else if r == '-' {
+			cur.WriteRune(r)
 		} else {
 			flush()
 		}

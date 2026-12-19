@@ -17,6 +17,7 @@ var knownIDs = map[string][]string{
 		"write",
 	},
 	ListCommands: {
+		"/btw",
 		"/bug",
 		"/changelog",
 		"/clone",

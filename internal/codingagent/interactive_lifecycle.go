@@ -24,6 +24,7 @@ func (m *InteractiveMode) Stop(fullscreenExitOutput ...FullscreenExitOutput) err
 		m.exitOutputOverride = &fullscreenExitOutput[0]
 	}
 	m.stopMu.Unlock()
+	m.closeActiveBtw()
 	var err error
 	for _, teardown := range slices.Backward(teardowns) {
 		err = errors.Join(err, teardown())

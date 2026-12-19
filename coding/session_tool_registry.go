@@ -47,6 +47,9 @@ func (tool *sessionBoundTool) BorrowedSchema() ai.ToolSchema {
 	return tool.Schema()
 }
 
+// µPi: allow side-conversation runners to inspect wrapped tools for read-only isolation.
+func (tool *sessionBoundTool) Unwrap() agent.AgentTool { return tool.AgentTool }
+
 func (tool *sessionBoundTool) withDescription(schema ai.ToolSchema) ai.ToolSchema {
 	if tool.description != nil {
 		schema.Description = *tool.description

@@ -400,6 +400,19 @@ Not measured on a real host yet: checked with an ssh stand-in that runs the remo
 </details>
 
 <details>
+<summary><b>Side questions</b>: /btw read-only modal</summary>
+
+### Side questions
+
+`/btw [question]` opens a read-only side-conversation modal while the main session stays untouched.
+
+- **KV-cache prefix reuse.** The side agent snapshots the parent agent's system prompt, model, thinking settings, and completed-turn message prefix so prompt caching applies without mutating the parent conversation or session file.
+- **Read-only tool guard.** Only read-only tools (`read`, `grep`, `find`, `ls`, `project_search`, `pdf_info`, `pdf_to_images`, and read-only `bash` commands) are permitted; mutating tools (`write`, `edit`, mutating `bash`, etc.) are blocked.
+- **Optional initial question.** Passing `/btw <question>` submits immediately; `/btw` opens the modal for interactive input, and `Esc` closes and aborts any in-flight side turn.
+
+</details>
+
+<details>
 <summary><b>Context and compaction</b>: compaction cap, pruning, summaries ahead and from cache</summary>
 
 ### Context and compaction

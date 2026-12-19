@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	// DefaultGoalMaxRounds caps autonomous /goal continuation rounds before pausing.
-	DefaultGoalMaxRounds = 25
+	// DefaultGoalMaxRounds leaves /goal continuation rounds unbounded by default (0 = no cap; opt in via workflows.goal.maxRounds).
+	DefaultGoalMaxRounds = 0
+	// DefaultAutoresearchMaxNudges leaves /autoresearch continuation nudges unbounded by default (0 = no cap; opt in via workflows.autoresearch.maxNudges).
+	DefaultAutoresearchMaxNudges = 0
 	// DefaultTeamworkHeartbeatSec is the Sentinel watchdog check interval in seconds.
 	// µPi: lowered from 45s to 15s so idle orchestrators are nudged promptly.
 	DefaultTeamworkHeartbeatSec = 15
@@ -96,12 +98,18 @@ func (d DeepConfig) CriticEnabled() bool {
 	return *d.CriticPass
 }
 
+// AutoresearchConfig configures /autoresearch autonomous loop guardrails.
+type AutoresearchConfig struct {
+	MaxNudges int `json:"maxNudges,omitempty"`
+}
+
 // Config holds user/project settings under the top-level "workflows" key in settings.json.
 type Config struct {
-	Goal     GoalConfig     `json:"goal,omitempty"`
-	Teamwork TeamworkConfig `json:"teamwork,omitempty"`
-	Swarm    SwarmConfig    `json:"swarm,omitempty"`
-	Deep     DeepConfig     `json:"deep,omitempty"`
+	Goal         GoalConfig         `json:"goal,omitempty"`
+	Autoresearch AutoresearchConfig `json:"autoresearch,omitempty"`
+	Teamwork     TeamworkConfig     `json:"teamwork,omitempty"`
+	Swarm        SwarmConfig        `json:"swarm,omitempty"`
+	Deep         DeepConfig         `json:"deep,omitempty"`
 }
 
 // DefaultConfig returns the default workflow settings.
@@ -153,6 +161,9 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	}
 	if parsed.Goal.RunVerifierAgent != nil {
 		cfg.Goal.RunVerifierAgent = parsed.Goal.RunVerifierAgent
+	}
+	if parsed.Autoresearch.MaxNudges > 0 {
+		cfg.Autoresearch.MaxNudges = parsed.Autoresearch.MaxNudges
 	}
 	if parsed.Teamwork.HeartbeatSec > 0 {
 		cfg.Teamwork.HeartbeatSec = parsed.Teamwork.HeartbeatSec

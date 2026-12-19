@@ -376,6 +376,19 @@ func continueLoopGuard(s AutoresearchState) bool {
 		s.NudgeCount < maxAutoresearchNudges
 }
 
+// continueLoopGuardWithCap applies an optional runtime nudge cap (0 or negative
+// means unbounded in the live loop; the Lean model's continueLoopGuard stays
+// fixed at maxAutoresearchNudges for AR-NUDGE-BOUNDED).
+func continueLoopGuardWithCap(s AutoresearchState, maxNudges int) bool {
+	if !s.SessionOpened || !s.ArmedResume || s.PendingInput || s.BudgetStop {
+		return false
+	}
+	if maxNudges > 0 && s.NudgeCount >= maxNudges {
+		return false
+	}
+	return true
+}
+
 // stopAutoresearchGuard mirrors Model.lean stopAutoresearchGuard (mode on).
 func stopAutoresearchGuard(s AutoresearchState) bool { return s.SessionOpened }
 
@@ -1087,6 +1100,7 @@ const autoresearchResearcherClause = "Researcher doctrine (Karpathy): freeze the
 	"previous near-misses from the notes, try more radical architectural changes, or decompose the " +
 	"goal into sub-metrics. " +
 	"Simplicity criterion: equal-or-better with less code is a keep; a tiny gain bought with a hack is not. " +
+	"Integrity rule (NO escape hatches): honor the spirit of the objective — never weaken, edit, skip, or bypass the eval harness, tests, constraints, or metric definition; never hardcode or fake measurements; never rationalize a hack as a justified keep. An honest discard or surveyed escalation always beats a gamed keep. " +
 	"The only sanctioned stop is a surveyed escalation via the escalate tool: a summary of the stuck " +
 	"mechanism plus directions — a map, not a question."
 

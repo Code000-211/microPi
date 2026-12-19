@@ -12,6 +12,7 @@ import (
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/host/inproc"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/jobs"
 )
 
 // runOnMainAndWait waits for an accepted owner operation, including its awaited work. A cancelled queued operation does not mutate the UI, and a caller whose ctx ends before the loop starts the operation abandons it.
@@ -134,6 +135,10 @@ func (m *InteractiveMode) rebindSession(ctx context.Context, renderBeforeBind bo
 		m.applyRuntimeSettings()
 		// interactive-mode.ts applyRuntimeSettings: this.footer.setSession(this.session)
 		m.statusLine.SetSession(m)
+		// µPi: keep Hub UI, dock, and footer status attached to the active session's jobs.Manager (#65).
+		if provider, ok := session.(interface{ BackgroundJobs() *jobs.Manager }); ok {
+			m.rebindBackgroundJobs(provider.BackgroundJobs())
+		}
 		if renderBeforeBind {
 			m.renderCurrentSessionState()
 			m.subscribeToAgent()

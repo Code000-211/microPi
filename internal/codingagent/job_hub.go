@@ -773,7 +773,25 @@ func (m *InteractiveMode) jobHubDockComponent() tui.Component {
 
 // subscribeJobStatus keeps the footer's running-jobs status current, until the mode stops.
 func (m *InteractiveMode) subscribeJobStatus() {
-	mgr := m.opts.BackgroundJobs
+	m.attachJobStatus(m.opts.BackgroundJobs)
+	m.onStop(func() error {
+		if m.jobStatusUnsub != nil {
+			m.jobStatusUnsub()
+			m.jobStatusUnsub = nil
+		}
+		if m.jobHub != nil {
+			m.jobHub.Dispose()
+			m.jobHub = nil
+		}
+		return nil
+	})
+}
+
+func (m *InteractiveMode) attachJobStatus(mgr *jobs.Manager) {
+	if m.jobStatusUnsub != nil {
+		m.jobStatusUnsub()
+		m.jobStatusUnsub = nil
+	}
 	if mgr == nil {
 		return
 	}
@@ -792,14 +810,29 @@ func (m *InteractiveMode) subscribeJobStatus() {
 			}
 		})
 	}
-	unsubscribe := mgr.Subscribe(func(jobs.Event) { show() })
+	m.jobStatusUnsub = mgr.Subscribe(func(jobs.Event) { show() })
 	show()
-	m.onStop(func() error {
-		unsubscribe()
-		if m.jobHub != nil {
+}
+
+// rebindBackgroundJobs switches the Hub drawer, dock, and footer status subscription to mgr.
+// µPi: guards #65 where /teamwork subagents started after a session swap (/new, /resume, /fork)
+// lived on the new session's jobs.Manager while the Hub UI still read the startup manager.
+func (m *InteractiveMode) rebindBackgroundJobs(mgr *jobs.Manager) {
+	if mgr == nil || mgr == m.opts.BackgroundJobs {
+		return
+	}
+	m.opts.BackgroundJobs = mgr
+	if m.jobHubDock != nil {
+		m.jobHubDock.jobs = mgr
+	}
+	if m.jobHub != nil {
+		if onClose := m.jobHub.options.OnClose; onClose != nil {
+			onClose()
+		} else {
 			m.jobHub.Dispose()
 			m.jobHub = nil
 		}
-		return nil
-	})
+		m.showJobHub()
+	}
+	m.attachJobStatus(mgr)
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -125,41 +124,6 @@ func TestMaskedLoginErrorDoesNotEnterFramesOrSession(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestPiIgnoresMaskSecretInputInSharedSettings(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range []bool{true, false} {
-		dir := t.TempDir()
-		// Exercise the integration's shared lock backend as well as the extra JSON key.
-		sm := NewSettingsManager(t.TempDir(), dir)
-		if err := sm.UpdateGlobal(func(s *Settings) { s.MaskSecretInput = &value }); err != nil {
-			t.Fatal(err)
-		}
-		data, err := exec.CommandContext(t.Context(), "node", filepath.Join(root, "test/parity/testdata/login-dialog-privacy.mjs"), root, "settings", dir).CombinedOutput()
-		if err != nil {
-			t.Fatalf("Pi settings reader: %v: %s", err, data)
-		}
-		var result struct {
-			Value  bool
-			Errors []any
-			Theme  string
-		}
-		if err := json.Unmarshal(data, &result); err != nil {
-			t.Fatal(err)
-		}
-		if result.Value != value || len(result.Errors) != 0 || result.Theme != "light" {
-			t.Fatalf("Pi rejected or misused shared setting: %s", data)
-		}
-		sm.Reload()
-		if sm.Get().GetMaskSecretInput() != value || sm.Get().Theme != "light" {
-			t.Fatal("Pi's settings update lost the Pig-only preference")
-		}
-	}
-}
-
 func TestLoginMaskSettingReachesStandardDialog(t *testing.T) {
 	m := newPostLoginTestMode(t)
 	m.layout = tui.NewContainer(m.chatContainer, m.editorContainer)
@@ -190,8 +154,6 @@ func TestLoginMaskSettingReachesStandardDialog(t *testing.T) {
 		t.Fatal("false did not restore Pi input rendering")
 	}
 }
-
-const piSettingsSelectorSource = "../../.upstream/current/packages/coding-agent/src/modes/interactive/components/settings-selector.ts"
 
 var (
 	piSettingsArrayRow  = regexp.MustCompile(`(?m)^\t\t\t\tid: "([^"]+)",\n\t\t\t\tlabel: "([^"]+)",$`)
@@ -308,66 +270,4 @@ func pigSettingsRosterFromPi(pi []string) (want []string, anchored bool) {
 		}
 	}
 	return want, omitted && added
-}
-
-// The denominator is the pinned Pi source, not a typed list: on a terminal with and without inline images PiG's /settings rows are Pi's rows, ids and labels in order, minus "share-destination" (D64) plus "mask-secret-input" (D80), so both list counters read the same total. A pin that adds, removes, renames or re-gates a Pi row turns this red.
-func TestSettingsRosterDiffersFromPiOnlyByD64AndD80(t *testing.T) {
-	raw, err := os.ReadFile(piSettingsSelectorSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prev := tuiCapabilitiesForTest()
-	defer prev.restore()
-	for _, images := range []bool{false, true} {
-		pi := piSettingsRoster(t, string(raw), images)
-		want, anchored := pigSettingsRosterFromPi(pi)
-		// A build that strips a built-in does not offer its rows (settingStripped).
-		want, pi = withoutStrippedSettingsRows(want), withoutStrippedSettingsRows(pi)
-		if !anchored {
-			t.Fatalf("images=%v: Pi roster lacks share-destination or tree-filter-mode: %v", images, pi)
-		}
-		tuiSetCapsForTest(images)
-		var got []string
-		for _, item := range NewSettingsSelectorComponent(SettingsConfig{}, SettingsCallbacks{}).GetSettingsList().Items() {
-			got = append(got, item.ID+" ("+item.Label+")")
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("images=%v roster\n got  %q\n want %q", images, got, want)
-		}
-		if len(got) != len(pi) {
-			t.Fatalf("images=%v counts: pig %d, pi %d; D64 and D80 must cancel", images, len(got), len(pi))
-		}
-	}
-}
-
-// The roster reader must see a row however Pi adds it: in the array, by a splice after a named row, or behind the image gate.
-func TestPiSettingsRosterReadsEveryFormOfRow(t *testing.T) {
-	raw, err := os.ReadFile(piSettingsSelectorSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(raw)
-	base := piSettingsRoster(t, source, true)
-	mutate := func(old, replacement string) string {
-		t.Helper()
-		if strings.Count(source, old) != 1 {
-			t.Fatalf("settings-selector.ts: %q occurs %d times", old, strings.Count(source, old))
-		}
-		return strings.Replace(source, old, replacement, 1)
-	}
-	arrayRow := "\t\t\t{\n\t\t\t\tid: \"transport\",\n"
-	inArray := piSettingsRoster(t, mutate(arrayRow, "\t\t\t{\n\t\t\t\tid: \"new-array-row\",\n\t\t\t\tlabel: \"New array row\",\n\t\t\t},\n"+arrayRow), true)
-	transport := slices.Index(base, "transport (Transport)")
-	if transport < 0 || !slices.Equal(inArray, slices.Insert(slices.Clone(base), transport, "new-array-row (New array row)")) {
-		t.Fatalf("array row not read:\n %q", inArray)
-	}
-	construction := "\t\t// Add borders\n"
-	spliced := piSettingsRoster(t, mutate(construction, "\t\tconst themeIndex = items.findIndex((item) => item.id === \"theme\");\n\t\titems.splice(themeIndex + 1, 0, {\n\t\t\tid: \"new-spliced-row\",\n\t\t\tlabel: \"New spliced row\",\n\t\t});\n"+construction), true)
-	if !slices.Equal(spliced, append(slices.Clone(base), "new-spliced-row (New spliced row)")) {
-		t.Fatalf("spliced row not read:\n %q", spliced)
-	}
-	withImages, withoutImages := len(base), len(piSettingsRoster(t, source, false))
-	if withImages-withoutImages != 2 || !slices.Contains(base, "show-images (Show images)") || !slices.Contains(base, "image-width-cells (Image width)") {
-		t.Fatalf("image gate: %d rows with images, %d without", withImages, withoutImages)
-	}
 }

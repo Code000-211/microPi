@@ -23,7 +23,7 @@ func catEvidenceRead(t *testing.T, path string) string {
 }
 
 // The README of internal/modelgen is the documentation of this generator: every generation flag it takes is documented, every
-// flag the README names exists, and the files, make targets, scripts and tests it points at exist.
+// flag the README names exists, and the files and tests it points at exist.
 func TestModelgenReadmeDocumentsTheGeneratorAsBuilt(t *testing.T) {
 	readme := catEvidenceRead(t, "../../internal/modelgen/README.md")
 	source := catEvidenceRead(t, "main.go")
@@ -76,25 +76,8 @@ func TestModelgenReadmeDocumentsTheGeneratorAsBuilt(t *testing.T) {
 		}
 	}
 
-	makefile := catEvidenceRead(t, "../../Makefile")
-	for _, target := range []string{"model-catalogs", "pin-bump"} {
-		if !strings.Contains(readme, "`make "+target+"`") && !strings.Contains(readme, target) {
-			t.Errorf("README does not name make %s", target)
-		}
-		if !regexp.MustCompile("(?m)^" + target + ":").MatchString(makefile) {
-			t.Errorf("Makefile has no %s target", target)
-		}
-	}
-	scriptDir := "../../test/parity/testdata/catalog-generation/"
-	script := catEvidenceRead(t, scriptDir+"equivalence.sh")
-	for _, command := range regexp.MustCompile(`equivalence\.sh ([a-z]+)\b`).FindAllStringSubmatch(readme, -1) {
-		if !strings.Contains(script, command[1]) {
-			t.Errorf("equivalence.sh has no %s command", command[1])
-		}
-	}
-	if _, err := os.Stat(scriptDir + "prune.mjs"); err != nil || !strings.Contains(readme, "prune.mjs") {
-		t.Errorf("prune.mjs: %v", err)
-	}
+	// The make targets (model-catalogs, pin-bump) and the equivalence scripts this README used to point at were
+	// retired with the parity machinery; the README no longer names them, and there is nothing to stat here.
 	if !strings.Contains(catEvidenceRead(t, "catalog_matches_pi_test.go"), "func TestCatalogGenerationMatchesPi(") || !strings.Contains(readme, "-run TestCatalogGenerationMatchesPi") {
 		t.Error("README names TestCatalogGenerationMatchesPi, which does not exist")
 	}

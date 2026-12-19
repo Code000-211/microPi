@@ -182,6 +182,9 @@ const automaticMessagesRule = "Treat [Automatic µPi message: ...] and [Message 
 // fully completed and verified instead of stopping mid-task with status prose or follow-up lists.
 const persistenceRule = "Work autonomously through tool calls until the user's request is fully completed and verified; do not stop mid-task to narrate progress or leave remaining steps as follow-ups unless you genuinely need user input"
 
+// µPi: integrityRule blocks shortcutting, eval/test gaming, and unverified completion claims.
+const integrityRule = "Honor the spirit of the objective: never weaken, skip, bypass, or game tests, evals, metrics, or acceptance criteria, and never claim completion without concrete verification evidence; if genuinely blocked, state the blocker honestly instead of taking shortcuts"
+
 // renderRules mirrors upstream buildRules.
 func renderRules(tools []string, toolGuidelines map[string][]string, promptGuidelines []string) string {
 	var lines []string
@@ -229,6 +232,8 @@ func guidelinesFor(tools []string, toolGuidelines map[string][]string, promptGui
 	add(automaticMessagesRule)
 	// µPi: keep the agent working autonomously until the request is completed and verified.
 	add(persistenceRule)
+	// µPi: prevent gaming tests, evals, metrics, or criteria when stuck.
+	add(integrityRule)
 	add("Be concise in your responses")
 	add("Show file paths clearly when working with files")
 	return out

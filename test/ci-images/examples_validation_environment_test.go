@@ -66,7 +66,8 @@ print(json.dumps({"valid": True, "diagnostics": []}))
 				t.Fatal(err)
 			}
 			cache, modules := filepath.Join(parent, "compiler cache"), filepath.Join(parent, "module cache")
-			cmd := exec.CommandContext(t.Context(), makeBin, "--no-print-directory", "-o", "test-prereqs", "-o", "parity-bin", "examples-check", "PARITY_PIG_BIN="+probe)
+			// The recipe uses a prebuilt binary when CHECK_PIG_BIN already exists: the probe stands in for the built pig.
+			cmd := exec.CommandContext(t.Context(), makeBin, "--no-print-directory", "-o", "test-prereqs", "examples-check", "CHECK_PIG_BIN="+probe)
 			cmd.Dir = repoRoot(t)
 			cmd.Env = append(os.Environ(), "PATH="+probeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"GOROOT="+goRoot, "GOCACHE="+cache, "GOMODCACHE="+modules,

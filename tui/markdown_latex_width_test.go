@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -43,28 +41,4 @@ func TestMarkdownDisplayMathWiderThanTheContentWidthFallsBackToRawSource(t *test
 			t.Errorf("row %q is wider than 30", line)
 		}
 	}
-}
-
-// TestMarkdownDisplayMathWidthFallbackMatchesPi renders display math at widths that straddle the 2D layout width, at the top level,
-// in a quote and in a list item, with both delimiters, closed and unclosed, in the live Pi so Pi decides.
-func TestMarkdownDisplayMathWidthFallbackMatchesPi(t *testing.T) {
-	if _, err := os.Stat(filepath.Join("..", "extensions", "sdk-ts", "node_modules")); err != nil {
-		t.Skip("the Pi oracle is not installed (make parity-deps)")
-	}
-	equation := `\frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} = \sum_{i=1}^{n} \frac{1}{i^2} + \int_0^1 f(x)\,dx`
-	docs := []string{
-		"\\[\n" + equation + "\n\\]",
-		"$$\n" + equation + "\n$$",
-		"$$" + equation + "$$",
-		"Before\n\n\\[\n" + equation + "\n\\]\n\nAfter",
-		"> \\[\n> " + equation + "\n> \\]",
-		"- item\n\n  $$\n  " + equation + "\n  $$",
-		"\\[\n" + equation,
-		"$$\n" + equation,
-		"$$\n\\frac{1}{2}\n$$",
-		"$$\nx^{n^2}\n$$",
-		"$$\n\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}\n$$",
-		"$$\n" + strings.Repeat("x + ", 30) + "y\n$$",
-	}
-	compareMarkdownWithPi(t, docs)
 }

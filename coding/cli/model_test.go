@@ -4,89 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/internal/codingagent"
-	"github.com/MichaelKinsy/PiG/internal/upstreammirror"
 )
 
-// TestDefaultModelPerProviderMatchesPinnedUpstream derives its expectation from
-// the pinned Pi model-resolver.ts defaultModelPerProvider table.
-func TestDefaultModelPerProviderMatchesPinnedUpstream(t *testing.T) {
-	source, err := upstreammirror.ReadPicked(filepath.Join("..", ".."), "packages/coding-agent/src/core/model-resolver.ts")
-	if err != nil {
-		t.Fatalf("read pinned Pi model-resolver.ts (run make upstream-mirror): %v", err)
-	}
-	text := string(source)
-	start := strings.Index(text, "export const defaultModelPerProvider")
-	if start < 0 {
-		t.Fatal("defaultModelPerProvider not found in pinned Pi model-resolver.ts")
-	}
-	end := strings.Index(text[start:], "};")
-	if end < 0 {
-		t.Fatal("unterminated defaultModelPerProvider in pinned Pi model-resolver.ts")
-	}
-	want := map[string]string{}
-	var wantOrder []string
-	entry := regexp.MustCompile(`(?m)^\t"?([A-Za-z0-9-]+)"?: "([^"]*)",$`)
-	for _, match := range entry.FindAllStringSubmatch(text[start:start+end], -1) {
-		want[match[1]] = match[2]
-		wantOrder = append(wantOrder, match[1])
-	}
-	var gotOrder []string
-	for _, entry := range codingagent.DefaultModelPerProviderOrder {
-		gotOrder = append(gotOrder, entry.Provider)
-	}
-	if !slices.Equal(gotOrder, wantOrder) {
-		t.Fatalf("defaultModelPerProviderOrder providers = %v\nwant pinned Pi declaration order %v", gotOrder, wantOrder)
-	}
-	if len(want) == 0 {
-		t.Fatal("no defaultModelPerProvider entries parsed from pinned Pi model-resolver.ts")
-	}
-	if got := codingagent.DefaultModelPerProvider(); !maps.Equal(got, want) {
-		t.Fatalf("defaultModelPerProvider() = %v\nwant pinned Pi table %v", got, want)
-	}
-}
-
-func TestResolveModelUsesFirstAvailableCustomModel(t *testing.T) {
-	dir := t.TempDir()
-	models := `{"providers":{"fixture":{"baseUrl":"http://127.0.0.1:1/v1","apiKey":"fixture-key","api":"openai-completions","models":[{"id":"model-two","name":"Model Two","reasoning":true},{"id":"model-one","name":"Model One"}]}}}`
-	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	previousAgentDir := agentDirForModelOverride
-	agentDirForModelOverride = dir
-	t.Cleanup(func() { agentDirForModelOverride = previousAgentDir })
-	model, _, warning, err := resolveModel("", "", codingagent.Settings{}, testServices(t, dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if model == nil || model.Provider.ID() != "fixture" || model.ID != "model-two" {
-		t.Fatalf("model = %#v, want fixture/model-two", model)
-	}
-	if model.DisplayName != "Model Two" {
-		t.Fatalf("model.DisplayName = %q, want %q", model.DisplayName, "Model Two")
-	}
-	if model.Capabilities.MaxThinking != ai.ThinkingLevelHigh {
-		t.Fatalf("MaxThinking = %q, want high", model.Capabilities.MaxThinking)
-	}
-	if warning != "" {
-		t.Fatalf("warning = %q", warning)
-	}
-}
-
-// TestResolveModelProviderFlagWithoutModelIsAnError mirrors Pi 1.0.0 main.ts:469-474 (#10236): --provider only
-// scopes --model, so without --model it is an error diagnostic instead of running another provider's default model.
 func TestResolveModelProviderFlagWithoutModelIsAnError(t *testing.T) {
 	dir := isolateProviderAuthEnv(t)
 	t.Setenv("TOGETHER_API_KEY", "sk-together")

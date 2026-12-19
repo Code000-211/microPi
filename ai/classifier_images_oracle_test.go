@@ -4,88 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os/exec"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
-
-type classifierImagesProbe struct {
-	Kind   string   `json:"kind"`
-	API    string   `json:"api"`
-	Input  []string `json:"input"`
-	Images int      `json:"images"`
-}
-
-type classifierImagesResult struct {
-	Error        *string `json:"error"`
-	StopReason   string  `json:"stopReason"`
-	ErrorMessage *string `json:"errorMessage"`
-}
-
-// ClassifierContext.images (types.ts:669-677): model-operations.ts:46-54 assertClassifierInputSupported rejects images for a model whose input
-// lacks "image"; system-one-shared.ts:116 and llama-cpp-classify.ts:437 reject images in their classify. The pinned pi-ai answers each probe.
-func TestClassifierImagesMatchPi(t *testing.T) {
-	var probes []classifierImagesProbe
-	for _, input := range [][]string{{"text"}, {"text", "image"}} {
-		for _, images := range []int{0, 1, 2} {
-			probes = append(probes, classifierImagesProbe{Kind: "assert", API: "test-classifier", Input: input, Images: images})
-		}
-	}
-	for _, api := range []string{"typesafe-system-one", "cloudflare-workers-ai-system-one", "llama-cpp-classify"} {
-		for _, input := range [][]string{{"text"}, {"text", "image"}} {
-			for _, images := range []int{1, 3} {
-				probes = append(probes, classifierImagesProbe{Kind: "classify", API: api, Input: input, Images: images})
-			}
-		}
-	}
-	input, err := json.Marshal(probes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/classifier_images.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var want []classifierImagesResult
-	if err := json.Unmarshal(output, &want); err != nil {
-		t.Fatal(err)
-	}
-	classify := map[string]func(context.Context, ClassifierModel, ClassifierContext, ClassifierOptions) ClassifierResult{
-		"typesafe-system-one":              ClassifyTypesafeSystemOne,
-		"cloudflare-workers-ai-system-one": ClassifyCloudflareWorkersAISystemOne,
-		"llama-cpp-classify":               ClassifyLlamaCpp,
-	}
-	for i, probe := range probes {
-		model := ClassifierModel{ID: "m", Name: "M", API: ClassifierAPI(probe.API), Provider: "p", BaseURL: "http://127.0.0.1:1/", Input: probe.Input, ContextWindow: 1000}
-		request := classifierTestContext()
-		request.Images = make([]ImageContent, probe.Images)
-		for j := range request.Images {
-			request.Images[j] = ImageContent{Data: "AAAA", MimeType: "image/png"}
-		}
-		if probe.Kind == "assert" {
-			var got *string
-			if err := AssertClassifierInputSupported(&model, request); err != nil {
-				message := err.Error()
-				got = &message
-			}
-			if (got == nil) != (want[i].Error == nil) || got != nil && *got != *want[i].Error {
-				t.Errorf("probe %d assert input=%v images=%d: %v, Pi %v", i, probe.Input, probe.Images, deref(got), deref(want[i].Error))
-			}
-			continue
-		}
-		result := classify[probe.API](t.Context(), model, request, ClassifierOptions{APIKey: "k"})
-		if string(result.StopReason) != want[i].StopReason || result.ErrorMessage != *want[i].ErrorMessage {
-			t.Errorf("probe %d %s images=%d: %q %q, Pi %q %q", i, probe.API, probe.Images, result.StopReason, result.ErrorMessage, want[i].StopReason, *want[i].ErrorMessage)
-		}
-	}
-}
 
 // Models.classify runs assertClassifierInputSupported before it asks the provider (models.ts:976-979): an unsupported image request is an error
 // result and the provider is never called; a model that accepts images reaches the provider with the images.

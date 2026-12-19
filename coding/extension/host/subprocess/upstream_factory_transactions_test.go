@@ -60,7 +60,10 @@ func (r *factoryProviderRecording) assertWorkingOnly(t *testing.T, host *Host) {
 // Pi's per-factory journal becomes an uncommitted subprocess registration: only a successful factory can publish it to the shared Host.
 func TestUpstreamFactoryFailureDiscardsRuntimeChangesAndDisablesFailedAPI(t *testing.T) {
 	nodeCellRequireNode(t)
-	root := filepath.Join(findModuleRoot(t), "test/parity/scenarios/extensions-runtime/testdata/factory-failure")
+	root, err := filepath.Abs(filepath.Join("testdata", "factory-failure"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	host := NewHost(t.TempDir())
 	t.Cleanup(func() { host.Shutdown("test done") })
 	var providers factoryProviderRecording
@@ -196,7 +199,10 @@ export default async function(pi) {
 	if line, err := bufio.NewReader(gate).ReadString('\n'); err != nil || line != "ready\n" {
 		t.Fatalf("factory barrier=%q error=%v", line, err)
 	}
-	working := filepath.Join(findModuleRoot(t), "test/parity/scenarios/extensions-runtime/testdata/factory-failure/working.mjs")
+	working, err := filepath.Abs(filepath.Join("testdata", "factory-failure", "working.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := host.Load(ctx, ExtConfig{Name: "working", Source: working, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}

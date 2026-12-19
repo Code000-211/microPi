@@ -17,38 +17,6 @@ import (
 	"time"
 )
 
-// proper-lockfile 4.1.2 reports a held lock as Error("Lock file is already being held") with code ELOCKED (lib/lockfile.js:53,68), and Pi's stores rethrow it unchanged (auth-storage.ts:82,141; settings-manager.ts:254; trust-manager.ts:152). PiG's contention error carries the same message, and errors.Is still matches ErrLocked. The oracle runs Pi's pinned proper-lockfile on the same held directory.
-func TestErrLockedCarriesProperLockfileMessageUpstream(t *testing.T) {
-	for _, row := range []struct {
-		api string
-		a   acquirer
-	}{{"sync", linkAcquirers[0]}, {"async", linkAcquirers[1]}} {
-		t.Run(row.api, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "auth.json")
-			createLockTarget(t, path)
-			if err := os.Mkdir(path+".lock", 0o777); err != nil {
-				t.Fatal(err)
-			}
-			pi := runProperLockfile(t, path, row.api)
-			message, ok := strings.CutPrefix(pi, "code=ELOCKED message=")
-			if !ok {
-				t.Fatalf("proper-lockfile %s on a held lock: %q, want ELOCKED", row.api, pi)
-			}
-			lock, err := row.a.run(path)
-			if lock != nil {
-				_ = lock.Release()
-				t.Fatal("acquired a held lock")
-			}
-			if !errors.Is(err, ErrLocked) || errors.Is(err, ErrLegacyLocked) {
-				t.Fatalf("err = %v, want ErrLocked", err)
-			}
-			if err.Error() != message {
-				t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), message)
-			}
-		})
-	}
-}
-
 func TestLockStaleAndCompromisedOwnership(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	createLockTarget(t, path)
@@ -166,7 +134,7 @@ func BenchmarkLockRoundTrip(b *testing.B) {
 	}
 }
 
-// proper-lockfile 4.1.2 lib/lockfile.js:119-138,153-156 reports a removed lock, a replaced lock or a lock the heartbeat cannot refresh within stale to onCompromised once; setLockAsCompromised (lib/lockfile.js:185-201) marks the lock released first.
+// The protocol (lib/lockfile.js:119-138,153-156) reports a removed lock, a replaced lock or a lock the heartbeat cannot refresh within stale to onCompromised once; setLockAsCompromised (lib/lockfile.js:185-201) marks the lock released first.
 func TestAcquireWithOptionsReportsHeartbeatCompromiseOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "owned")
 	compromised := make(chan error, 2)
@@ -262,86 +230,12 @@ func TestAcquireWithOptionsRechecksContextAfterAcquisition(t *testing.T) {
 	}
 }
 
-// runPiAcquireThenAbort runs Pi's FileAuthStorageBackend.withLockAsync on file with an AbortSignal that aborts right after proper-lockfile has taken the lock, so acquireLockAsync finds the signal aborted (auth-storage.ts:149-152). whileHeld, when not nil, runs in this process on the lock directory before the abort. It returns the rejection as "<name>: <message>", or "resolved".
-func runPiAcquireThenAbort(t *testing.T, file string, whileHeld func(lock string)) string {
-	t.Helper()
-	const script = `(async () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const [root, file, markers, handshake] = process.argv.slice(1);
-  const lockfile = require(path.join(root, 'node_modules', 'proper-lockfile'));
-  const { FileAuthStorageBackend } = await import(require('node:url').pathToFileURL(path.join(root, 'dist', 'core', 'auth-storage.js')).href);
-  const controller = new AbortController();
-  const lock = lockfile.lock;
-  lockfile.lock = async (...args) => {
-    const release = await lock(...args);
-    if (handshake === 'yes') {
-      // Written whole, then renamed, so the test never reads a partly written path.
-      fs.writeFileSync(path.join(markers, 'held.tmp'), file + '.lock');
-      fs.renameSync(path.join(markers, 'held.tmp'), path.join(markers, 'held'));
-      const sleeper = new Int32Array(new SharedArrayBuffer(4));
-      while (!fs.existsSync(path.join(markers, 'go'))) Atomics.wait(sleeper, 0, 0, 1);
-    }
-    controller.abort();
-    return release;
-  };
-  try {
-    await new FileAuthStorageBackend(file).withLockAsync(async () => ({ result: undefined }), { signal: controller.signal });
-    console.log('resolved');
-  } catch (err) {
-    console.log(err.name + ': ' + err.message);
-  }
-})()`
-	markers := filepath.Join(t.TempDir(), "markers")
-	if err := os.Mkdir(markers, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	handshake := "no"
-	if whileHeld != nil {
-		handshake = "yes"
-	}
-	root := filepath.Join(filepath.Dir(properLockfileModule(t)), "..")
-	cmd := exec.CommandContext(t.Context(), "node", "-e", script, root, file, markers, handshake)
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if whileHeld != nil {
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if lock, err := os.ReadFile(filepath.Join(markers, "held")); err == nil {
-				whileHeld(string(lock))
-				break
-			}
-			if time.Now().After(deadline) {
-				_ = cmd.Process.Kill()
-				t.Fatalf("Pi's store did not take its lock: %s", out.String())
-			}
-			time.Sleep(time.Millisecond)
-		}
-		if err := os.WriteFile(filepath.Join(markers, "go"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("node: %v\n%s", err, out.String())
-	}
-	return strings.TrimSpace(out.String())
-}
-
 // Pi's acquireLockAsync, finding the signal aborted once it holds the lock, releases the lock and throws the abort (auth-storage.ts:149-152): one error, and the lock directory is gone. PiG's Acquire returns the cancellation alone; it joined it with a second copy that Release added. AcquireWithOptions keeps the same contract.
 func TestAcquireAbortedAfterAcquisitionReturnsTheAbortUpstream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	createLockTarget(t, path)
 	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if got := runPiAcquireThenAbort(t, path, nil); got != "AbortError: This operation was aborted" {
-		t.Fatalf("Pi withLockAsync aborted after acquisition: %q, want the AbortError alone", got)
-	}
-	if _, err := os.Lstat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Pi's lock after the abort: %v", err)
 	}
 	for _, acquire := range []struct {
 		name string
@@ -400,7 +294,7 @@ console.log(entry ? entry[0] + ' ' + entry[1][1] : 'none');`
 	return errno, description
 }
 
-// proper-lockfile reports a missing lock directory as the fs error itself with code ECOMPROMISED (lib/lockfile.js:119-121) and a replaced lock as `Unable to update lock within the stale threshold` (lib/lockfile.js:129-138).
+// The protocol reports a missing lock directory as the fs error itself with code ECOMPROMISED (lib/lockfile.js:119-121) and a replaced lock as `Unable to update lock within the stale threshold` (lib/lockfile.js:129-138).
 func TestCompromisedErrorsCarryProperLockfileMessages(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "owned.lock")
 	_, statErr := os.Stat(path)
@@ -437,9 +331,9 @@ func TestCompromisedErrorsCarryProperLockfileMessages(t *testing.T) {
 	}
 }
 
-// The heartbeat reports the two proper-lockfile compromise shapes with their Node messages.
+// The heartbeat reports the two compromise shapes with their Node messages.
 //
-// A foreign write that lands between the heartbeat's stat and its utimes is overwritten by that utimes in proper-lockfile too (lib/lockfile.js:114-143), and the compromise is then never reported for that write. The harness therefore repeats the damage on every poll, as a still-running foreign writer would, so the test measures the heartbeat's detection and not the scheduling of a single write. One heartbeat interval is 5 ms and proper-lockfile's own default is stale/2 (lib/lockfile.js:220), so the 5 s wait is 1000 intervals.
+// A foreign write that lands between the heartbeat's stat and its utimes is overwritten by that utimes in the protocol too (lib/lockfile.js:114-143), and the compromise is then never reported for that write. The harness therefore repeats the damage on every poll, as a still-running foreign writer would, so the test measures the heartbeat's detection and not the scheduling of a single write. One heartbeat interval is 5 ms and the protocol's own default is stale/2 (lib/lockfile.js:220), so the 5 s wait is 1000 intervals.
 func TestHeartbeatCompromiseMessages(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -680,7 +574,7 @@ func TestHeartbeatComparesMtimesAsNodeDates(t *testing.T) {
 	}
 }
 
-// proper-lockfile's exit hook removes the directory of every lock still in its registry (lib/lockfile.js:331-337); a released lock and a compromised lock (lib/lockfile.js:195-197) have already left it.
+// The protocol's exit hook removes the directory of every lock still in its registry (lib/lockfile.js:331-337); a released lock and a compromised lock (lib/lockfile.js:195-197) have already left it.
 func TestRemoveHeldLocksRemovesOnlyLocksStillHeld(t *testing.T) {
 	root := t.TempDir()
 	options := AcquireOptions{Stale: time.Second, Update: 5 * time.Millisecond, Retry: time.Millisecond, OnCompromised: func(error) {}}

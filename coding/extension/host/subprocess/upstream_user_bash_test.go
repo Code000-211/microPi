@@ -13,7 +13,7 @@ import (
 
 // The real subprocess return must retain the property distinctions used by Pi runner.ts:136-159.
 func TestNodeUserBashResultValidation(t *testing.T) {
-	source, err := filepath.Abs("../../../../test/parity/scenarios/extensions-runtime/testdata/ext/user-bash-validation.mjs")
+	source, err := filepath.Abs(filepath.Join("testdata", "user-bash-validation.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}

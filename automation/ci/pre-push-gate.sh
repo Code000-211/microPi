@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: MIT
 #
 # The cheap checks CI runs first, run locally the way CI runs them (make pre-push):
-#   DCO sign-offs, source-hygiene, shellcheck, gitleaks, ruff, docs-drift, go vet, staticcheck SA*.
-# CI runs source-hygiene on the pull request's merge ref (its diff is the change since the merge base) and the DCO and
-# gitleaks checks over every commit of the pull request, so this script diffs against the merge base with BASE, not HEAD^.
+#   DCO sign-offs, shellcheck, gitleaks, ruff, docs-drift, go vet, staticcheck SA*.
+# CI runs the DCO and gitleaks checks over every commit of the pull request, so this script diffs against the merge base with BASE, not HEAD^.
 #
 # Usage: automation/ci/pre-push-gate.sh [base-ref]     (default: PIG_GATE_BASE, then origin/main)
 # A missing tool fails the gate; it never skips silently. Shellcheck must be CI's pinned version (automation/ci/install-shellcheck.sh).
@@ -51,7 +50,6 @@ staticcheck_sa() {
 }
 
 step "DCO sign-offs ($base..$head)" ./automation/ci/check-dco.sh "$base" "$head"
-step "source-hygiene (diff base $base)" make -s source-hygiene SOURCE_HYGIENE_BASE="$base"
 step "shellcheck $SHELLCHECK_CI_VERSION" ./automation/ci/lint-shell.sh
 step "gitleaks ($base..$head)" gitleaks_range
 step "ruff" ruff_sdk

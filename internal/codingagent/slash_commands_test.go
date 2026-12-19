@@ -753,7 +753,7 @@ func TestBuiltinSlashCommandsFollowUpstreamOrder(t *testing.T) {
 	want := []string{
 		"settings", "model", "tree", "thinking", "scoped-models", "export", "import", "share", "bug",
 		"copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login", "logout",
-		"new", "compact", "resume", "reload", "docs", "jobs", "remote", "quit", // µPi: /jobs and /remote
+		"new", "compact", "resume", "reload", "docs", "jobs", "remote", "btw", "quit", // µPi: /docs, /jobs, /remote, /btw
 	}
 	want = slices.DeleteFunc(want, strippedFeatureCommand) // a build that strips the changelog has no /changelog
 	var got []string
@@ -796,5 +796,59 @@ func TestInteractiveUnknownSlashShowsNoErrorOfItsOwn(t *testing.T) {
 	m.dispatchSlashContext(m.buildSlashContext(t.Context()), "/neww")
 	if text := stripANSITest(strings.Join(m.chatContainer.Render(120), "\n")); strings.Contains(text, "Error") || strings.Contains(text, "nknown") {
 		t.Errorf("transcript after an unknown slash: %q", text)
+	}
+}
+
+func TestBtwSlashCommandRegisteredAndDispatches(t *testing.T) {
+	r := NewSlashRegistry()
+	name, ok := r.Resolve("btw")
+	if !ok || name != "btw" {
+		t.Fatalf("/btw not registered in SlashRegistry: (%q, %v)", name, ok)
+	}
+	var found bool
+	for _, cmd := range BuiltinSlashCommands() {
+		if cmd.Name == "btw" {
+			found = true
+			if !cmd.TakesArguments {
+				t.Fatal("/btw should have TakesArguments=true")
+			}
+			break
+		}
+	}
+	if !found {
+		t.Fatal("/btw not found in BuiltinSlashCommands()")
+	}
+
+	// Non-interactive fallback when OpenBtw is nil.
+	sc, out, _, _ := newTestSlashContext()
+	if err := r.Dispatch(sc, "/btw what is this?", nil); err != nil {
+		t.Fatalf("/btw without OpenBtw returned error: %v", err)
+	}
+	if !strings.Contains(out.String(), "interactive mode") {
+		t.Fatalf("expected interactive mode fallback message, got %q", out.String())
+	}
+
+	// Interactive dispatch passes trimmed args to OpenBtw.
+	var gotQuestion string
+	called := 0
+	sc2, _, _, _ := newTestSlashContext()
+	sc2.OpenBtw = func(initialQuestion string) error {
+		called++
+		gotQuestion = initialQuestion
+		return nil
+	}
+	if err := r.Dispatch(sc2, "/btw   how does caching work?  ", nil); err != nil {
+		t.Fatalf("/btw with OpenBtw returned error: %v", err)
+	}
+	if called != 1 || gotQuestion != "how does caching work?" {
+		t.Fatalf("OpenBtw called %d times with %q, want 1 time with %q", called, gotQuestion, "how does caching work?")
+	}
+
+	// Empty args dispatch cleanly.
+	if err := r.Dispatch(sc2, "/btw", nil); err != nil {
+		t.Fatalf("/btw with empty args returned error: %v", err)
+	}
+	if called != 2 || gotQuestion != "" {
+		t.Fatalf("OpenBtw called %d times with %q, want 2 times with empty string", called, gotQuestion)
 	}
 }

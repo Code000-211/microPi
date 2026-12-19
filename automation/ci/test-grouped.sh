@@ -23,8 +23,6 @@ SHARDED_SPEC=(
   ./ai:10
   ./coding:6
   ./internal/codingagent:13
-  ./test/parity/interface-closure/autobind:4
-  ./test/parity/cmd/portmapcheck:4
   ./codemode:2
   ./durable/codemode:2
   ./coding/extension/host/subprocess:5
@@ -122,7 +120,7 @@ if [[ "$MODE" == changed ]]; then
     case "$kind" in
       direct) DIRECT_PKGS+=("$entry") ;;
       affected) AFFECTED+=("$entry") ;;
-      tagged) echo "[test-grouped] changed: $entry builds only under a tag; run its own target (make parity-family, make test-integration)" ;;
+      tagged) echo "[test-grouped] changed: $entry builds only under a tag; run its own target" ;;
       unmapped) echo "[test-grouped] changed: no package test reads $entry; CI's full suite covers it"; FULL_REASON+=("$entry is read by no package test") ;;
       module-wide) echo "[test-grouped] changed: $entry changes every package"; FULL_REASON+=("$entry changes every package") ;;
     esac
@@ -209,7 +207,7 @@ if [[ "$MODE" != "report" ]]; then
 fi
 
 # Warm with go list -export: it compiles every package into the build cache and links nothing, where go build ./... links every command and discards it on each run.
-# Tests that build Pig, a packed extension cell or a Piglet run their own `go build` in a child process. Those builds share no work with the `go test` action graph, so on a cold Go build cache (the first run after go.mod or go.sum changes) each one recompiles the whole dependency graph while the 12-way package pool competes for the same cores, and a build bounded by the 2-minute extension-validation deadline is killed. Compile each flag set once here so every child build links from the cache: -trimpath changes every package's action ID, and CGO_ENABLED changes every package that reaches net or os/user. The default set serves go test itself, the default-CGO -trimpath set serves `pig build` and native Piglet Binary builds (coding/cli/build_command.go, coding/pigletbuild/native_build.go), and the CGO_ENABLED=0 -trimpath set serves extension and packed-cell builds (coding/extension/host/subprocess/builder.go, coding/extension/host/runtimecell/go_packed.go). An extension or packed-cell build compiles PiG as a dependency module, and -trimpath then maps its source directories to github.com/MichaelKinsy/PiG@<version>/... where the main-module builds above map them to github.com/MichaelKinsy/PiG/..., so those builds share no compiled PiG package with them (about 60 packages for the Porter extension). Building the in-repo Porter extension module with GOWORK=off (the packed build's setting) compiles that dependency-module set once.
+# Tests that build Pig, a packed extension cell or a Piglet run their own `go build` in a child process. Those builds share no work with the `go test` action graph, so on a cold Go build cache (the first run after go.mod or go.sum changes) each one recompiles the whole dependency graph while the 12-way package pool competes for the same cores, and a build bounded by the 2-minute extension-validation deadline is killed. Compile each flag set once here so every child build links from the cache: -trimpath changes every package's action ID, and CGO_ENABLED changes every package that reaches net or os/user. The default set serves go test itself, the default-CGO -trimpath set serves `pig build` and native Piglet Binary builds (coding/cli/build_command.go, coding/pigletbuild/native_build.go), and the CGO_ENABLED=0 -trimpath set serves extension and packed-cell builds (coding/extension/host/subprocess/builder.go, coding/extension/host/runtimecell/go_packed.go). An extension or packed-cell build compiles PiG as a dependency module, and -trimpath then maps its source directories to github.com/MichaelKinsy/PiG@<version>/... where the main-module builds above map them to github.com/MichaelKinsy/PiG/..., so those builds share no compiled PiG package with them.
 # Only the heavy packages run those child builds, so changed mode warms the cache only when it tests one of them.
 # Callers that already warmed every flag set (for example CI after `make test-warm`) set PIG_GO_WARMED=1 to skip repeating the four `go list -export` passes.
 if [[ "${PIG_GO_WARMED:-0}" != 1 && "$MODE" != "report" && ( "$MODE" != changed || ${#HEAVY_PKGS[@]} -gt 0 ) ]]; then
@@ -217,7 +215,6 @@ if [[ "${PIG_GO_WARMED:-0}" != 1 && "$MODE" != "report" && ( "$MODE" != changed 
   go list -export -f '' ./... >/dev/null
   go list -trimpath -export -f '' ./... >/dev/null
   CGO_ENABLED=0 go list -trimpath -export -f '' ./... >/dev/null
-  (cd piglets/porter/extensions/pig-porter && GOWORK=off CGO_ENABLED=0 go list -trimpath -export -f '' ./... >/dev/null)
 fi
 
 echo "[test-grouped] mode=$MODE"
@@ -236,8 +233,31 @@ if [[ "$MODE" != "report" ]]; then
   # A fixed descriptor: Bash 3.2 has no {name}> allocation.
   exec 9>"$ROOT/tmp/test-grouped.lock"
   if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
-    echo "[test-grouped] another test-grouped.sh run is using this checkout; waiting for it" >&2
-    flock 9
+    # The wait is bounded: a run killed with -9 leaves no holder, but a wedged one must not block
+    # every later run in this checkout forever. PIG_TEST_LOCK_TIMEOUT caps the wait in seconds
+    # (default 1800 = 30m); at the ceiling the holder is named and the run fails.
+    lock_wait=${PIG_TEST_LOCK_TIMEOUT:-1800}
+    case $lock_wait in ''|*[!0-9]*) lock_wait=1800 ;; esac
+    (( lock_wait > 0 )) || lock_wait=1800
+    echo "[test-grouped] another test-grouped.sh run is using this checkout; waiting up to ${lock_wait}s for its lock (PIG_TEST_LOCK_TIMEOUT)" >&2
+    lock_deadline=$((SECONDS + lock_wait))
+    while ! flock -n 9; do
+      if (( SECONDS >= lock_deadline )); then
+        echo "[test-grouped] the checkout lock $ROOT/tmp/test-grouped.lock is still held after ${lock_wait}s; the holding run is wedged or gone. Holder:" >&2
+        lock_named=0
+        if command -v fuser >/dev/null 2>&1; then
+          fuser -v "$ROOT/tmp/test-grouped.lock" >&2 || true
+          lock_named=1
+        fi
+        if command -v lsof >/dev/null 2>&1; then
+          lsof "$ROOT/tmp/test-grouped.lock" >&2 || true
+          lock_named=1
+        fi
+        (( lock_named )) || echo "[test-grouped] no fuser or lsof on PATH to name the holder" >&2
+        exit 1
+      fi
+      sleep 1
+    done
   fi
 fi
 trap '[[ -z "$SCRATCH" ]] || rm -rf "$SCRATCH"; [[ -z "$AGENT_GUARD" ]] || rm -rf "$AGENT_GUARD" "$AGENT_GUARD.manifest"' EXIT

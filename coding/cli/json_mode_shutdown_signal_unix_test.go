@@ -22,10 +22,10 @@ func TestJSONModeShutdownHandlerOutputIsNotWrittenOnSIGTERM(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping signal test in short mode")
 	}
-	root, binary := shutdownWriterRoot(t)
+	_, binary := shutdownWriterRoot(t)
 	workDir := t.TempDir()
 	cmd := exec.Command(binary, "--mode", "json", "--model", "test-faux/faux-1", "--no-session",
-		"-e", filepath.Join(root, "test", "parity", "testdata", "shutdown-writer", "node"), "Run: sleep for a while")
+		"-e", shutdownWriterFixture(t, "node"), "Run: sleep for a while")
 	cmd.Dir = workDir
 	home := t.TempDir()
 	cmd.Env = append(os.Environ(), "PIG_HOME="+home, "PI_HOME="+home, "PIG_TEST_FAUX=1", "PIG_TEST_FAUX_SCENARIO=parity-basic")

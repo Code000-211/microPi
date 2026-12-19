@@ -12,7 +12,7 @@ The helpers Pi exports to extensions keep their names in Go case and behave like
 
 ## Upgrading an older extension
 
-`pig extension upgrade` applies the rewrite rules in the `upgrade` package of this module to an extension written for an earlier SDK. Add a rule there, with an old-extension fixture under `upgrade/testdata/fixtures`, for every breaking change; `make sdk-apidiff` fails a break without a rule and a release note. See the upgrade section of the extensions guide.
+`pig extension upgrade` applies the rewrite rules in the `upgrade` package of this module to an extension written for an earlier SDK. Add a rule there, with an old-extension fixture under `upgrade/testdata/fixtures`, for every breaking change. See the upgrade section of the extensions guide.
 
 ## Breaking changes / migration to 0.3.0
 

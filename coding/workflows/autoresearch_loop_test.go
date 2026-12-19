@@ -72,7 +72,7 @@ func TestAutoresearchBeforeSettleTable(t *testing.T) {
 	// spec-coverage (B5): the decision-table cases below pin the settle hook
 	// against continueLoopGuard (Model.lean notes 7, 9, 10, 12); calls stay at
 	// the top level (runtime catalog records t.Name()).
-	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:e9c4ffd26bad")
+	speccov.SatisfiesLeanClaim(t, "AR-RESUME-ARMED:d5793af8f9b5")
 	speccov.SatisfiesLeanClaim(t, "AR-NUDGE-BOUNDED:06a819cff7d3")
 	speccov.SatisfiesLeanClaim(t, "AR-CAP-BOUNDED:239f3f20568a")
 	cases := []struct {
@@ -168,21 +168,20 @@ func TestAutoresearchBeforeSettleTable(t *testing.T) {
 			},
 		},
 		{
-			name:    "nudge cap stops continuation, mode stays on (note 10)",
-			outcome: extension.AgentActivityCompleted,
+			name:        "default config leaves nudges unbounded past model cap",
+			outcome:     extension.AgentActivityCompleted,
+			wantHandled: true,
 			setup: func(t *testing.T, ctrl *Controller) {
 				arArmSettleState(ctrl)
 				arSettleMutate(ctrl, func(st *AutoresearchState) { st.NudgeCount = maxAutoresearchNudges })
 			},
 			check: func(t *testing.T, ctrl *Controller, res extension.AgentBeforeSettleEventResult) {
 				st := arState(ctrl)
-				// The guard blocks at the cap BEFORE the effect runs, so neither
-				// the counter nor the arm is consumed (stale-armed, note 9).
-				if st.NudgeCount != maxAutoresearchNudges || !st.ArmedResume {
-					t.Fatalf("state = %+v, want nudge cap held and arm untouched", st)
+				if st.NudgeCount != maxAutoresearchNudges+1 || st.ArmedResume {
+					t.Fatalf("state = %+v, want continuation to fire when maxNudges is unbounded", st)
 				}
-				if ctrl.activeMode != "autoresearch" {
-					t.Fatalf("activeMode = %q, want the mode to stay on at the nudge cap", ctrl.activeMode)
+				if continueLoopGuardWithCap(st, maxAutoresearchNudges) {
+					t.Fatal("continueLoopGuardWithCap must still block when an explicit cap is configured")
 				}
 			},
 		},
@@ -626,7 +625,7 @@ func TestAutoresearchResearcherDoctrine(t *testing.T) {
 		t.Fatalf("start message lost the goal: %q", start)
 	}
 	st := AutoresearchState{SessionOpened: true, Goal: "minimize val", MetricDirection: AutoresearchLower}
-	nudge := autoresearchContinueNudge(&st, 1)
+	nudge := autoresearchContinueNudge(&st, 1, 0)
 	for _, text := range []struct{ label, body string }{{"start message", start}, {"nudge", nudge}} {
 		for _, m := range markers {
 			if !strings.Contains(text.body, m) {

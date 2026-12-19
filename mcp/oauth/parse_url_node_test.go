@@ -34,7 +34,7 @@ func TestParseURLMatchesNodeNewURL(t *testing.T) {
 		"wss://e.com:443/", "ftp://e.com:21", "file:///C:/a/../b", "data:text/plain,hi there",
 	}
 	b, _ := json.Marshal(inputs)
-	out, err := exec.Command("node", "-e", `const xs=JSON.parse(process.argv[1]);console.log(JSON.stringify(xs.map(x=>{try{return new URL(x).href}catch(e){return "THROW"}})))`, string(b)).Output()
+	out, err := exec.CommandContext(t.Context(), "node", "-e", `const xs=JSON.parse(process.argv[1]);console.log(JSON.stringify(xs.map(x=>{try{return new URL(x).href}catch(e){return "THROW"}})))`, string(b)).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

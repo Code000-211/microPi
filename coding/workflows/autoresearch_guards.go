@@ -285,10 +285,11 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		return autoresearchStateToCsexp(runCompleteEffect(st, runID, exitCode, parsedMetric), toState)
 	case "LogExperiment":
 		// :justification is optional (missing or `none` = none, Model.lean
-		// note 17) and decoded through the known-args pin: unknown args error,
+		// note 17) and :judgeApproved is optional (missing = true, note 18);
+		// both are decoded through the known-args pin: unknown args error,
 		// never silently ignored (T2 finding m4). The effect stays
-		// justification-free — the justification is event-local.
-		if err := oracleCheckKnownArgs(event, "runId", "status", "justification"); err != nil {
+		// justification- and judge-free — both are event-local.
+		if err := oracleCheckKnownArgs(event, "runId", "status", "justification", "judgeApproved"); err != nil {
 			return nil, err
 		}
 		runID, err := oracleArgString(event, "runId")
@@ -307,7 +308,11 @@ func autoresearchOracleStep(st AutoresearchState, event specsexp.List, toState s
 		if err != nil {
 			return nil, err
 		}
-		if !logExperimentGuard(st, runID, status, justification) {
+		judgeApproved, err := oracleArgOptBool(event, "judgeApproved", true)
+		if err != nil {
+			return nil, err
+		}
+		if !logExperimentGuard(st, runID, status, justification, judgeApproved) {
 			return specsexp.Bool(false), nil
 		}
 		return autoresearchStateToCsexp(logExperimentEffect(st, runID, status), toState)
@@ -553,6 +558,24 @@ func oracleArgOptString(l specsexp.List, key string) (*string, error) {
 		return &s, nil
 	}
 	return nil, fmt.Errorf("autoresearch oracle: :%s must be none or a string, got %v", key, v)
+}
+
+// oracleArgOptBool decodes an optional Bool event argument with a caller-
+// supplied default: ABSENT returns def; a keyword present WITHOUT a value
+// hard-errors via oracleArgOptionalTerm; any non-Bool value hard-errors.
+func oracleArgOptBool(l specsexp.List, key string, def bool) (bool, error) {
+	v, ok, err := oracleArgOptionalTerm(l, key)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return def, nil
+	}
+	b, ok := v.(specsexp.Bool)
+	if !ok {
+		return false, fmt.Errorf("autoresearch oracle: :%s must be a boolean, got %v", key, v)
+	}
+	return bool(b), nil
 }
 
 // oracleArgStringList decodes a bare-string list event argument (Escalate's

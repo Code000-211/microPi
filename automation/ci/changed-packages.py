@@ -194,7 +194,7 @@ def referencing(name: str, sources: dict[str, dict[Path, None]], tested: set[str
     parent = PurePosixPath(name).parent
     if parent.parts[:1] and parent.parts[0] in NAMED_DIRECTORIES:
         patterns.append(re.escape(parent.parts[0]))
-    # A directory of three or more components names one fixture tree (test/parity/scenarios/rpc); a shorter one names a whole area of the repository and would select most packages.
+    # A directory of three or more components names one fixture tree (automation/images/npm-runtime); a shorter one names a whole area of the repository and would select most packages.
     if len(parent.parts) >= 3:
         patterns.append(path_pattern(parent))
     needle = re.compile("|".join(patterns))

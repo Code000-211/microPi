@@ -5,6 +5,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -115,5 +117,18 @@ func TestBuiltinLlamaRegistersItsNativeProviderAndCommandThroughTheLoader(t *tes
 	}
 	if !slices.Equal(ids, []string{"llama.cpp"}) {
 		t.Fatalf("pending native providers = %q, want [llama.cpp]", ids)
+	}
+}
+
+func writeResourceTestFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for path, content := range files {
+		path = filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

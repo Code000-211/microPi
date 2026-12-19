@@ -137,48 +137,6 @@ func TestStackedInlineRenderingTakesCodesOutsideEveryLevel(t *testing.T) {
 	}
 }
 
-// TestMarkdownInlineLatexOffMatchesPi renders inline and display math inside emphasis, links and headings with renderLatex off and on, in the stock themes (whose emphasis the one-pass writer renders) and the tagged one, with and without a text style.
-func TestMarkdownInlineLatexOffMatchesPi(t *testing.T) {
-	off, on := false, true
-	// pi-tui's first theme initialisation of the oracle process runs before it sets the terminal capabilities, so a stock theme first in the batch would render in 256 colors.
-	probes := []markdownContractProbe{{Text: "x", Theme: "tagged", Ops: markdownContractRenderOps(5)}}
-	for _, doc := range []string{"$x^2$", "**$x^2$**", "*a $\\alpha$ b* **$y_1$**", "~~$a+b$~~ and `$c$`", "[$x$](u) **[$y$](v)**", "# $x$ **$y$**", "> *$x$*", "- **$x$** $y$", "$$\nz\n$$", "**a** \\(x\\) \\[y\\]", "$a$$b$ **$c$$d$**"} {
-		for _, latex := range []*bool{&off, &on, nil} {
-			for _, apply := range []func(*markdownContractProbe){
-				func(p *markdownContractProbe) { p.Theme = "dark" },
-				func(p *markdownContractProbe) { p.Theme = "light" },
-				func(p *markdownContractProbe) {},
-				func(p *markdownContractProbe) {
-					p.Theme, p.Style = "dark", &markdownContractStyle{Color: true, Italic: true}
-				},
-			} {
-				probe := markdownContractProbe{Text: doc, Theme: "tagged", Options: markdownContractOptions{RenderLatex: latex}, Ops: markdownContractRenderOps(8, 60)}
-				apply(&probe)
-				probes = append(probes, probe)
-			}
-		}
-	}
-	if failures := compareMarkdownContract(t, probes); failures > 0 {
-		t.Errorf("%d of %d probes differ from Pi", failures, len(probes))
-	}
-}
-
-// TestMarkdownTextStyleCombinationsMatchPi renders emphasis, code, links, quotes, lists and headings under every combination of the five text style flags (color, bold,
-// italic, strikethrough, underline) in the stock dark theme, so each flag is the only one set in some probe.
-func TestMarkdownTextStyleCombinationsMatchPi(t *testing.T) {
-	// pi-tui's first theme initialisation of the oracle process runs before it sets the terminal capabilities, so a stock theme first in the batch would render in 256 colors.
-	probes := []markdownContractProbe{{Text: "x", Theme: "tagged", Ops: markdownContractRenderOps(5)}}
-	for _, doc := range []string{"plain **b** *i* ~~s~~ `c` [l](u)", "**a *b ~~c~~ d* e**\nline two", "> quote **b**\n> *i*", "- item **b**\n- [ ] task *i*", "### head **b**", "<b>x</b>", "a\r\nb"} {
-		for flags := range 32 {
-			style := markdownContractStyle{Color: flags&1 != 0, Bold: flags&2 != 0, Italic: flags&4 != 0, Strikethrough: flags&8 != 0, Underline: flags&16 != 0}
-			probes = append(probes, markdownContractProbe{Text: doc, Theme: "dark", Style: &style, Ops: markdownContractRenderOps(10, 60)})
-		}
-	}
-	if failures := compareMarkdownContract(t, probes); failures > 0 {
-		t.Errorf("%d of %d probes differ from Pi", failures, len(probes))
-	}
-}
-
 // SetDefaultColor and the default italic of an assistant thinking block style text as a default text style whose color opens with the same code does: through every container that renders its content again (list items, quotes), HTML blocks and display math included.
 func TestMarkdownDefaultColorEqualsAColorTextStyle(t *testing.T) {
 	const open = "\x1b[38;5;244m"
@@ -208,28 +166,5 @@ func TestMarkdownTableWithoutHeaderCellsRendersNothing(t *testing.T) {
 		if rows := NewMarkdown("").renderMarkdownTable(nil, &markedBlock{kind: "table"}, width, nil); len(rows) != 0 {
 			t.Errorf("width %d: %q", width, rows)
 		}
-	}
-}
-
-// TestMarkdownBackslashEscapesInEmphasisMatchPi renders escapes inside emphasis, links and plain text with preserveBackslashEscapes on and off, in the stock themes (whose emphasis the one-pass writer renders), the tagged theme and under a text style.
-func TestMarkdownBackslashEscapesInEmphasisMatchPi(t *testing.T) {
-	probes := []markdownContractProbe{{Text: "x", Theme: "tagged", Ops: markdownContractRenderOps(5)}}
-	for _, doc := range []string{"\\*a\\*", "**\\*b\\***", "*a \\_ b* ~~\\~c~~", "[\\[l\\]](u) **\\#**", "a\\\\b **c\\\\d**", "\\<x\\> **\\&**"} {
-		for _, preserve := range []bool{false, true} {
-			for _, apply := range []func(*markdownContractProbe){
-				func(p *markdownContractProbe) { p.Theme = "dark" },
-				func(p *markdownContractProbe) {},
-				func(p *markdownContractProbe) {
-					p.Theme, p.Style = "light", &markdownContractStyle{Color: true, Italic: true}
-				},
-			} {
-				probe := markdownContractProbe{Text: doc, Theme: "tagged", Options: markdownContractOptions{PreserveBackslashEscapes: preserve}, Ops: markdownContractRenderOps(8, 60)}
-				apply(&probe)
-				probes = append(probes, probe)
-			}
-		}
-	}
-	if failures := compareMarkdownContract(t, probes); failures > 0 {
-		t.Errorf("%d of %d probes differ from Pi", failures, len(probes))
 	}
 }

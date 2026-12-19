@@ -16,7 +16,6 @@ func TestDependabotCoversMaintainedManifests(t *testing.T) {
 	config := string(data)
 	for _, directory := range []string{
 		"/",
-		"/automation/images/ci-parity",
 		"/automation/images/npm-runtime",
 		"/coding/cli/testdata/login-preview",
 		"/coding/extension/host/subprocess/testdata/sdk-fixture",
@@ -25,8 +24,6 @@ func TestDependabotCoversMaintainedManifests(t *testing.T) {
 		"/extensions/sdk-py",
 		"/extensions/sdk-rs",
 		"/extensions/sdk-ts",
-		"/test/parity/interface-extractor",
-		"/piglets/porter/extensions/pig-porter",
 		"/piglets/standard",
 		"/test/extension-conformance/testdata/rust-sdk-fixture",
 		"/test/term-engines/alacritty",

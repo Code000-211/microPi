@@ -70,12 +70,12 @@ func startProviderObjectPair(t *testing.T, root, role, language, placement, call
 	host.SetProviderCallbacks(services.Registry().RegisterExtensionProvider, services.Registry().UnregisterProvider)
 	host.SetNativeProviderCallback(services.Registry().RegisterNativeProvider)
 	host.SetUIBridge(subprocess.NewUIBridge(nil))
-	owner := subprocess.ExtConfig{Name: "extension-provider-carrier-owner", Source: filepath.Join(root, "test/parity/scenarios/testdata/extension-provider-carrier-owner.mjs"), Enabled: true, Isolation: "strict"}
+	owner := subprocess.ExtConfig{Name: "extension-provider-carrier-owner", Source: filepath.Join(root, "test/extension-conformance/testdata/extension-provider-carrier-owner.mjs"), Enabled: true, Isolation: "strict"}
 	if os.Getenv("CARRIER_REFRESH_AUTH") != "" {
 		// TestProviderObjectReadBackRefreshModelsAuthAcrossSDKs: the Node owner registers its Provider with refreshModelsAuth too.
-		owner.Source = filepath.Join(root, "test/parity/scenarios/testdata/extension-provider-carrier-owner-configured.mjs")
+		owner.Source = filepath.Join(root, "test/extension-conformance/testdata/extension-provider-carrier-owner-configured.mjs")
 	}
-	reader := subprocess.ExtConfig{Name: "extension-provider-carrier-remote", Source: filepath.Join(root, "test/parity/scenarios/testdata/extension-provider-carrier-remote.mjs"), Enabled: true, Isolation: "strict"}
+	reader := subprocess.ExtConfig{Name: "extension-provider-carrier-remote", Source: filepath.Join(root, "test/extension-conformance/testdata/extension-provider-carrier-remote.mjs"), Enabled: true, Isolation: "strict"}
 	native := subprocess.ExtConfig{Name: "provider-object-" + language, Source: filepath.Join(root, "test/extension-conformance/testdata/provider-object-"+language), Enabled: true, Isolation: "strict", RuntimeKind: "subprocess", RuntimeLanguage: language, EntrypointKind: "factory"}
 	switch language {
 	case "go":
@@ -367,7 +367,7 @@ func TestProviderObjectReadBackRefreshModelsAuthAcrossSDKs(t *testing.T) {
 		host.SetUIBridge(subprocess.NewUIBridge(nil))
 		var configs []subprocess.ExtConfig
 		for _, name := range []string{"extension-provider-carrier-owner-configured", "extension-provider-carrier-remote"} {
-			configs = append(configs, subprocess.ExtConfig{Name: name, Source: filepath.Join(root, "test/parity/scenarios/testdata", name+".mjs"), Enabled: true, Isolation: "strict"})
+			configs = append(configs, subprocess.ExtConfig{Name: name, Source: filepath.Join(root, "test/extension-conformance/testdata", name+".mjs"), Enabled: true, Isolation: "strict"})
 		}
 		loaded, errs := host.LoadAll(t.Context(), configs)
 		if len(errs) != 0 || len(loaded) != 2 {
@@ -395,7 +395,7 @@ func startNodeProviderObject(t *testing.T) *coding.AgentSessionServices {
 	host.SetProviderCallbacks(services.Registry().RegisterExtensionProvider, services.Registry().UnregisterProvider)
 	host.SetNativeProviderCallback(services.Registry().RegisterNativeProvider)
 	host.SetUIBridge(subprocess.NewUIBridge(nil))
-	source, err := filepath.Abs("../parity/scenarios/testdata/extension-provider-carrier-owner-configured.mjs")
+	source, err := filepath.Abs(filepath.Join("testdata", "extension-provider-carrier-owner-configured.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func testNodeProviderObjectCarrier(t *testing.T, remote bool) {
 	}
 	for _, suffix := range []string{"owner", reader} {
 		name := "extension-provider-carrier-" + suffix
-		source, err := filepath.Abs(filepath.Join("../parity/scenarios/testdata", name+".mjs"))
+		source, err := filepath.Abs(filepath.Join("testdata", name+".mjs"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -3,13 +3,8 @@
 package ai
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"os/exec"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // Every API module's `stream` (packages/ai/src/api/<api>.ts) runs its request inside its own `(async () => { try { ... } catch (error) { ... } })()`, so a failure there,
@@ -98,108 +93,6 @@ func TestLazyAPIEntryPointsEndModuleFailuresLikeTheModuleUpstream(t *testing.T) 
 					t.Errorf("result = %v %q, want aborted", message.StopReason, message.ErrorMessage)
 				}
 			})
-		}
-	}
-}
-
-// The pinned pi-ai entry points decide the same cases: a missing key gives the same api, stop reason and error message, and a request aborted before it starts
-// ends with the same stop reason and error message (testdata/lazy_api_failures.mjs drives api/*.lazy.js with a model whose api names another API).
-func TestLazyAPIEntryPointFailuresMatchPi(t *testing.T) {
-	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
-	t.Setenv("GCLOUD_PROJECT", "")
-	type probe struct {
-		Module   string `json:"module"`
-		Factory  string `json:"factory"`
-		ModelAPI API    `json:"modelApi"`
-		APIKey   string `json:"apiKey,omitempty"`
-		Aborted  bool   `json:"aborted,omitempty"`
-		Simple   bool   `json:"simple,omitempty"`
-	}
-	entries := []struct {
-		api     API
-		factory string
-		streams func() *ProviderStreams
-	}{
-		{APIAnthropicMessages, "anthropicMessagesApi", AnthropicMessagesAPI},
-		{APIAzureOpenAIResponses, "azureOpenAIResponsesApi", AzureOpenAIResponsesAPI},
-		{APIGoogleGenerativeAI, "googleGenerativeAIApi", GoogleGenerativeAIAPI},
-		{APIGoogleVertex, "googleVertexApi", GoogleVertexAPI},
-		{APIMistralConversations, "mistralConversationsApi", MistralConversationsAPI},
-		{APIOpenAICodexResponses, "openAICodexResponsesApi", OpenAICodexResponsesAPI},
-		{APIOpenAICompletions, "openAICompletionsApi", OpenAICompletionsAPI},
-		{APIOpenAIResponses, "openAIResponsesApi", OpenAIResponsesAPI},
-		{APIPiMessages, "piMessagesApi", PiMessagesAPI},
-	}
-	var probes []probe
-	var streams []func() *ProviderStreams
-	for _, entry := range entries {
-		modelAPI := APIAnthropicMessages
-		if entry.api == APIAnthropicMessages {
-			modelAPI = APIOpenAICompletions
-		}
-		key := "k"
-		if entry.api == APIOpenAICodexResponses {
-			key = codexToken()
-		}
-		for _, simple := range []bool{false, true} {
-			probes = append(probes, probe{Module: string(entry.api), Factory: entry.factory, ModelAPI: modelAPI, Simple: simple})
-			probes = append(probes, probe{Module: string(entry.api), Factory: entry.factory, ModelAPI: modelAPI, APIKey: key, Aborted: true, Simple: simple})
-			streams = append(streams, entry.streams, entry.streams)
-		}
-	}
-	input, err := json.Marshal(probes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/lazy_api_failures.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	raw, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, stderr.String())
-	}
-	var want []struct {
-		API          API        `json:"api"`
-		StopReason   StopReason `json:"stopReason"`
-		ErrorMessage string     `json:"errorMessage"`
-	}
-	if err := json.Unmarshal(raw, &want); err != nil {
-		t.Fatal(err)
-	}
-	if len(want) != len(probes) {
-		t.Fatalf("Pi oracle answered %d cases, want %d", len(want), len(probes))
-	}
-	transcript := NormalizeContext(Context{Messages: []Message{UserMessage{Content: UserText("hi")}}})
-	for i, probe := range probes {
-		srv, _ := recordingEndpoint(t)
-		model := &Model{ID: "model-x", DisplayName: "model-x", Input: []string{"text"}, ProviderMeta: ProviderMetadata{API: probe.ModelAPI, ProviderID: "p", BaseURL: srv.URL}}
-		ctx := t.Context()
-		if probe.Aborted {
-			aborted, cancel := context.WithCancel(ctx)
-			cancel()
-			ctx = aborted
-		}
-		entry := streams[i]().Stream
-		if probe.Simple {
-			entry = streams[i]().StreamSimple
-		}
-		stream, err := entry(ctx, model, transcript, StreamOptions{APIKey: probe.APIKey})
-		if err != nil {
-			t.Fatalf("%+v: the call failed: %v", probe, err)
-		}
-		got := stream.Result()
-		if probe.Aborted {
-			// The abort text is the module's own: retryProviderRequest's "Request aborted" (provider-retry.ts:71-75), or the
-			// signal's reason where the module calls signal.throwIfAborted() first (anthropic-messages.ts:647: "This
-			// operation was aborted" for a plain abort()).
-			if got.StopReason != want[i].StopReason || got.ErrorMessage != want[i].ErrorMessage {
-				t.Errorf("%s simple=%v aborted: %v %q, Pi %v %q", probe.Module, probe.Simple, got.StopReason, got.ErrorMessage, want[i].StopReason, want[i].ErrorMessage)
-			}
-			continue
-		}
-		if got.API != want[i].API || got.StopReason != want[i].StopReason || got.ErrorMessage != want[i].ErrorMessage {
-			t.Errorf("%s simple=%v missing key: %q %v %q, Pi %q %v %q", probe.Module, probe.Simple, got.API, got.StopReason, got.ErrorMessage, want[i].API, want[i].StopReason, want[i].ErrorMessage)
 		}
 	}
 }

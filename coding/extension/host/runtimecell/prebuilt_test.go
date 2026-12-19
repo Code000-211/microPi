@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/MichaelKinsy/PiG/internal/testbudget"
 )
 
 type fakeResolver struct {
@@ -81,7 +83,7 @@ func TestBuildRustPackedCell_PrebuiltShortCircuits(t *testing.T) {
 	t.Cleanup(func() { SetPrebuiltResolver(nil) })
 
 	exts := []RustExtension{{Name: "rust-helper", Root: filepath.Join(dir, "nope"), Package: "rust_helper", Crate: "rust_helper", Factory: "", Hash: "r1"}}
-	cell, err := BuildRustPackedCell(context.Background(), t.TempDir(), "rust-cell", exts)
+	cell, err := BuildRustPackedCell(testbudget.DeadlineContext(t), t.TempDir(), "rust-cell", exts)
 	if err != nil {
 		t.Fatalf("prebuilt short-circuit should not build: %v", err)
 	}

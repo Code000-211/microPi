@@ -1,7 +1,6 @@
 package extensionconformance
 
 import (
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -10,81 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension/host/subprocess"
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	"github.com/MichaelKinsy/PiG/internal/toolchain"
 	"github.com/MichaelKinsy/PiG/internal/typebox/engine"
 )
-
-// TestTypeEngineVectorsThroughTheHost runs every vector case the host's type engine answers (about 360 in test/parity/sdk-vectors/pi-ai/Type.json: Pick, Omit, Partial, KeyOf,
-// Mapped, Conditional, Extends, Instantiate, Cyclic, Module, Script, ...) through the Python, Rust and Lisp SDKs' own `Type` members, one case at a time, against Pi's answer: the
-// schema's JSON text, its hidden members, the message TypeBox throws, or the JSON.stringify failure of a schema that holds a bigint. Each SDK dials this test's socket (PIG_EXT_SOCKET)
-// for every type.engine call, as an extension dials the host's, and the socket is answered by the host's handler for the call (engine.Session.Serve, what the subprocess host runs for
-// CallTypeEngine). The Go SDK has the same cases in TestTypeEngineMembersMatchPi (fused path) and TestConformance_TypeEngineMembersAgreeAcrossSDKs covers all three SDKs through the real
-// host with one tool; this is the case-by-case proof for Rust, Python and Lisp through a socket.
-func TestTypeEngineVectorsThroughTheHost(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds the Rust SDK's tests")
-	}
-	root := findModuleRoot(t)
-	python := testPythonExecutable()
-	cargo := requireConformanceTool(t, "cargo")
-	cases := []struct {
-		name string
-		cmd  func(ctx context.Context) *exec.Cmd
-	}{
-		{"python", func(ctx context.Context) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, python, filepath.Join("tests", "run_engine_vectors.py"))
-			cmd.Dir = filepath.Join(root, "extensions", "sdk-py")
-			cmd.Env = append(os.Environ(), "PYTHONPATH="+cmd.Dir)
-			return cmd
-		}},
-		{"lisp", func(ctx context.Context) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, toolchain.SBCLExecutable(runtime.GOOS, exec.LookPath), "--noinform", "--non-interactive", "--no-sysinit", "--no-userinit", "--disable-debugger", "--load", filepath.Join("tests", "run-engine-vectors.lisp"))
-			cmd.Dir = filepath.Join(root, "extensions", "sdk-lisp")
-			return cmd
-		}},
-		{"rust", func(ctx context.Context) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, cargo, "test", "--quiet", "--lib", "engine_cases_through_the_host", "--", "--nocapture", "--test-threads=1")
-			cmd.Dir = filepath.Join(root, "extensions", "sdk-rs")
-			return cmd
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "python" {
-				if _, err := exec.LookPath(python); err != nil {
-					t.Fatalf("%s is required: %v", python, err)
-				}
-			}
-			socket := serveTypeEngineSocket(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-			defer cancel()
-			cmd := tc.cmd(ctx)
-			cmd.Env = append(append([]string(nil), os.Environ()...), "PIG_EXT_SOCKET="+socket)
-			if tc.name == "python" {
-				cmd.Env = append(cmd.Env, "PYTHONPATH="+cmd.Dir)
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("%v\n%s", err, out)
-			}
-			match := regexp.MustCompile(`ENGINE_CASES_RUN=(\d+)`).FindSubmatch(out)
-			if match == nil {
-				t.Fatalf("the run reported no case count:\n%s", out)
-			}
-			if ran, _ := strconv.Atoi(string(match[1])); ran < 350 {
-				t.Fatalf("only %d engine cases ran:\n%s", ran, out)
-			}
-			t.Logf("%s", match[0])
-		})
-	}
-}
 
 // serveTypeEngineSocket listens on a unix socket that answers every type.engine call of the extension protocol with the host's engine and nothing else (a ping is answered, as the
 // SDKs expect while a call waits); it stops with the test.

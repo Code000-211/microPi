@@ -17,7 +17,7 @@ class ReferencingTest(unittest.TestCase):
             tmp = Path(tmp)
             texts = {
                 "a.go": 'x := filepath.Join(root, "docs", "guide.md")',
-                "b.go": '// see test/parity/scenarios/rpc/one.json',
+                "b.go": '// see automation/images/npm-runtime/one.json',
                 "c.go": 'p := "../../Makefile"',
                 "d.go": "package d // nothing",
                 "e.go": 'filepath.Join(root, "Makefile")',
@@ -27,7 +27,7 @@ class ReferencingTest(unittest.TestCase):
                 (tmp / n).write_text(t)
                 sources[f"m/{n[0]}"] = {tmp / n: None, tmp / "missing.go": None}
             tested = set(sources) - {"m/e"}
-            for name in ("docs/guide.md", "test/parity/scenarios/rpc/two.json", "Makefile", "docs/none.md"):
+            for name in ("docs/guide.md", "automation/images/npm-runtime/two.json", "Makefile", "docs/none.md"):
                 cp._TEXT_CACHE.clear()
                 self.assertEqual(cp.referencing(name, sources, tested), reference_scan_safe(name, sources, tested), name)
 

@@ -1,17 +1,13 @@
 package tui
 
 import (
-	"encoding/json"
 	"maps"
-	"slices"
-	"strings"
 	"testing"
 )
 
 // treeAppKeybindingDefs are the app.tree.* rows of upstream KEYBINDINGS
 // (coding-agent core/keybindings.ts). Production installs them from the
-// coding agent's table; TestTreeAppKeybindingFixtureMatchesInventory pins
-// this fixture to the pinned Pi inventory.
+// coding agent's table.
 func treeAppKeybindingDefs(platform KeybindingPlatform) map[string]TUIKeybindingDef {
 	return map[string]TUIKeybindingDef{
 		"app.tree.foldOrUp": {DefaultKeys: PlatformKeys{
@@ -107,30 +103,5 @@ func TestTreeSelectFoldAndFilterKeysFollowRebinding(t *testing.T) {
 	ts.HandleInput("\x1bn")
 	if ts.filterMode != "no-tools" {
 		t.Fatalf("alt+n: filterMode = %q, want no-tools", ts.filterMode)
-	}
-}
-
-func TestTreeAppKeybindingFixtureMatchesInventory(t *testing.T) {
-	_, data := currentBehaviorInputs(t)
-	var inventory upstreamKeybindingInventory
-	if err := json.Unmarshal(data, &inventory); err != nil {
-		t.Fatal(err)
-	}
-	for _, platform := range KeybindingPlatforms {
-		fixture := treeAppKeybindingDefs(platform)
-		seen := 0
-		for _, binding := range inventory.Keybindings {
-			if !strings.HasPrefix(binding.ID, "app.tree.") {
-				continue
-			}
-			seen++
-			got, ok := fixture[binding.ID]
-			if !ok || !slices.Equal(got.DefaultKeys, binding.Defaults[string(platform)]) || got.Description != binding.Description {
-				t.Errorf("%s %s fixture = %#v, inventory = %v %q", platform, binding.ID, got, binding.Defaults[string(platform)], binding.Description)
-			}
-		}
-		if seen != len(fixture) {
-			t.Errorf("%s: fixture has %d app.tree.* rows, inventory %d", platform, len(fixture), seen)
-		}
 	}
 }

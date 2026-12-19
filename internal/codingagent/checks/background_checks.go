@@ -692,11 +692,22 @@ func (b *BackgroundChecks) WaitForIdle(ctx context.Context, timeout time.Duratio
 	ch := make(chan struct{})
 	b.idleWaiters = append(b.idleWaiters, ch)
 	b.mu.Unlock()
+	removeWaiter := func() {
+		b.mu.Lock()
+		for i, w := range b.idleWaiters {
+			if w == ch {
+				b.idleWaiters = append(b.idleWaiters[:i], b.idleWaiters[i+1:]...)
+				break
+			}
+		}
+		b.mu.Unlock()
+	}
 
 	if timeout <= 0 {
 		select {
 		case <-ch:
 		case <-ctx.Done():
+			removeWaiter()
 		}
 		return
 	}
@@ -706,7 +717,9 @@ func (b *BackgroundChecks) WaitForIdle(ctx context.Context, timeout time.Duratio
 	select {
 	case <-ch:
 	case <-timer.C:
+		removeWaiter()
 	case <-ctx.Done():
+		removeWaiter()
 	}
 }
 

@@ -565,15 +565,46 @@ func (m *Manager) takeAddressedLocked(j *Job, owner string) []HubMessage {
 	return claimed
 }
 
-// takeUnreportedIfNoWaiters atomically checks for active waiters and claims unreported jobs under m.mu.
-// µPi: prevents JobReporter from stealing completions between HasWaiters and TakeUnreported.
+// takeUnreportedIfNoWaiters claims, under m.mu, the unreported jobs no active waiter may claim, and reports whether
+// any unreported job was left for a waiter.
+// µPi: prevents JobReporter from stealing completions between HasWaiters and TakeUnreported. Only a waiter whose
+// audience includes a job holds that job back: a subagent parked in wait or a foreground bash must not hold back the
+// root's report of its own background job, or the idle root never wakes while any subagent is waiting.
 func (m *Manager) takeUnreportedIfNoWaiters(by ReportedBy) ([]Job, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.waiters) > 0 {
-		return nil, true
+	if len(m.waiters) == 0 {
+		return m.takeUnreportedLocked(by), false
 	}
-	return m.takeUnreportedLocked(by), false
+	if by == "" {
+		by = ReportedWait
+	}
+	var out []Job
+	deferred := false
+	for _, j := range m.jobs {
+		if !((j.Status.IsTerminal() && j.ReportedBy == "") || j.PendingReport != "") {
+			continue
+		}
+		if m.waiterClaimsLocked(j) {
+			deferred = true
+			continue
+		}
+		j.ReportedBy = by
+		snap := *j
+		j.PendingReport = ""
+		out = append(out, snap)
+	}
+	return out, deferred
+}
+
+// waiterClaimsLocked reports whether an active waiter may claim job j's report.
+func (m *Manager) waiterClaimsLocked(j *Job) bool {
+	for w := range m.waiters {
+		if m.claimableLocked(j, w.owner, w.scope) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) hasRunning() bool {
@@ -975,11 +1006,13 @@ func (m *Manager) DescribeRunningJobsWithLiveness(running []Job, now time.Time) 
 		if j.PID > 0 {
 			if cur, ok := SampleProcessTree(j.PID); ok {
 				m.mu.Lock()
-				if m.lastActivity == nil {
-					m.lastActivity = make(map[string]ActivitySample)
-				}
 				prev, hasPrev := m.lastActivity[j.ID]
-				m.lastActivity[j.ID] = cur
+				if _, ok := m.specs[j.ID]; ok {
+					if m.lastActivity == nil {
+						m.lastActivity = make(map[string]ActivitySample)
+					}
+					m.lastActivity[j.ID] = cur
+				}
 				m.mu.Unlock()
 				if hasPrev {
 					liveness = ", " + FormatActivityDelta(prev, cur)
@@ -1032,15 +1065,16 @@ func (r *JobReporter) report() {
 		r.mu.Unlock()
 		return
 	}
+	// Hold wg across claim+send so Dispose waits instead of letting report claim and drop jobs.
+	r.wg.Add(1)
 	r.mu.Unlock()
+	defer r.wg.Done()
 
 	ended, hadWaiters := r.mgr.takeUnreportedIfNoWaiters(ReportedMessage)
 	if hadWaiters {
 		r.schedule()
-		return
 	}
 	if len(ended) > 0 && r.send != nil {
-		// The send is counted under mu, after disposed is checked again: Dispose waits for it, and a reporter disposed meanwhile sends nothing.
 		r.mu.Lock()
 		if r.disposed {
 			r.mu.Unlock()

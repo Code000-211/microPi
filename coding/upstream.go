@@ -1,8 +1,6 @@
-// UpstreamVersion, UpstreamPackageVersion and UpstreamCommit are the exact upstream Pi pin.
-// The CLI, parity runner, source mirror, generated inventories, and Pig Porter consume
-// them. The pin lives in .upstream/pin; `make pin-bump PI_UPSTREAM_REF=<tag|commit>`
-// regenerates internal/coding/pigversion/pigversion.go and every other derived file,
-// then the upgrade workflow in piglets/porter/skills/pig-porter/SKILL.md applies.
+// The Upstream* constants re-export the last Pi pin from internal/coding/pigversion.
+// The pin file, its generator and the parity machinery that consumed them were retired
+// with the fidelity contract on 2026-12-17; the values are frozen metadata.
 package coding
 
 import "github.com/MichaelKinsy/PiG/internal/coding/pigversion"
@@ -37,10 +35,3 @@ const UpstreamVersion = pigversion.UpstreamVersion
 // UpstreamPackageVersion is the version Pi's package.json files and `pi --version`
 // report. It equals UpstreamVersion for a release tag.
 const UpstreamPackageVersion = pigversion.UpstreamPackageVersion
-
-// UpstreamReviewedVersion is the most recent pin whose parity ledgers carry
-// reviewed dispositions. Leap ledgers (the semantic interface delta, the
-// behavior-input mapping carry-forward, and the upstream-sync manifest) cover
-// every change from this version to UpstreamVersion. Advance it only after
-// those ledgers have no pending rows.
-const UpstreamReviewedVersion = "0.84.0"

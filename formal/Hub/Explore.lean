@@ -387,14 +387,15 @@ def run : IO Unit := do
     | ed :: _ => IO.println s!"[Hub explore] HU-INTERRUPT-COVERAGE VIOLATION: {p2Bad.length} edge(s); first: {eventLabel ed.1}"
     | [] => pure ()
 
-  -- P3 edge-wise: no root claim steps from a scoped-parked state (F5 block).
+  -- P3 edge-wise: no root claim steals any job claimable by a parked waiter (per-job F5).
   let rootClaims := edges.filter edgeIsRootClaim
-  let stealEdges := rootClaims.filter (fun ed => anyScopedParked ed.2.1)
+  let stealEdges := rootClaims.filter (fun ed =>
+    ed.2.1.jobs.any fun j => waiterClaimsJobB ed.2.1 j && !ed.2.2.jobs.contains j)
   if stealEdges.isEmpty then
-    IO.println s!"[Hub explore] HU-NO-SCOPED-STEAL PASS: no Claim \"\" edge steps from a state with a scoped parked waiter (root claims explored: {rootClaims.length})"
+    IO.println s!"[Hub explore] HU-NO-SCOPED-STEAL PASS: no Claim \"\" edge steals a job claimable by a parked waiter (root claims explored: {rootClaims.length})"
   else
     match stealEdges with
-    | ed :: _ => IO.println s!"[Hub explore] HU-NO-SCOPED-STEAL VIOLATION: {stealEdges.length} root-claim edge(s) from scoped-parked states; first: from {stateSummary ed.2.1}"
+    | ed :: _ => IO.println s!"[Hub explore] HU-NO-SCOPED-STEAL VIOLATION: {stealEdges.length} root-claim edge(s) stole a waiter's job; first: from {stateSummary ed.2.1}"
     | [] => pure ()
   -- F5 guard activity evidence: root-claim attempts blocked by parked waiters.
   let blockedAttempts := states.foldl (fun acc s =>

@@ -3,17 +3,13 @@ package codingagent
 // pi: packages/coding-agent/src/modes/interactive/components/extension-editor.ts
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 	"github.com/MichaelKinsy/PiG/internal/pigstrip"
 	"github.com/MichaelKinsy/PiG/tui"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
@@ -254,80 +250,6 @@ func randomExtensionEditorProbes() []editorProbe {
 		probes = append(probes, probe)
 	}
 	return probes
-}
-
-// Pi extension-editor.ts handleInput, run against the installed Pi: tui.select.cancel is tested before app.editor.external and every other key reaches the
-// editor. The probes never open the external editor (Pi would spawn it); a remapped external key equal to the cancel key shows the order.
-func TestExtensionEditorHandleInputMatchesPi(t *testing.T) {
-	// The oracle forces FORCE_COLOR=3 and draws 24-bit colors, so Pig must draw them whatever COLORTERM the shell exports.
-	pinHeaderTerminal(t, tui.TerminalColorModeTrueColor)
-	probes := []editorProbe{
-		{Keys: []string{"a", "b", "\r"}},
-		{Prefill: "draft", Keys: []string{"x", "\x1b", "y"}},
-		{Prefill: "draft", Keys: []string{"x", "\x03"}},
-		{Keys: []string{"a", "\x1b[13;2u", "b", "\r"}},
-		{Keys: []string{"a", "\n", "b", "\r"}},
-		{Prefill: "one\ntwo", Keys: []string{"\x1b[A", "!", "\r"}},
-		{Bindings: map[string][]string{"app.editor.external": {"escape"}}, Prefill: "draft", Keys: []string{"\x1b"}},
-		{Bindings: map[string][]string{tui.KBSelectCancel: {"ctrl+q"}}, Keys: []string{"\x1b", "\x11"}},
-		{Bindings: map[string][]string{tui.KBSelectCancel: {"ctrl+q"}}, Keys: []string{"a", "\x03", "\x11"}},
-		{Bindings: map[string][]string{tui.KBInputSubmit: {"ctrl+s"}}, Keys: []string{"a", "\r", "\x13"}},
-		{Bindings: map[string][]string{tui.KBInputNewLine: {"ctrl+n"}}, Keys: []string{"a", "\x0e", "b", "\r"}},
-		// editor.ts:536: a 40-row terminal shows max(5, floor(40 * 0.3)) = 12 visual lines, not 5.
-		{Prefill: strings.Repeat("line\n", 29) + "end", Width: 60, Keys: []string{"a", "\x1b[A", "\x1b[5~"}},
-		// keyHint reads the bindings at construction: a rebound or multi-key action shows its own keys in the hint row.
-		{Bindings: map[string][]string{tui.KBSelectConfirm: {"ctrl+s"}}, Width: 100, Keys: []string{"a"}},
-		{Bindings: map[string][]string{tui.KBInputNewLine: {"ctrl+n", "alt+enter"}}, Width: 100, Keys: []string{"a"}},
-		{Bindings: map[string][]string{tui.KBSelectCancel: {"ctrl+q"}}, Width: 100, Keys: []string{"a"}},
-		{Bindings: map[string][]string{"app.editor.external": {"ctrl+e", "f2"}}, Width: 100, Keys: []string{"a"}},
-		{Bindings: map[string][]string{tui.KBSelectConfirm: {}, tui.KBSelectCancel: {}}, Width: 100, Keys: []string{"a"}},
-		// keybinding-hints.ts formatKeys: an unbound app action shows no key, not its default.
-		{Bindings: map[string][]string{"app.editor.external": {}}, Width: 100, Keys: []string{"a"}},
-	}
-	probes = append(probes, randomExtensionEditorProbes()...)
-	input, err := json.Marshal(probes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/extension_editor.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var expected []struct {
-		States []editorProbeState `json:"states"`
-	}
-	if err := json.Unmarshal(output, &expected); err != nil {
-		t.Fatal(err)
-	}
-	for i, probe := range probes {
-		c := newExtensionEditorProbe(t, "Probe", probe.Prefill, probe.Bindings, nil)
-		// Pi would spawn its external editor for the external key; no probe may reach it.
-		c.SetExternalEditor(func(string, string, func(string), func(string)) {
-			t.Errorf("probe %d %+v opened the external editor", i, probe)
-		})
-		var got []editorProbeState
-		for _, key := range probe.Keys {
-			c.HandleInput(key)
-			state := editorProbeState{Done: c.done, Cancelled: c.cancelled, Text: c.editor.Text()}
-			if probe.Width > 0 {
-				state.Lines = c.Render(probe.Width)
-			}
-			if state.Done && !state.Cancelled {
-				state.Value = c.value
-			}
-			got = append(got, state)
-			if state.Done {
-				break
-			}
-		}
-		if !reflect.DeepEqual(got, expected[i].States) {
-			t.Errorf("probe %d %+v:\n%s", i, probe, firstEditorStateDifference(got, expected[i].States))
-		}
-	}
 }
 
 // A fresh dialog at every width from 1 to 120 renders no row wider than the width, with a long title and description (tui's selector width table

@@ -214,7 +214,7 @@ func (a *api) RegisterCommand(name string, options extension.CommandOptions) {
 	if options.Handler == nil {
 		panic(fmt.Errorf(`Command "/%s" registered by extension "%s" must define handler().`, name, a.ext.Path))
 	}
-	a.ext.SetRegisteredCommand(name, extension.RegisteredCommand{Name: name, SourceInfo: a.ext.SourceInfo, Description: options.Description, GetArgumentCompletions: options.GetArgumentCompletions, Handler: options.Handler})
+	a.ext.SetRegisteredCommand(name, extension.RegisteredCommand{Name: name, SourceInfo: a.ext.SourceInfo, Description: options.Description, Group: options.Group, GetArgumentCompletions: options.GetArgumentCompletions, Handler: options.Handler})
 }
 
 func (a *api) RegisterShortcut(shortcut extension.KeyID, options extension.ShortcutOptions) {

@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/MichaelKinsy/PiG/internal/pioracle"
 )
 
 // awaitReload fails the test when a reload started on another goroutine does not return: a call made from one of its callbacks waits for the operation it is made from.
@@ -189,57 +187,5 @@ func TestDefaultResourceLoaderContextOfAnEndedReloadDoesNotBypassTheOperationLoc
 	awaitReload(t, stale, "the reload made with the kept context")
 	if got, want := f.state(), `skills=[skill-y] system="two"`; got != want {
 		t.Fatalf("final state = %s, want %s", got, want)
-	}
-}
-
-// D632, recorded from Pi: resource-loader.ts reload() has no lock. A reload suspended in its extension load (:618) lets a later reload run to its end, and when it resumes it assigns the skill paths it resolved before the await (:585-590, :635) next to a system prompt it reads after it (:689-691): the loader ends with the first reload's skills and the second reload's system prompt. PiG's reloads wait for each other and end in the state of the reload that started last (TestDefaultResourceLoaderOverlappingReloadsEndInTheLastInputsState). This test fails when Pi stops mixing, which is when D632 goes.
-func TestPiOverlappingReloadsMixTheirResultsD632(t *testing.T) {
-	var pi struct {
-		AfterSecond string `json:"afterSecond"`
-		Final       string `json:"final"`
-	}
-	pioracle.Run(t, `
-const { DefaultResourceLoader } = await load("pi-coding-agent/core/resource-loader.js");
-const fs = await import("node:fs");
-const os = await import("node:os");
-const path = await import("node:path");
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "reload-overlap-"));
-const agent = path.join(root, "agent");
-const project = path.join(root, "project");
-fs.mkdirSync(agent); fs.mkdirSync(project);
-for (const name of ["x", "y"]) {
-	const dir = path.join(root, "skills-" + name, "skill-" + name);
-	fs.mkdirSync(dir, { recursive: true });
-	fs.writeFileSync(path.join(dir, "SKILL.md"), "---\nname: skill-" + name + "\ndescription: skill " + name + "\n---\nbody\n");
-}
-const setInputs = (skill, system) => {
-	fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ skills: [path.join(root, "skills-" + skill)] }));
-	fs.writeFileSync(path.join(agent, "SYSTEM.md"), system);
-};
-setInputs("x", "one");
-let calls = 0;
-let release;
-const gate = new Promise((resolve) => { release = resolve; });
-let entered;
-const suspended = new Promise((resolve) => { entered = resolve; });
-const loader = new DefaultResourceLoader({ cwd: project, agentDir: agent, noContextFiles: true, extensionFactories: [async () => {
-	if (++calls === 1) { entered(); await gate; }
-}] });
-const state = () => "skills=[" + loader.getSkills().skills.map((skill) => skill.name).join(" ") + "] system=" + JSON.stringify(loader.getSystemPrompt());
-const first = loader.reload();
-await suspended;
-setInputs("y", "two");
-await loader.reload();
-const afterSecond = state();
-release();
-await first;
-emit({ afterSecond, final: state() });
-fs.rmSync(root, { recursive: true, force: true });
-`, nil, &pi)
-	if want := `skills=[skill-y] system="two"`; pi.AfterSecond != want {
-		t.Fatalf("Pi after the second reload = %s, want %s", pi.AfterSecond, want)
-	}
-	if want := `skills=[skill-x] system="two"`; pi.Final != want {
-		t.Fatalf("Pi after the first reload finished last = %s, want the mixed state %s that D632 records", pi.Final, want)
 	}
 }

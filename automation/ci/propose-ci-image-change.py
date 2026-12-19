@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BOT = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
-IMAGES = {"go": "ci-go", "parity": "ci-parity"}
+IMAGES = {"go": "ci-go"}
 REF = re.compile(r"^ghcr\.io/michaelkinsy/pig-ci-[a-z]+@sha256:[0-9a-f]{64}$")
 
 

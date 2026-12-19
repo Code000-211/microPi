@@ -748,13 +748,6 @@ dest = "*any"
 count = 1
 
 [[hit]]
-file = "internal/pioracle/pioracle.go"
-func = "Run"
-call = "json.Unmarshal"
-dest = "any"
-count = 1
-
-[[hit]]
 file = "mcp/client.go"
 func = "decodeItem"
 call = "json.Unmarshal"
@@ -1170,14 +1163,6 @@ count = 1
 file = "internal/orderedjson/value.go"
 func = "unmarshalFieldsThreePass"
 call = "sdkjson.Unmarshal"
-dest = "any"
-count = 1
-
-# dev/bench tooling or one-time schema compile
-[[hit]]
-file = "internal/upstreammirror/upstreammirror.go"
-func = "readJSON"
-call = "json.Unmarshal"
 dest = "any"
 count = 1
 

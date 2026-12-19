@@ -55,7 +55,7 @@ func fastShardedHalfOf(t *testing.T, pkg string) int {
 // union of fast-sharded packages with no dropped or duplicated package, and that make test-fast-sharded still runs all.
 func TestLinuxFastShardedHalvesCoverEveryPackageOnce(t *testing.T) {
 	sources := readMakeSources(t, repoRoot(t))
-	if !strings.Contains(sources, "test-fast-sharded: test-prereqs interface-deps parity-deps durable-interop-deps\n\t@./automation/ci/test-grouped.sh fast-sharded\n") {
+	if !strings.Contains(sources, "test-fast-sharded: test-prereqs\n\t@./automation/ci/test-grouped.sh fast-sharded\n") {
 		t.Fatal("make test-fast-sharded must remain the full union of fast-sharded packages")
 	}
 	re := regexp.MustCompile(`(?m)^(test-fast-sharded-[0-9]+):[^\n]*\n\t@\./automation/ci/test-grouped\.sh fast-sharded ([0-9]+) ([0-9]+)$`)
@@ -111,10 +111,8 @@ var linuxFastShardedFastPoolSeconds = map[string]int{
 	"./tui/internal/hljs":    135,
 	"./internal/codingagent": 380,
 	"./coding":               242,
-	"./test/parity/interface-closure/autobind": 187,
-	"./codemode":                     77,
-	"./test/parity/cmd/portmapcheck": 23,
-	"./durable/codemode":             19,
+	"./codemode":             77,
+	"./durable/codemode":     19,
 }
 
 // TestLinuxFastShardedHalvesFitTheirBudget pins that each half of Linux / test-fast-sharded stays <= 60% of the

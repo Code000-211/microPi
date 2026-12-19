@@ -83,12 +83,10 @@ func TestResumedContextEntriesServeTheirLines(t *testing.T) {
 // of a generated long session: whenever it holds, the entry without its record encodes to the record byte for byte.
 func TestRecordIsEncodingOfIsSound(t *testing.T) {
 	var corpora [][]byte
-	paths, err := filepath.Glob("../../test/parity/scenarios/*/testdata/*/sessions/*.jsonl")
+	paths, err := filepath.Glob("testdata/session-corpus/*/*/*.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	more, _ := filepath.Glob("../../test/parity/scenarios/*/testdata/sessions/*.jsonl")
-	paths = append(paths, more...)
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {

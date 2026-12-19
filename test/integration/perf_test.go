@@ -1,10 +1,7 @@
 //go:build integration
 
-// Performance probes that are not yet migrated into test/parity/scenarios/*.toml.
-//
-// The authoritative startup/perf gate now lives in parity scenario
-// 00-startup-banner.toml. Keep only probes here that do NOT have a scenario
-// equivalent yet.
+// Performance probes kept as pig-only timing logs. No cross-system
+// comparison: the probes just record startup and print-mode latency.
 //
 // Run with:
 //   go test -tags=integration ./test/integration/ -run TestPerf -v -timeout 120s
@@ -66,7 +63,6 @@ func installedGopiBin(t *testing.T) string {
 // to isolate extension loading overhead.
 func TestPerf_DirectStartupNoExtensions(t *testing.T) {
 	pigBin := installedGopiBin(t)
-	piBin := upstreamPiBin(t)
 
 	pigHome := extIsolatedHome(t)
 	// No extension settings are written; the home is clean.
@@ -86,13 +82,6 @@ func TestPerf_DirectStartupNoExtensions(t *testing.T) {
 			args:   []string{"--model", "github-copilot/gpt-5-mini", "--no-extensions"},
 			env:    []string{"PIG_HOME=" + pigHome, "PIG_QUIET_STARTUP=1"},
 			prompt: interactiveReadyMarker,
-		},
-		{
-			name:   "pi",
-			bin:    piBin,
-			args:   []string{"--no-extensions", "--model", "github-copilot/gpt-5-mini"},
-			env:    []string{},
-			prompt: "pi v",
 		},
 	}
 
@@ -119,11 +108,9 @@ func TestPerf_DirectStartupNoExtensions(t *testing.T) {
 }
 
 // TestPerf_PrintMode measures headless --print mode latency (includes
-// LLM round-trip). This is where pig's Go advantage shows most clearly.
+// LLM round-trip).
 func TestPerf_PrintMode(t *testing.T) {
 	pigBin := installedGopiBin(t)
-	piBin := upstreamPiBin(t)
-	piExt := piSubagentExtFlag(t)
 
 	pigHome := extIsolatedHome(t)
 	subSrc := subagentSourceDir(t)
@@ -142,12 +129,6 @@ func TestPerf_PrintMode(t *testing.T) {
 			bin:  pigBin,
 			args: []string{"--print", "say the word PINEAPPLE and nothing else", "--model", "github-copilot/gpt-5-mini"},
 			env:  []string{"PIG_HOME=" + pigHome},
-		},
-		{
-			name: "pi",
-			bin:  piBin,
-			args: []string{"--print", "say the word PINEAPPLE and nothing else", "--no-extensions", "-e", piExt, "--model", "github-copilot/gpt-5-mini"},
-			env:  []string{},
 		},
 	}
 

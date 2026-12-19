@@ -361,6 +361,8 @@ type settingsWire struct {
 	NpmCommand             []string                 `json:"npmCommand,omitzero"`
 	SelfUpdateCommand      []string                 `json:"selfUpdateCommand,omitzero"`
 	CollapseChangelog      *bool                    `json:"collapseChangelog,omitempty"`
+	CollapseToolCalls      *bool                    `json:"collapseToolCalls,omitempty"`
+	CollapseThinking       *bool                    `json:"collapseThinking,omitempty"`
 	ShowCacheMissNotices   *bool                    `json:"showCacheMissNotices,omitempty"`
 	EnableInstallTelemetry *bool                    `json:"enableInstallTelemetry,omitempty"`
 	EnableAnalytics        *bool                    `json:"enableAnalytics,omitempty"`
@@ -658,6 +660,11 @@ type Settings struct {
 	// CollapseChangelog shows condensed startup update notices. The /changelog command always shows every released entry.
 	CollapseChangelog    bool `json:"collapseChangelog,omitempty"`
 	collapseChangelogSet bool `json:"-"`
+	// µPi: optional collapsible Working/Worked block grouping tool calls (and optionally thinking blocks) per turn (#83).
+	CollapseToolCalls    bool `json:"collapseToolCalls,omitempty"`
+	collapseToolCallsSet bool `json:"-"`
+	CollapseThinking     bool `json:"collapseThinking,omitempty"`
+	collapseThinkingSet  bool `json:"-"`
 
 	// ShowCacheMissNotices controls transcript notices for significant prompt
 	// cache misses. Default: false. Mirrors upstream settings.showCacheMissNotices
@@ -1057,6 +1064,10 @@ func cloneSettings(s Settings) Settings {
 		ExtensionsTypescriptRuntime:    cloneStringPtr(s.ExtensionsTypescriptRuntime),
 		CollapseChangelog:              s.CollapseChangelog,
 		collapseChangelogSet:           s.collapseChangelogSet,
+		CollapseToolCalls:              s.CollapseToolCalls,
+		collapseToolCallsSet:           s.collapseToolCallsSet,
+		CollapseThinking:               s.CollapseThinking,
+		collapseThinkingSet:            s.collapseThinkingSet,
 		ShowCacheMissNotices:           s.ShowCacheMissNotices,
 		showCacheMissNoticesSet:        s.showCacheMissNoticesSet,
 		EnableSkillCommands:            cloneBoolPtr(s.EnableSkillCommands),
@@ -1168,6 +1179,14 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 	if s.collapseChangelogSet {
 		v := s.CollapseChangelog
 		w.CollapseChangelog = &v
+	}
+	if s.collapseToolCallsSet {
+		v := s.CollapseToolCalls
+		w.CollapseToolCalls = &v
+	}
+	if s.collapseThinkingSet {
+		v := s.CollapseThinking
+		w.CollapseThinking = &v
 	}
 	if s.showCacheMissNoticesSet {
 		v := s.ShowCacheMissNotices
@@ -1323,6 +1342,14 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	if w.CollapseChangelog != nil {
 		s.CollapseChangelog = *w.CollapseChangelog
 		s.collapseChangelogSet = true
+	}
+	if w.CollapseToolCalls != nil {
+		s.CollapseToolCalls = *w.CollapseToolCalls
+		s.collapseToolCallsSet = true
+	}
+	if w.CollapseThinking != nil {
+		s.CollapseThinking = *w.CollapseThinking
+		s.collapseThinkingSet = true
 	}
 	if w.ShowCacheMissNotices != nil {
 		s.ShowCacheMissNotices = *w.ShowCacheMissNotices
@@ -1778,6 +1805,12 @@ func (s Settings) GetQuietStartup() QuietStartup { return s.QuietStartup }
 
 // GetCollapseChangelog returns whether changelog output is collapsed.
 func (s Settings) GetCollapseChangelog() bool { return s.CollapseChangelog }
+
+// GetCollapseToolCalls returns whether tool calls in a turn are grouped into a collapsible Working/Worked block.
+func (s Settings) GetCollapseToolCalls() bool { return s.CollapseToolCalls }
+
+// GetCollapseThinking returns whether thinking blocks are also folded into the Working/Worked block when CollapseToolCalls is enabled.
+func (s Settings) GetCollapseThinking() bool { return s.CollapseThinking }
 
 // GetBlockImages returns whether image rendering is blocked entirely.
 func (s Settings) GetBlockImages() bool { return s.BlockImages }
@@ -2643,6 +2676,16 @@ func (sm *SettingsManager) GetCollapseChangelog() bool {
 	return readMerged(sm, func(s *Settings) bool { return s.CollapseChangelog })
 }
 
+// GetCollapseToolCalls returns whether tool calls in a turn are grouped into a collapsible Working/Worked block.
+func (sm *SettingsManager) GetCollapseToolCalls() bool {
+	return readMerged(sm, func(s *Settings) bool { return s.CollapseToolCalls })
+}
+
+// GetCollapseThinking returns whether thinking blocks are also folded into the Working/Worked block when CollapseToolCalls is enabled.
+func (sm *SettingsManager) GetCollapseThinking() bool {
+	return readMerged(sm, func(s *Settings) bool { return s.CollapseThinking })
+}
+
 // GetTreeFilterMode returns the default /tree filter mode.
 // Default: "default". Mirrors upstream SettingsManager.getTreeFilterMode
 // (settings-manager.ts:954-955).
@@ -3476,6 +3519,22 @@ func (sm *SettingsManager) SetCollapseChangelog(collapse bool) error {
 	return sm.UpdateGlobal(func(s *Settings) {
 		s.CollapseChangelog = collapse
 		s.collapseChangelogSet = true
+	})
+}
+
+// SetCollapseToolCalls sets whether tool calls in a turn are grouped into a collapsible Working/Worked block.
+func (sm *SettingsManager) SetCollapseToolCalls(collapse bool) error {
+	return sm.UpdateGlobal(func(s *Settings) {
+		s.CollapseToolCalls = collapse
+		s.collapseToolCallsSet = true
+	})
+}
+
+// SetCollapseThinking sets whether thinking blocks are also folded into the Working/Worked block.
+func (sm *SettingsManager) SetCollapseThinking(collapse bool) error {
+	return sm.UpdateGlobal(func(s *Settings) {
+		s.CollapseThinking = collapse
+		s.collapseThinkingSet = true
 	})
 }
 
@@ -4420,6 +4479,14 @@ func mergeSettings(global, project Settings) Settings {
 	if project.collapseChangelogSet {
 		m.CollapseChangelog = project.CollapseChangelog
 		m.collapseChangelogSet = true
+	}
+	if project.collapseToolCallsSet {
+		m.CollapseToolCalls = project.CollapseToolCalls
+		m.collapseToolCallsSet = true
+	}
+	if project.collapseThinkingSet {
+		m.CollapseThinking = project.CollapseThinking
+		m.collapseThinkingSet = true
 	}
 	if project.showCacheMissNoticesSet {
 		m.ShowCacheMissNotices = project.ShowCacheMissNotices

@@ -98,8 +98,7 @@ func TestDocumentedSlashCommandsExist(t *testing.T) {
 		"/greet":     "command of the tour extension the reader writes in first-extension.md, and of the greeter extension in go-hot-reload.md",
 		"/locate":    "command of the asker extension the reader writes in event-bus.md",
 		"/ask":       "command of the tour extension the reader writes in first-extension.md",
-		// piglets/README.md and piglets/standard/README.md document the commands their Piglets register.
-		"/pig-porter":   "the porter Piglet's command (piglets/porter)",
+		// piglets/standard/README.md documents the commands the PiG Standard Piglet registers.
 		"/angry-pigs":   "the PiG Standard game extension (piglets/standard)",
 		"/bun-runtime":  "the PiG Standard Bun runtime extension (piglets/standard/extensions/bunruntime)",
 		"/bolt-runtime": "the pig-bolt Piglet's compiled-extensions runtime extension (piglets/pig-bolt/extensions/boltruntime)",
@@ -301,40 +300,6 @@ func TestPigOwnedInstructionsUsePiglets(t *testing.T) {
 		for _, phrase := range retired {
 			if strings.Contains(string(body), phrase) {
 				t.Errorf("%s still names retired Pig capability %q", path, phrase)
-			}
-		}
-	}
-}
-
-// A divergence cited in the docs must exist in the ledger, and a user-visible
-// divergence the ledger approves should be findable from the docs. Without the
-// first check a page can promise behavior no longer approved; without the
-// second, an approved difference reaches nobody. Agents are the reason this
-// matters most: one that carries Pi knowledge will confidently do the Pi thing
-// wherever Pig's difference is undocumented.
-func TestDocumentedDivergenceIDsExistInTheLedger(t *testing.T) {
-	// IDs are global across the parity ledger and the additive ledger, so both
-	// are the denominator. Reading one alone reports a true entry as missing.
-	declared := map[string]bool{}
-	for _, ledger := range []string{"../../docs/parity/DIVERGENCES.md", "../../docs/additive-features.md"} {
-		data, err := os.ReadFile(ledger)
-		if err != nil {
-			t.Fatalf("read %s: %v", ledger, err)
-		}
-		for _, match := range regexp.MustCompile(`(?m)^#+ *(D\d+)\b`).FindAllStringSubmatch(string(data), -1) {
-			declared[match[1]] = true
-		}
-	}
-	if len(declared) == 0 {
-		t.Fatal("no divergence IDs parsed from the ledger; the gate would pass vacuously")
-	}
-
-	cited := regexp.MustCompile(`\bD(\d+)\b`)
-	for name, body := range docFiles(t) {
-		for _, match := range cited.FindAllStringSubmatch(body, -1) {
-			id := "D" + match[1]
-			if !declared[id] {
-				t.Errorf("%s cites %s, which docs/parity/DIVERGENCES.md does not declare", name, id)
 			}
 		}
 	}

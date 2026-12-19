@@ -49,7 +49,7 @@
           :owner
           "sub8"
           :scope
-          ("subA")
+          ("bg2")
           :deadline
           120
           :parked

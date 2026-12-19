@@ -217,7 +217,7 @@ upper-case):
 | `hub-incident-post-fix.csexp` | deterministic transition | the sub7/bg2/sub8 incident: `EndJob bg2` wakes sub8's parked scoped waiter (`parked false`, `woken true`); pre-fix counterexample documented in `Hub/Transition.lean` |
 | `hub-bug-a.csexp` | deterministic transition | Bug A: `UserInput ""` wakes root's parked waiter |
 | `hub-bug-b.csexp` | deterministic transition | Bug B: addressed `AgentMessage` to sub8 wakes its parked waiter and records a claimable addressed entry (`msg1`) |
-| `hub-f5-reporter-blocked.csexp` | blocked transition | F5: root's `Claim ""` is guard-blocked while a scoped (sub8) waiter is parked, even though the parked waiter's scope excludes the report |
+| `hub-f5-reporter-blocked.csexp` | blocked transition | per-job F5: root's `Claim ""` is guard-blocked when the only pending report (`bg2`) is watched by a parked scoped (`sub8`) waiter |
 | `autoresearch-happy-start.csexp` | deterministic transition | `StartAutoresearch` with mode off turns it on and records the goal |
 | `autoresearch-happy-init.csexp` | deterministic transition | `InitExperiment` sets direction `Lower`, cap 5, and arms resume |
 | `autoresearch-happy-run.csexp` | deterministic transition | `RunExperiment` on an idle session appends a `Pending` run |

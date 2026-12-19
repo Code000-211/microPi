@@ -1,7 +1,9 @@
 package ai_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -192,4 +194,64 @@ func handoffToolCounts(t *testing.T, payload string) (map[string]int, map[string
 	}
 	visit(root)
 	return calls, results
+}
+
+// captureImageToolPayload streams one request through a provider and returns the JSON payload its OnPayload hook saw.
+func captureImageToolPayload(t *testing.T, provider ai.Provider, request ai.Context) string {
+	t.Helper()
+	captured := ""
+	sentinel := errors.New("payload captured")
+	stream, err := provider.Stream(t.Context(), ai.NormalizeContext(request), ai.StreamOptions{Env: ai.ProviderEnv{"AWS_BEDROCK_SKIP_AUTH": "1", "AWS_REGION": "us-east-1"}, Transport: ai.TransportSSE, OnPayload: func(payload any, _ *ai.Model) (any, error) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		captured = string(raw)
+		return nil, sentinel
+	}})
+	if err == nil && stream != nil {
+		_ = stream.Result()
+	} else if !errors.Is(err, sentinel) {
+		t.Fatalf("payload capture failed: %v", err)
+	}
+	if captured == "" {
+		t.Fatal("provider did not construct payload")
+	}
+	return captured
+}
+
+// matrixProvider builds the provider for a model's API against a test endpoint.
+func matrixProvider(t *testing.T, model *ai.GeneratedModel, url string) ai.Provider {
+	t.Helper()
+	switch model.API {
+	case ai.APIAnthropicMessages:
+		return ai.NewAnthropicProvider(ai.AnthropicConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url, Compat: model.Compat})
+	case ai.APIOpenAICompletions:
+		return ai.NewOpenAIProvider(ai.OpenAIConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url, Compat: model.Compat})
+	case ai.APIOpenAIResponses:
+		return ai.NewOpenAIResponsesProvider(ai.OpenAIResponsesConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url, Compat: model.Compat})
+	case ai.APIAzureOpenAIResponses:
+		return ai.NewAzureOpenAIResponsesProvider(ai.AzureOpenAIResponsesConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url, Compat: model.Compat})
+	case ai.APIGoogleGenerativeAI:
+		return ai.NewGoogleProvider(ai.GoogleConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url})
+	case ai.APIGoogleVertex:
+		provider, err := ai.NewGoogleVertexAPIProvider(ai.GoogleVertexConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return provider
+	case ai.APIMistralConversations:
+		provider, err := ai.NewMistralAPIProvider(ai.MistralConfig{APIKey: "test-key", Model: model.ID, ProviderID: model.Provider, BaseURL: url})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return provider
+	case ai.APIBedrockConverseStream:
+		return ai.NewBedrockTestProvider(model.ID, "", url)
+	case ai.APIOpenAICodexResponses:
+		return ai.NewOpenAICodexResponsesProvider(ai.OpenAICodexResponsesConfig{APIKey: "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account"}}`)) + ".signature", Model: model.ID, BaseURL: url})
+	default:
+		t.Fatal(fmt.Sprintf("unknown API %s", model.API))
+		return nil
+	}
 }

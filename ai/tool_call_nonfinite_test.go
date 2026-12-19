@@ -2,9 +2,7 @@ package ai
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
-	"os/exec"
 	"reflect"
 	"strconv"
 	"strings"
@@ -189,132 +187,6 @@ func FuzzToolArgumentNumberLiterals(f *testing.F) {
 			t.Fatalf("SetFinalArguments(%q) = %s, %v; want %s", text, got, err, final)
 		}
 	})
-}
-
-// The streamed arguments of an Anthropic tool_use block, and the stringified value of every delta's partial message, equal what Pi's own stream gives
-// (anthropic-messages.js over the same SSE body, node). Pi holds Infinity in memory; JSON.stringify writes null.
-func TestStreamedNonFiniteArgumentsMatchPi(t *testing.T) {
-	type row struct {
-		Start  string   `json:"start"`
-		Pieces []string `json:"pieces"`
-	}
-	pieceRows := [][]string{
-		{`{"n":1e999,`, `"m":2}`}, {`{"n":1e999`}, {`{"n":-1e999,"a":[1e999,{"b":1e999}]}`}, {`{"n":Infinity,"k":NaN}`}, {`{"n":-Infinity}`}, {`{"n":-0,"u":1e-999}`},
-		{`{"n":1e`}, {`{"n":1e9`, `99,"x":1}`}, {`{"a":[1e999`}, {`{"a":[1e999,`, `2]`}, {`{"a":{"b":1e999`}, {`{"n":-1e9`, `99}`}, {`{"n":-`}, {`{"n":1E+999,"m":1.5e308}`},
-		{`{"n":1.7976931348623159e308}`}, {`{"n":123456789e999999,"q":-0.0}`}, {`{"n":0e999,"p":5e-324,"r":2e-324}`}, {`{"n":1e99999999999999999999}`}, {`[1e999]`}, {`1e999`}, {`{"n":1e999} tail`},
-	}
-	var rows []row
-	for _, pieces := range pieceRows {
-		rows = append(rows, row{Start: `{}`, Pieces: pieces})
-	}
-	// (Members of the seed are written in sorted order: a Go map keeps no member order.) content_block_start's input seeds the call's arguments (anthropic-messages.ts:659-674); the streamed text replaces it at content_block_stop. JSON.parse reads 1e999 in it as an infinity, and the turn goes on.
-	rows = append(rows,
-		row{Start: `{"n":1e999}`, Pieces: []string{`{"n":1}`}},
-		row{Start: `{"a":[1e999,{"b":1e999}],"n":-1e999}`, Pieces: []string{}},
-		row{Start: `{"k":"v","n":1e999}`, Pieces: []string{`{"n":1e9`, `99}`}},
-		row{Start: `null`, Pieces: []string{`{"q":2}`}},
-	)
-	encodedRows, err := json.Marshal(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const script = `(async () => {
-const root = process.argv[1], rows = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-const load = (rel) => import(require("node:url").pathToFileURL(require("node:path").join(root, rel)).href);
-const { createServer } = require("node:http");
-const api = await load("node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js");
-const { normalizeContext } = await load("node_modules/@earendil-works/pi-ai/dist/utils/transcript.js");
-const ev = (k, d) => "event: " + k + "\ndata: " + JSON.stringify(d) + "\n\n";
-const out = [];
-for (const { start, pieces } of rows) {
-	let body = ev("message_start", { type: "message_start", message: { id: "m", type: "message", role: "assistant", content: [], model: "model", stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } });
-	body += "event: content_block_start\ndata: " + '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"tool","input":' + start + "}}" + "\n\n";
-	for (const p of pieces) body += ev("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: p } });
-	body += ev("content_block_stop", { type: "content_block_stop", index: 0 });
-	body += ev("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } });
-	body += ev("message_stop", { type: "message_stop" });
-	const server = createServer((req, res) => { req.resume(); req.on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(body); }); });
-	await new Promise((r) => server.listen(0, "127.0.0.1", r));
-	const model = { id: "model", name: "c", api: "anthropic-messages", provider: "anthropic", baseUrl: "http://127.0.0.1:" + server.address().port, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1000 };
-	const s = api.stream(model, normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }), { apiKey: "k" });
-	const partials = [];
-	let started = null;
-	for await (const e of s) {
-		if (e.type === "toolcall_start") started = JSON.stringify(e.partial.content[0].arguments);
-		if (e.type === "toolcall_delta") partials.push(JSON.stringify(e.partial.content[0].arguments));
-	}
-	const r = await s.result();
-	out.push({ started, partials, final: JSON.stringify(r.content[0]?.arguments), stop: r.stopReason });
-	server.close();
-}
-process.stdout.write(JSON.stringify(out) + "\n", () => process.exit(0));
-})()`
-	cmd := exec.CommandContext(t.Context(), "node", "-e", script, piCodingAgentPackage(t))
-	cmd.Stdin = strings.NewReader(string(encodedRows))
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("node: %v\n%s", err, output)
-	}
-	var want []struct {
-		Started  string   `json:"started"`
-		Partials []string `json:"partials"`
-		Final    string   `json:"final"`
-		Stop     string   `json:"stop"`
-	}
-	if err := json.Unmarshal(output, &want); err != nil {
-		t.Fatalf("undecodable Pi output %q: %v", output, err)
-	}
-	for i, row := range rows {
-		pieces := row.Pieces
-		t.Run(fmt.Sprintf("%s %q", row.Start, pieces), func(t *testing.T) {
-			var body strings.Builder
-			event := func(kind, data string) { body.WriteString("event: " + kind + "\ndata: " + data + "\n\n") }
-			event("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"model","stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}`)
-			event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"tool","input":`+row.Start+`}}`)
-			for _, piece := range pieces {
-				encoded, _ := json.Marshal(piece)
-				event("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":`+string(encoded)+`}}`)
-			}
-			event("content_block_stop", `{"type":"content_block_stop","index":0}`)
-			event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}`)
-			event("message_stop", `{"type":"message_stop"}`)
-			provider := &anthropicProvider{cfg: AnthropicConfig{ProviderID: "anthropic", Model: "model"}}
-			builder := newAssistantStreamBuilder(t.Context(), APIAnthropicMessages, "anthropic", "model")
-			go provider.parseAnthropicSSE(t.Context(), strings.NewReader(body.String()), builder, anthropicStreamNames{})
-			var partials []string
-			var started string
-			for event := range builder.stream.Events(t.Context()) {
-				if start, ok := event.(ToolCallStartEvent); ok {
-					started = string(mustArgumentsJSON(t, start.Partial.Content[0].(ToolCall)))
-				}
-				if delta, ok := event.(ToolCallDeltaEvent); ok {
-					partials = append(partials, string(mustArgumentsJSON(t, delta.Partial.Content[0].(ToolCall))))
-				}
-			}
-			message := builder.stream.Result()
-			if string(message.StopReason) != want[i].Stop {
-				t.Fatalf("stop %s, Pi %s", message.StopReason, want[i].Stop)
-			}
-			if started != want[i].Started {
-				t.Errorf("toolcall_start arguments %s, Pi %s", started, want[i].Started)
-			}
-			if len(partials) != len(want[i].Partials) || len(partials) > 0 && !reflect.DeepEqual(partials, want[i].Partials) {
-				t.Errorf("partials %q, Pi %q", partials, want[i].Partials)
-			}
-			if got := string(mustArgumentsJSON(t, message.Content[0].(ToolCall))); got != want[i].Final {
-				t.Errorf("final %s, Pi %s", got, want[i].Final)
-			}
-		})
-	}
-}
-
-func mustArgumentsJSON(t testing.TB, call ToolCall) []byte {
-	t.Helper()
-	encoded, err := call.ArgumentsJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encoded
 }
 
 // A non-finite number does not make a faulty tree valid: a cycle or a value with no JSON form is still rejected, and the check for a non-finite number does not follow a cycle.

@@ -558,6 +558,7 @@ type InteractiveMode struct {
 	// per-stream locals), only ever touched on the main goroutine.
 	eventCh        <-chan agent.AgentEvent
 	evCurrentBlock *tui.AssistantMessageComponent
+	workingGroup   *tui.WorkingGroupComponent
 	// evFirstPaintPending is set when an assistant message starts and cleared by its first text or thinking delta, which is drawn at once.
 	evFirstPaintPending bool
 	bugReportHintShown  bool
@@ -773,8 +774,16 @@ type InteractiveMode struct {
 	activeSelectorToken   *int
 	activeSelectorDispose func()
 	// jobHub is the job hub while it is shown (interactive-mode.ts jobHub). Owner loop only.
-	jobHub     *JobHubComponent
-	jobHubDock *JobHubDockComponent
+	jobHub          *JobHubComponent
+	jobHubDock      *JobHubDockComponent
+	jobStatusUnsub  func()
+	commandExplorer *CommandExplorerComponent
+	// btwMu guards btwOpening, btwOpenDone, btwStopped, and btwClose for the active /btw side-conversation modal.
+	btwMu       sync.Mutex
+	btwOpening  bool
+	btwOpenDone chan struct{}
+	btwStopped  bool
+	btwClose    func()
 	// reloadTailInput holds the keys the owner loop took after the last awaited step of a /reload had completed (awaitReloadStep). The input loop dispatches them to the editor in order before any chunk routed later. Owner loop only.
 	reloadTailInput [][]byte
 }
@@ -1792,6 +1801,9 @@ func (m *InteractiveMode) Init(ctx context.Context) (err error) {
 		return nil
 	}
 	m.runEnded.begin()
+	m.btwMu.Lock()
+	m.btwStopped = false
+	m.btwMu.Unlock()
 	m.runCtx = ctx
 	// SIGINT is taken before anything draws, as Pi's init() registers its signal handlers first (interactive-mode.ts:974-977): a screen on the
 	// terminal means the handler is in place. Installed after the first render, a SIGINT sent to a session that had already drawn got Go's

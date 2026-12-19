@@ -1273,6 +1273,13 @@ func (m *InteractiveMode) handleEditorAction(ctx context.Context, action keyActi
 		if recalled != nil {
 			recalled()
 		}
+		// µPi: typing `//` in an empty editor opens the Mason-style command explorer modal.
+		if data == "/" && m.editor.Text() == "//" && m.tuiInst != nil && m.tuiInst.ActiveOverlay() == nil {
+			m.editor.AutocompleteCancel()
+			m.editor.SetText("")
+			m.openCommandExplorer()
+			return nil
+		}
 	}
 	m.tuiInst.RequestRender()
 	return nil

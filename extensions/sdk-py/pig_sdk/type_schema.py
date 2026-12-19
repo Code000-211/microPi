@@ -207,7 +207,7 @@ def _deferred(action: str, parameters: List[Any], options: Optional[Mapping[str,
 
 class _Type(_EngineMembers):
     """pi-ai's ``Type``: ``Type.object``, ``Type.string``, ``Type.optional``, ... Pi's ``Type.With`` is ``with_`` and ``Type.BigInt`` is ``big_int``; the guards are ``is_string`` and so on.
-    The JSON Schema each returns is what Pi's ``Type`` returns, member order included (test/parity/sdk-vectors/pi-ai/Type.json)."""
+    The JSON Schema each returns is what Pi's ``Type`` returns, member order included."""
 
     #: ``Type.ExtendsResult``.
     ExtendsResult = EXTENDS_RESULT

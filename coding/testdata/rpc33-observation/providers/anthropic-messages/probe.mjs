@@ -13,7 +13,9 @@
 //        node probe.mjs --rpc <cli.js|pig-binary> <out.json>   (adds the "rpc" section)
 const PIG_UPSTREAM_VERSION = process.env.PIG_UPSTREAM_VERSION; // the pin's display version, from `eval "$(python3 automation/pin/pin.py env)"`
 if (!PIG_UPSTREAM_VERSION) throw new Error('PIG_UPSTREAM_VERSION is not set: run eval "$(python3 automation/pin/pin.py env)" before the probe');
-import { PI_PACKAGE_VERSION } from "../../../../../test/parity/testdata/pi-version.mjs";
+// The pin's package version, inlined when the pin machinery (test/parity/testdata/pi-version.mjs, which read
+// .upstream/pin) was retired; internal/coding/pigversion's UpstreamPackageVersion is the committed record of it.
+const PI_PACKAGE_VERSION = process.env.PIG_UPSTREAM_PACKAGE_VERSION || "1.6.0";
 import { createServer } from 'node:http';
 import { createHook } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';

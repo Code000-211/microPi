@@ -1,3 +1,0 @@
-hello from parity
-line two
-line three

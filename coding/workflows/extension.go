@@ -140,6 +140,17 @@ func Factory() extension.ExtensionFactory {
 			return nil
 		})
 
+		pi.OnMessageUpdate(func(ctx context.Context, evt extension.MessageUpdateEvent) error {
+			n := assistantDeltaBytes(evt.AssistantMessageEvent)
+			if n <= 0 {
+				return nil
+			}
+			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
+				ctrl.recordPigDelta(n)
+			}
+			return nil
+		})
+
 		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
 			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
 				ctrl.stopPigWidget()
@@ -156,11 +167,13 @@ func Factory() extension.ExtensionFactory {
 				return nil
 			}
 			ctrl.onPlanAgentSettled(ctx)
+			ctrl.onAutoresearchPlanAgentSettled(ctx)
 			return nil
 		})
 
 		// Register workflow tools. Mode-specific tools default to inactive and are enabled while their workflow is active.
 		pi.RegisterTool(askQuestionTool(pi))
+		pi.RegisterTool(updateStepsTool(pi))
 		pi.RegisterTool(planUpdateTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))
 		pi.RegisterTool(goalCompleteTool(pi))

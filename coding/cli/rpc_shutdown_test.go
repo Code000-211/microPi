@@ -1,21 +1,15 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
-	"github.com/MichaelKinsy/PiG/internal/testbudget"
 )
 
 // startRPCShutdownFixture starts RPC mode with testdata/rpc-shutdown.mjs and
@@ -66,42 +60,6 @@ func startRPCShutdownFixture(t *testing.T, extraEnv ...string) (*rpcProcess, str
 	return startRPCProcessAt(t, t.TempDir(), env, args...), report
 }
 
-// startPiRPCShutdownFixture starts the pinned Pi 0.87.1 in RPC mode with the
-// same fixture and Pi's test-faux provider.
-func startPiRPCShutdownFixture(t *testing.T, extraEnv ...string) (*rpcProcess, string) {
-	t.Helper()
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	piRoot := filepath.Join(root, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent")
-	metadata, err := os.ReadFile(filepath.Join(piRoot, "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pkg struct{ Version string }
-	if err := json.Unmarshal(metadata, &pkg); err != nil || pkg.Version != pigversion.UpstreamPackageVersion {
-		t.Fatalf("Pi version = %q, %v", pkg.Version, err)
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	home := t.TempDir()
-	report := filepath.Join(t.TempDir(), "report.txt")
-	env := append([]string{"HOME=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "agent"), "RPC_SHUTDOWN_REPORT=" + report}, extraEnv...)
-	args := []string{filepath.Join(piRoot, "dist", "cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "--model", "test-faux/faux-1",
-		"-e", filepath.Join(root, "test", "parity", "testdata", "test-faux-provider.ts"), "-e", filepath.Join(root, "coding", "cli", "testdata", "rpc-shutdown.mjs")}
-	if slices.Contains(extraEnv, rpcShutdownSecondExtension) {
-		args = append(args, "-e", filepath.Join(root, "coding", "cli", "testdata", "rpc-shutdown-second.mjs"))
-	}
-	if slices.Contains(extraEnv, rpcShutdownQuarantinedExtension) {
-		args = append(args, "-e", filepath.Join(root, "coding", "cli", "testdata", "rpc-shutdown-quarantine.mjs"))
-		env = append(env, quarantineCrashMarker(t, true))
-	}
-	return startJSONLProcessAt(t, t.TempDir(), env, node, args...), report
-}
-
 // rpcShutdownImplementations start the fixture under pig and under the pinned
 // Pi, so a test can compare their observable output.
 var rpcShutdownImplementations = []struct {
@@ -109,34 +67,6 @@ var rpcShutdownImplementations = []struct {
 	start func(t *testing.T, extraEnv ...string) (*rpcProcess, string)
 }{
 	{"pig", startRPCShutdownFixture},
-	{"pi", startPiRPCShutdownFixture},
-}
-
-// startJSONLProcessAt starts command with a JSONL stdout reader, as
-// startRPCProcessAt does for the pig binary.
-func startJSONLProcessAt(t *testing.T, cwd string, env []string, command string, args ...string) *rpcProcess {
-	t.Helper()
-	cmd := exec.Command(command, args...)
-	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), env...)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &rpcProcess{t: t, cmd: cmd, stdin: stdin, stderr: &lockedBuffer{}, records: make(chan rpcRecord, 64), budget: testbudget.Wait(t)}
-	cmd.Stderr = p.stderr
-	// As in startRPCCommandAt: a descendant holding the stderr copy open must not hold Wait.
-	cmd.WaitDelay = 10 * time.Second
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	p.scanOutput(stdout)
-	t.Cleanup(p.cleanup(stdout))
-	return p
 }
 
 // startInFlightPrompt sends a prompt whose extension tool stays in flight and
@@ -254,16 +184,6 @@ func TestRPCInputEndMidPromptDeliversPiShutdownSequence(t *testing.T) {
 	}
 }
 
-// The pinned Pi produces the sequence the previous test pins, from the same
-// fixture.
-func TestRPCInputEndMidPromptSequenceComparedWithPi(t *testing.T) {
-	p, report := startPiRPCShutdownFixture(t)
-	afterEOF, events := endInputMidPrompt(p, report)
-	if !reflect.DeepEqual(afterEOF, rpcMidPromptInputEndStdout) || !slices.Equal(events, rpcMidPromptInputEndExtensionEvents) {
-		t.Fatalf("Pi stdout after stdin ended = %v, extension events = %v; want %v, %v", afterEOF, events, rpcMidPromptInputEndStdout, rpcMidPromptInputEndExtensionEvents)
-	}
-}
-
 // Pi 1.5.2, a tool that ignores its abort signal at stdin's end: dispose() awaits
 // session.abort() (agent-session-runtime.ts:415-417), which aborts the Agent and
 // waits for it to be idle (agent-session.ts:2601-2612). The tool settles nothing
@@ -284,106 +204,6 @@ func TestRPCInputEndWithAbortDeafToolExitsZeroWithoutShutdown(t *testing.T) {
 				t.Fatalf("extension events = %v, want %v: the tool ignores its abort and no session_shutdown runs", events, inFlight)
 			}
 		})
-	}
-}
-
-// Pi reads stdin's end one event-loop iteration after the line that starts a
-// command, and then shutdown() exits within microtasks and one tick
-// (rpc-mode.ts:728-744, output-guard.ts:105-108). A command answers only if it
-// settles inside that window: microtasks, ticks and the check phase of the
-// line's own iteration (measured with Pi 0.87.1 on Linux: sync, micro, nextTick and
-// immediate answer 10 of 10; a nested setImmediate, fs I/O, a child process, a
-// timer and a dialog never do; a single fs.stat is not stable in Pi). A command that settles while a
-// session_shutdown handler that awaits I/O keeps Pi alive does answer. Each row
-// runs with the fixture's default session_shutdown handler, which sends a
-// notification, and without it. setTimeout(0) is racy in Pi (about 3 runs in
-// 10), so it has no row.
-func TestRPCInputEndAfterExtensionCommandComparedWithPi(t *testing.T) {
-	cases := []struct {
-		command  string
-		response bool
-		dialog   bool
-		// afterExit marks a command that runs after Pi's exit. Pi records nothing
-		// for it. Pig's runtime is a separate process that its host stops after the
-		// exit decision, so the continuation may record its event before then.
-		// pig divergence (D85): the afterExit tolerance is D85's first difference; the Pi rows stay strict.
-		afterExit bool
-		// piRacy marks a Pi row whose outcome is not fixed on this OS. On Windows, libuv reads a non-overlapped stdin pipe on a reader thread that posts its completions to the IOCP, so when the end of input lands is not tied to an event-loop phase, and whether two nested setImmediate ticks beat it varies by host: Pi answered every run of both immediate2 rows on one Windows host and 1 of 5 on a loaded Windows runner (TestRPCInputEndWindowClosesBeforeNextPollComparedWithPi). The pig rows stay strict.
-		piRacy bool
-	}{
-		{command: "micro", response: true},
-		{command: "sync", response: true},
-		{command: "nexttick", response: true},
-		{command: "immediate", response: true},
-		{command: "microimmediate", response: true},
-		{command: "awaits5immediate", response: true},
-		{command: "immediate2", afterExit: true, piRacy: runtime.GOOS == "windows"},
-		{command: "timer", afterExit: true},
-		{command: "fspromises", afterExit: true},
-		{command: "fscallback", afterExit: true},
-		{command: "exec", afterExit: true},
-		{command: "execloop", afterExit: true},
-		{command: "ask", dialog: true},
-	}
-	starts := append([]struct {
-		name  string
-		start func(t *testing.T, extraEnv ...string) (*rpcProcess, string)
-	}{}, rpcShutdownImplementations...)
-	starts = append(starts, struct {
-		name  string
-		start func(t *testing.T, extraEnv ...string) (*rpcProcess, string)
-	}{"pig-with-sibling", startRPCShutdownFixtureWithSibling})
-	for _, impl := range starts {
-		for _, handler := range []bool{true, false} {
-			for _, tc := range cases {
-				if impl.name == "pi" && tc.piRacy {
-					continue
-				}
-				name := impl.name + "/" + tc.command
-				var env []string
-				if !handler {
-					// RPC_SHUTDOWN_NO_HANDLER leaves shutdown() without the default session_shutdown handler.
-					env = append(env, "RPC_SHUTDOWN_NO_HANDLER=1")
-					name += "/no-handler"
-				}
-				t.Run(name, func(t *testing.T) {
-					p, report := impl.start(t, env...)
-					p.sendJSON(map[string]any{"id": "c", "type": "prompt", "message": "/" + tc.command})
-					p.closeInput()
-					afterEOF := drainRPCOutput(p)
-					p.waitForExit("after the last command line")
-					var want []rpcRecord
-					if tc.dialog {
-						want = append(want, rpcRecord{"type": "extension_ui_request", "method": "select", "title": "Ask", "options": []any{"yes"}})
-					}
-					if tc.response {
-						want = append(want, handledPromptResponse("c"))
-					}
-					if handler {
-						want = append(want, rpcShutdownStartedNotify)
-					}
-					if !reflect.DeepEqual(afterEOF, want) && (len(afterEOF) != 0 || len(want) != 0) {
-						t.Fatalf("stdout after stdin ended = %v, want %v", afterEOF, want)
-					}
-					events := readRPCShutdownReport(t, report)
-					slices.Sort(events)
-					var wantEvents []string
-					if tc.response {
-						wantEvents = append(wantEvents, tc.command)
-					}
-					if handler {
-						wantEvents = append(wantEvents, "session_shutdown")
-					}
-					slices.Sort(wantEvents)
-					if tc.afterExit && strings.HasPrefix(impl.name, "pig") {
-						events = slices.DeleteFunc(events, func(event string) bool { return event == tc.command })
-					}
-					if !slices.Equal(events, wantEvents) {
-						t.Fatalf("extension events = %v, want %v", events, wantEvents)
-					}
-				})
-			}
-		}
 	}
 }
 
@@ -669,84 +489,4 @@ func TestRPCShutdownTriggers(t *testing.T) {
 		h.shutdown.inputEnd()
 		expect(t, h)
 	})
-}
-
-// A command that awaits one threadpool operation or a nested setImmediate
-// does not answer after stdin ends, and one that awaits microtasks and a
-// setImmediate does (measured with Pi 0.87.1 through the CLI: nested
-// setImmediate never answered; fs.stat, fs.access and fs.readdir answered 0 of
-// 20 runs each in one measurement and fs.readdir once in 5 under load, so only
-// pig's side is asserted for those; microimmediate and awaits5immediate 10 of
-// 10). The window closes in the
-// first loop iteration's close-callbacks phase, after that iteration's check
-// phase and before its next poll phase.
-func TestRPCInputEndWindowClosesBeforeNextPollComparedWithPi(t *testing.T) {
-	const runs = 5
-	// piRacy marks a row whose Pi answer is not fixed, so only pig's side is
-	// asserted for it. The threadpool rows: Pi answered 0 of 20 runs of each in
-	// one measurement, but under load in this harness it answered fs.readdir
-	// once in 5.
-	// immediate2 on Windows: libuv reads a non-overlapped stdin pipe on a reader thread that posts its completions to the IOCP, so when the end of input lands is not tied to an event-loop phase, and whether two nested setImmediate ticks beat it is not fixed; Pi answered 1 of 5 runs on a loaded Windows runner and every run of TestRPCInputEndAfterExtensionCommandComparedWithPi's immediate2 rows on another Windows host.
-	kinds := []struct {
-		kind    string
-		answers bool
-		piRacy  bool
-	}{
-		{"microimmediate", true, false},
-		{"awaits5immediate", true, false},
-		{"immediate2", false, runtime.GOOS == "windows"},
-		{"fsstat", false, true},
-		{"fsaccess", false, true},
-		{"fsreaddir", false, true},
-	}
-	fixture, err := filepath.Abs(filepath.Join("testdata", "rpc-window.mjs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, impl := range []string{"pig", "pi"} {
-		for _, k := range kinds {
-			if impl == "pi" && k.piRacy {
-				continue
-			}
-			t.Run(impl+"/"+k.kind, func(t *testing.T) {
-				answered := 0
-				for range runs {
-					home := t.TempDir()
-					env := []string{"HOME=" + home, "RPC_WINDOW_KIND=" + k.kind}
-					var p *rpcProcess
-					if impl == "pig" {
-						env = append(env, "PIG_HOME="+filepath.Join(home, ".pig"), "PIG_CODING_AGENT_DIR="+filepath.Join(home, "agent"), "PIG_TEST_FAUX=1")
-						p = startRPCProcessAt(t, t.TempDir(), env, "--no-session", "--offline", "--model", "test-faux/faux-1", "-e", fixture)
-					} else {
-						root, err := filepath.Abs("../..")
-						if err != nil {
-							t.Fatal(err)
-						}
-						node, err := exec.LookPath("node")
-						if err != nil {
-							t.Fatal(err)
-						}
-						cli := filepath.Join(root, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js")
-						env = append(env, "PI_CODING_AGENT_DIR="+filepath.Join(home, "agent"))
-						p = startJSONLProcessAt(t, t.TempDir(), env, node, cli, "--mode", "rpc", "--no-session", "--offline", "-e", fixture)
-					}
-					p.sendJSON(map[string]any{"id": "p1", "type": "prompt", "message": "/probe"})
-					p.closeInput()
-					for _, r := range drainRPCOutput(p) {
-						if r["id"] == "p1" && r["type"] == "response" {
-							answered++
-						}
-					}
-					p.waitForExit("after the last command line")
-				}
-				want := 0
-				if k.answers {
-					want = runs
-				}
-				if answered != want {
-					t.Fatalf("%s answered %d of %d runs, want %d", impl, answered, runs, want)
-				}
-			})
-		}
-	}
 }

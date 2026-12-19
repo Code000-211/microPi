@@ -70,3 +70,32 @@ func TestResolveConfiguredStatesMarksDisabledResources(t *testing.T) {
 		t.Errorf("disabled = %v, want %v", disabled, want)
 	}
 }
+
+func mustApplyPatterns(t testing.TB, allPaths, patterns []string, baseDir string, kind Kind) []string {
+	t.Helper()
+	kept, err := ApplyPatterns(allPaths, patterns, baseDir, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kept
+}
+
+// mustResourceEnabled is ResourceEnabled for patterns minimatch compiles.
+func mustResourceEnabled(t testing.TB, relativePath string, patterns []string) bool {
+	t.Helper()
+	enabled, err := ResourceEnabled(relativePath, patterns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enabled
+}
+
+// mustAutoloadStates is ApplyAutoloadDisabledPatterns for patterns minimatch compiles.
+func mustAutoloadStates(t testing.TB, allPaths, patterns []string, baseDir string, kind Kind) []PatternState {
+	t.Helper()
+	states, err := ApplyAutoloadDisabledPatterns(allPaths, patterns, baseDir, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return states
+}

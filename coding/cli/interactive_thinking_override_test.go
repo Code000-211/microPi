@@ -14,11 +14,15 @@ func TestInteractiveCLIThinkingOverrideReachesSession(t *testing.T) {
 	t.Setenv("PIG_CODING_AGENT_DIR", t.TempDir())
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 	t.Setenv("PIG_PARITY_PIG_BIN", buildPigBinaryForSignalTest(t))
+	script, err := filepath.Abs(filepath.Join("testdata", "interactive-thinking-wire.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(t.Context(), "python3", filepath.Join(root, "test/parity/testdata/interactive-thinking-wire.py"), "pig")
+	command := exec.CommandContext(t.Context(), "python3", script, "pig")
 	command.Dir = root
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("interactive thinking provider/session probe: %v\n%s", err, output)

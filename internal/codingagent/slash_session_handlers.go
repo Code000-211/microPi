@@ -705,6 +705,8 @@ func settingsConfig(sc *SlashContext) (SettingsConfig, error) {
 		Warnings:                   sm.GetWarnings(),
 		MaskSecretInput:            settings.GetMaskSecretInput(),
 		ChecksEnabled:              sm.GetChecksEnabled(),
+		CollapseToolCalls:          sm.GetCollapseToolCalls(),
+		CollapseThinking:           sm.GetCollapseThinking(),
 	}, nil
 }
 
@@ -827,6 +829,12 @@ func settingsHandlerTUI(sc *SlashContext, config SettingsConfig) error {
 			},
 			OnHideThinkingBlockChange: func(hidden bool) {
 				applied("hide-thinking", boolSettingValue(hidden), sm.SetHideThinkingBlock(hidden))
+			},
+			OnCollapseToolCallsChange: func(collapsed bool) {
+				applied("collapse-tool-calls", boolSettingValue(collapsed), sm.SetCollapseToolCalls(collapsed))
+			},
+			OnCollapseThinkingChange: func(collapsed bool) {
+				applied("collapse-thinking", boolSettingValue(collapsed), sm.SetCollapseThinking(collapsed))
 			},
 			OnMermaidRenderingModeChange: func(mode MermaidRenderingMode) {
 				applied("mermaid-rendering", string(mode), sm.SetMermaidRenderingMode(mode))

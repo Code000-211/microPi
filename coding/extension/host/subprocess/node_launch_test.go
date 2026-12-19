@@ -47,7 +47,7 @@ func TestNodeLauncherSpawnsNodeDirectlyWithLauncherArguments(t *testing.T) {
 
 	// The bootstrap registers the loader before it imports the entry: the pi-ai alias resolves only through the registered hooks.
 	loaderURL := nodePathToFileURLs(t, node, filepath.Join(runtimeDir, "register-loader.mjs"))[0]
-	probe := exec.Command(node, "--import", loaderURL,
+	probe := exec.CommandContext(t.Context(), node, "--import", loaderURL,
 		"--input-type=module", "--eval", `import { Type } from "@earendil-works/pi-ai"; if (typeof Type.Object !== "function") process.exit(1);`)
 	if output, err := probe.CombinedOutput(); err != nil {
 		t.Fatalf("node --import %s: %v\n%s", loaderURL, err, output)
@@ -153,7 +153,7 @@ func TestUNCFileURLHostsMatchNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(node, "--input-type=module", "--eval",
+	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "--eval",
 		`import { pathToFileURL } from "node:url"; import { readFileSync } from "node:fs"; process.stdout.write(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map((p) => { try { return pathToFileURL(p, { windows: true }).href; } catch { return null; } })));`)
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()
@@ -185,7 +185,7 @@ func nodePathToFileURLs(t *testing.T, node string, paths ...string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(node, "--input-type=module", "--eval",
+	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "--eval",
 		`import { pathToFileURL } from "node:url"; import { readFileSync } from "node:fs"; process.stdout.write(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map((p) => pathToFileURL(p).href)));`)
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()

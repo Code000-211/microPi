@@ -68,7 +68,7 @@ function push(runtime, entries, pairs = [], session = "s") {
 
 %s
 `, runtimeURL, xrefURL, body)
-	if output, err := exec.Command(node, "--expose-gc", "--input-type=module", "--eval", script).CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(t.Context(), node, "--expose-gc", "--input-type=module", "--eval", script).CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", name, err, output)
 	}
 }

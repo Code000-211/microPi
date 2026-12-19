@@ -1,19 +1,13 @@
 package llama
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"os/exec"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 type searchOracleModel struct {
@@ -334,91 +328,6 @@ func runSearchOracleWithPig(t testing.TB, scenario searchOracleScenario) searchO
 	go clock.Advance(1 << 20) // let a search that ignores its cancellation finish, so closing can return
 	<-finished
 	return result
-}
-
-// Keys sent after the search closed are not part of the comparison: Pi schedules a search for them that nobody waits for, and Pig, whose SearchModels waits for its pending search, must not.
-//
-// HuggingFaceSearch (extensions/llama/ui.ts) against pinned Pi over 600 seeded scenarios on a virtual clock: typing, deleting and cursor keys edit the query, a query
-// of two characters starts a search after the 500 ms debounce (cached by lower-cased query, aborted by a newer one, failing with its message), results filter by fuzzy match,
-// navigation wraps, enter takes an owner/repository query as typed or the selected result, escape closes; every frame's bytes, what each step settled and the searches that
-// completed (with whether each had been aborted) must agree.
-func TestLlamaSearchMatchesPi(t *testing.T) {
-	scenarios := searchOracleScenarios()
-	useOracleTheme(t, "dark")
-	input, err := json.Marshal(scenarios)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/llama_search.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var expected []searchOracleResult
-	if err := json.Unmarshal(output, &expected); err != nil {
-		t.Fatal(err)
-	}
-	got := make([]searchOracleResult, len(scenarios))
-	for i, scenario := range scenarios {
-		got[i] = runSearchOracleWithPig(t, scenario)
-	}
-	failures := 0
-	for i, scenario := range scenarios {
-
-		if reflect.DeepEqual(got[i].Frames, expected[i].Frames) && reflect.DeepEqual(got[i].Settled, expected[i].Settled) && reflect.DeepEqual(got[i].Calls, expected[i].Calls) {
-			continue
-		}
-		if failures++; failures > 4 {
-			continue
-		}
-		report := fmt.Sprintf("scenario %d: %d frames, Pi %d; calls Pig %q Pi %q", i, len(got[i].Frames), len(expected[i].Frames), got[i].Calls, expected[i].Calls)
-		for s := 0; s < min(len(got[i].Frames), len(expected[i].Frames)); s++ {
-			if !reflect.DeepEqual(got[i].Settled[s], expected[i].Settled[s]) {
-				report += fmt.Sprintf("\n  step %d settled Pig %v Pi %v", s, got[i].Settled[s], expected[i].Settled[s])
-				break
-			}
-			if !reflect.DeepEqual(got[i].Frames[s], expected[i].Frames[s]) {
-				for w := range scenario.Widths {
-					if !reflect.DeepEqual(got[i].Frames[s][w], expected[i].Frames[s][w]) {
-						report += fmt.Sprintf("\n  step %d width %d\n  Pig %q\n  Pi  %q", s, scenario.Widths[w], got[i].Frames[s][w], expected[i].Frames[s][w])
-						break
-					}
-				}
-				break
-			}
-		}
-		ops, _ := json.Marshal(scenario.Ops)
-		t.Errorf("%s\n  ops %s", report, ops)
-	}
-	if failures > 4 {
-		t.Errorf("%d of %d scenarios differ from Pi", failures, len(scenarios))
-	}
-}
-
-// TestLlamaSearchProbeDump prints the scenarios for the Pi side of the llama-search parity scenario.
-func TestLlamaSearchProbeDump(t *testing.T) {
-	line, err := json.Marshal(searchOracleScenarios())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Printf("llamasearch-probes:%s\n", line)
-}
-
-// TestLlamaSearchParity prints Pig's frames, settlements and completed searches, one JSON line per scenario, for the llama-search parity scenario.
-func TestLlamaSearchParity(t *testing.T) {
-	useOracleTheme(t, "dark")
-	for _, scenario := range searchOracleScenarios() {
-		var line bytes.Buffer
-		encoder := json.NewEncoder(&line)
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(runSearchOracleWithPig(t, scenario)); err != nil {
-			t.Fatal(err)
-		}
-		fmt.Printf("llamasearch-observation:%s", line.String())
-	}
 }
 
 // A key that reaches the search after it closed (the view keeps routing input to it until the flow shows something else) must not start a search timer:

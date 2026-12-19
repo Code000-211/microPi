@@ -105,65 +105,6 @@ func TestInteractiveThemeSelectionPresence(t *testing.T) {
 	}
 }
 
-// Real upstream 0.99.1 InteractiveThemeController produces the expected table for the same settings files, environment, and terminal answer.
-func TestInteractiveThemeSelectionPresenceMatchesPi(t *testing.T) {
-	t.Setenv("COLORFGBG", "15;0")
-	var args []string
-	for _, tc := range themeSelectionCases {
-		cwd, agentDir := writeThemeLayers(t, tc.global, tc.project)
-		initial := "null"
-		if tc.initial != nil {
-			encoded, err := json.Marshal(*tc.initial)
-			if err != nil {
-				t.Fatal(err)
-			}
-			initial = string(encoded)
-		}
-		args = append(args, agentDir, cwd, initial)
-	}
-	cmd := piDirectoryNode(t, `
-const T = await load('modes/interactive/theme/theme');
-const {InteractiveThemeController} = await load('modes/interactive/theme/theme-controller');
-const cases = process.argv.slice(2), results = [];
-for (let i = 0; i < cases.length; i += 3) {
-  const [agent, cwd] = cases.slice(i, i + 2);
-  const initial = JSON.parse(cases[i + 2]) ?? undefined;
-  const log = [], errors = [];
-  const ui = {
-    invalidate() {}, requestRender() {},
-    setTerminalColorSchemeNotifications(enabled) { log.push('notify:' + enabled); },
-    onTerminalColorSchemeChange() { return () => {}; },
-    async queryTerminalColors() { return {}; },
-  };
-  const sm = SettingsManager.create(cwd, agent);
-  const controller = new InteractiveThemeController(ui, {getSettingsManager: () => sm, showError: m => errors.push(m), onChanged() {}, initialThemeSetting: initial});
-  controller.applyFromSettings();
-  await controller.waitForTerminalColors();
-  controller.dispose();
-  results.push({notify: log.includes('notify:true'), theme: T.theme.name, err: errors.join('|')});
-}
-T.stopThemeWatcher();
-console.log(JSON.stringify(results));
-`, args...)
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi: %v\n%s", err, output)
-	}
-	var results []struct {
-		Notify bool   `json:"notify"`
-		Theme  string `json:"theme"`
-		Err    string `json:"err"`
-	}
-	if err := json.Unmarshal(output, &results); err != nil || len(results) != len(themeSelectionCases) {
-		t.Fatalf("Pi: %s: %v", output, err)
-	}
-	for i, tc := range themeSelectionCases {
-		if pi := results[i]; pi.Notify != tc.notify || pi.Theme != tc.theme || pi.Err != tc.err {
-			t.Errorf("%s: Pi = %+v, want notify=%v theme=%q err=%q", tc.name, pi, tc.notify, tc.theme, tc.err)
-		}
-	}
-}
-
 // upstream 0.99.1 startup-ui.ts createStartupTui and theme.ts resolveThemeSetting: an explicitly empty theme resolves to itself, which setTheme rejects, so the prompt starts on the system theme and stays there once the terminal's colors arrive.
 func TestStartupPromptExplicitEmptyThemeFallsBackToSystem(t *testing.T) {
 	restoreTUIKeybindings(t)

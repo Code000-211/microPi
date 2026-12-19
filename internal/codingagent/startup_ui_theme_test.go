@@ -88,7 +88,6 @@ var themeRestoringTests = map[string]func(*testing.T){
 	"TestNewToolCardIsBuiltWithTheRegisteredDefinition":                     TestNewToolCardIsBuiltWithTheRegisteredDefinition,
 	"TestNewVersionNotificationBytesMatchPi":                                TestNewVersionNotificationBytesMatchPi,
 	"TestPackageUpdateNotificationBytesMatchPi":                             TestPackageUpdateNotificationBytesMatchPi,
-	"TestRadiusLoginMenuRendersLikePi":                                      TestRadiusLoginMenuRendersLikePi,
 	"TestReadCardKeepsTheTextOnceAndRenderersGetStructuredContent":          TestReadCardKeepsTheTextOnceAndRenderersGetStructuredContent,
 	"TestReapplyToolPresentationDrawsCardsWithALaterResolution":             TestReapplyToolPresentationDrawsCardsWithALaterResolution,
 	"TestReapplyToolPresentationReturnsACardWithoutRenderersToThePlainCard": TestReapplyToolPresentationReturnsACardWithoutRenderersToThePlainCard,
@@ -102,11 +101,7 @@ var themeRestoringTests = map[string]func(*testing.T){
 	"TestSelectStartupSessionShowsNoRenameHint":                             TestSelectStartupSessionShowsNoRenameHint,
 	"TestSelectStartupSessionUsesTheUsersKeybindings":                       TestSelectStartupSessionUsesTheUsersKeybindings,
 	"TestSessionCommandBlockFollowsThemeChanges":                            TestSessionCommandBlockFollowsThemeChanges,
-	"TestSessionListHandleInputContractsMatchPi":                            TestSessionListHandleInputContractsMatchPi,
-	"TestSessionSelectorComponentHandleInputContractsMatchPi":               TestSessionSelectorComponentHandleInputContractsMatchPi,
 	"TestSessionSelectorDeleteOutcomeReportsInTheHeader":                    TestSessionSelectorDeleteOutcomeReportsInTheHeader,
-	"TestSessionSelectorKeybindingSourcesMatchPi":                           TestSessionSelectorKeybindingSourcesMatchPi,
-	"TestSessionSelectorSharedKeysFollowRebinding":                          TestSessionSelectorSharedKeysFollowRebinding,
 	"TestSessionSelectorStatusExpiryWakesIdleOwners":                        TestSessionSelectorStatusExpiryWakesIdleOwners,
 	"TestSettingsSelectorInAContainerRedrawsAfterInput":                     TestSettingsSelectorInAContainerRedrawsAfterInput,
 	"TestSettingsSelectorNeedsRedrawReportsTheListWithoutClearingIt":        TestSettingsSelectorNeedsRedrawReportsTheListWithoutClearingIt,
@@ -115,13 +110,8 @@ var themeRestoringTests = map[string]func(*testing.T){
 	"TestSettingsSelectorUpstream":                                          TestSettingsSelectorUpstream,
 	"TestStartupPromptAppliesTerminalCapabilitySettings":                    TestStartupPromptAppliesTerminalCapabilitySettings,
 	"TestStartupPromptComponentsAreBuiltUnderTheCapabilityOverrides":        TestStartupPromptComponentsAreBuiltUnderTheCapabilityOverrides,
-	"TestThinkingSelectorBoundariesMatchPi":                                 TestThinkingSelectorBoundariesMatchPi,
 	"TestTreeContractReplayLeavesTheEmptyTreeSelfCancelOutOfTheTrace":       TestTreeContractReplayLeavesTheEmptyTreeSelfCancelOutOfTheTrace,
-	"TestTreeLabelInputAndRoutingContractsMatchPi":                          TestTreeLabelInputAndRoutingContractsMatchPi,
-	"TestTreeListHandleInputContractsMatchPi":                               TestTreeListHandleInputContractsMatchPi,
-	"TestTreeListRemappedKeysMatchPi":                                       TestTreeListRemappedKeysMatchPi,
 	"TestTreeSavedLabelCarriesTheSaveTimeAndRemovalClearsIt":                TestTreeSavedLabelCarriesTheSaveTimeAndRemovalClearsIt,
-	"TestUpstreamExtendResourcesKeepPackageMetadata":                        TestUpstreamExtendResourcesKeepPackageMetadata,
 }
 
 // terminalColorQueryPrefix begins the OSC 10 request that starts a terminal color query.

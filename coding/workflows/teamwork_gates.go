@@ -407,6 +407,7 @@ func (c *Controller) makeTeamVictoryAuditTool() extension.ToolDefinition {
 				c.mu.Unlock()
 				return extension.AgentToolResult{}, errors.New("no active /teamwork session")
 			}
+			twPtr := c.teamwork
 			runDir := c.teamworkRunDir()
 			origObjective := c.teamwork.snap.OriginalObjective
 			if origObjective == "" {
@@ -492,15 +493,21 @@ End with a clear verdict line: VERDICT: VICTORY CONFIRMED or VERDICT: FAIL.`)
 			}
 			status := "FAIL — do NOT claim completion; send blocking findings back to the Orchestrator."
 			if confirmed {
+				c.mu.Lock()
+				if c.disposed || c.teamwork != twPtr || c.teamwork == nil || !c.teamwork.snap.Active {
+					c.mu.Unlock()
+					return extension.AgentToolResult{}, errors.New("/teamwork session changed while victory auditor was running")
+				}
+				c.mu.Unlock()
 				// µPi: conclude /teamwork cleanly on verified victory, matching goal_complete.
 				c.stopTeamworkWatchdog()
 				c.mu.Lock()
-				if c.teamwork != nil {
+				if !c.disposed && c.teamwork == twPtr && c.teamwork != nil && c.teamwork.snap.Active {
 					c.teamwork.victoryConfirmed = true
 					c.teamwork.snap.Active = false
 					c.persistTeamworkLocked()
 				}
-				if c.activeMode == "teamwork" {
+				if c.activeMode == "teamwork" && c.teamwork == twPtr {
 					c.activeMode = ""
 				}
 				c.mu.Unlock()

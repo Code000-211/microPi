@@ -19,7 +19,7 @@ import (
 // again drifts when the pin moves, and nothing notices until a build or a default breaks (#379: a script defaulted to the
 // removed policy of Pi 0.87.1). This test scans those files for any dotted version. A literal passes only with an entry in
 // versionLiteralAllowlist that says why it is not a copy of a pin. A new literal fails here until it derives from its source
-// (automation/pin/pinlib.py for Pi, .go-version, .node-version, the env block of .github/workflows/ci.yml) or earns an entry.
+// (.go-version, .node-version, the env block of .github/workflows/ci.yml) or earns an entry.
 
 // versionLiteral matches x.y.z with the optional +<commit[:8]> a commit pin appends. A match that continues a longer dotted run
 // or has a fourth number (an IPv4 address) is not a version.
@@ -39,26 +39,18 @@ type allowedVersionLiteral struct {
 
 var versionLiteralAllowlist = []allowedVersionLiteral{
 	// The sources of truth that live in scanned files.
-	{".github/workflows/ci.yml", "12.2.1", "source of truth for npm: the NPM_VERSION env; make compliance checks every copy against it"},
+	{".github/workflows/ci.yml", "12.1.0", "source of truth for npm: the NPM_VERSION env; make compliance checks every copy against it"},
 	{".github/workflows/ci.yml", "1.97.1", "source of truth for Rust: the RUST_VERSION env; make compliance checks every copy against it"},
 
 	// Versions that are not copies of a pin.
-	{".github/workflows/bolt-bench.yml", "1.0.0", "the PiG release whose published Pi-Bolt result directory (2026-10-23-pig-1.0.0) the harness commands are copied from"},
-	{".github/workflows/bolt-bench.yml", "1.1.4", "default of the bolt_tag input: the released Pi-Bolt this workflow compares against, not a pin of this tree"},
-	{".github/workflows/bolt-bench.yml", "0.7.0", "default of the pig_tag input: the released PiG this workflow compares against, not a pin of this tree"},
-	{".github/workflows/ci.yml", "26.5.1", "the oldest Node whose sandbox the terminal surface tests need; a requirement of that test, not a Node pin"},
 	{"automation/make/ci.mk", "26.5.1", "the oldest Node whose sandbox the terminal surface tests need; a requirement of that test, not a Node pin"},
+	{".github/workflows/release.yml", "0.3.2", "a historical note about a macOS ARM64 runner queue timeout in the workflow header comment; not a version this workflow builds"},
 	// Pins that live in a script of their own.
 	{"automation/ci/build-libxcb.sh", "1.16.1", "the libxcb release the script builds for the X11 display oracle; the sha256 beside it fixes the bytes"},
 
 	// Checked copies. make compliance compares each with its source and fails on drift.
 	{"automation/images/ci-go/Dockerfile", "1.27.4", "ARG GO_IMAGE: a digest-pinned image tag; make compliance checks it against .go-version"},
 	{"automation/images/ci-go/metadata.env", "1.27.4", "IMAGE_TAG; make compliance checks it against .go-version"},
-	{"automation/images/ci-parity/Dockerfile", "1.27.4", "ARG GO_VERSION; make compliance checks it against .go-version"},
-	{"automation/images/ci-parity/metadata.env", "1.27.4", "IMAGE_TAG; make compliance checks it against .go-version"},
-	{"automation/images/ci-parity/Dockerfile", "1.6.0", "ARG PI_VERSION; make pin-sync writes it from .upstream/pin and make compliance checks it"},
-	{"automation/images/ci-parity/metadata.env", "1.6.0", "IMAGE_TAG; make compliance checks it against the pin"},
-	{"automation/images/ci-parity/Dockerfile", "12.2.1", "the image's npm check; make compliance checks it against NPM_VERSION"},
 
 	{"automation/ci/install-shellcheck.sh", "0.11.0", "the pinned ShellCheck release, kept beside the sha256 of its tarballs; pre-push-gate.sh reads it with --print-version"},
 
@@ -88,17 +80,13 @@ var versionLiteralAllowlist = []allowedVersionLiteral{
 	// Examples and placeholders in help text, usage text and fixtures.
 	{".github/workflows/npm-publish.yml", "0.2.0", "example in an input description"},
 	{"Makefile", "0.163.0", "example in a target's help text"},
-	{"automation/gen/mirror-upstream.sh", "0.70.5", "example in the usage text"},
-	{"automation/gen/mirror-upstream.sh", "1.4.0+b556cfe5", "example in the usage text, and the commit build an earlier commit pin named in the ledgers that --version mirrors for upstream-delta"},
 	{"automation/release/gen-update-manifest.py", "0.2.0", "example in the usage text"},
 	{"automation/release/gen-update-manifest.py", "0.2.1", "example in the usage text"},
 	{"automation/release/module-tags.sh", "0.2.0", "example in a comment"},
 	{"automation/release/npm/pack_npm.py", "0.2.0", "example in the usage text"},
-	{"automation/pin/pinlib.py", "1.1.0", "example in the module docstring"},
 	{"automation/gen/regenerate-observation-oracles.sh", "24.22.0", "the Node release from which a body in several socket writes reaches Pi's consumer in one macrotask: a measured fact about Node's behavior, not a pin; the oracle Node itself is read from ai/testdata/node-microtasks/oracle-node-version"},
 	{"automation/gen/regenerate-observation-oracles.sh", "24.14.1", "the oldest Node release of the range measured to give one macrotask per socket write (five recordings of each release): a fact about Node's behavior, not a pin"},
 	{"automation/gen/regenerate-observation-oracles.sh", "24.21.0", "the newest Node release of the range measured to give one macrotask per socket write (five recordings of each release): a fact about Node's behavior, not a pin"},
-	{"automation/pin/oracle.py", "0.0.0", "placeholder version of a generated private package"},
 	{"automation/dev/goproxy-github.py", "0.0.0", "the module version of a probe request"},
 	{"automation/dev/setup.sh", "0.0.0", "the module version of a probe request"},
 	{"automation/layout/external_imports.py", "0.0.0", "placeholder module version in a generated fixture"},
@@ -199,7 +187,7 @@ func TestBuildAutomationNamesNoUnrecordedVersionLiteral(t *testing.T) {
 				key := [2]string{name, literal}
 				seen[key] = true
 				if _, ok := allowed[key]; !ok {
-					t.Errorf("%s\n\tnames version %s: derive it from its source (Pi: automation/pin/pinlib.py committed(); Go: .go-version; Node: .node-version; Rust and npm: the env block of .github/workflows/ci.yml), or add it to versionLiteralAllowlist with the reason it is not a copy of a pin",
+					t.Errorf("%s\n\tnames version %s: derive it from its source (Go: .go-version; Node: .node-version; Rust and npm: the env block of .github/workflows/ci.yml), or add it to versionLiteralAllowlist with the reason it is not a copy of a pin",
 						fmt.Sprintf("%s:%d", name, number+1), literal)
 				}
 			}

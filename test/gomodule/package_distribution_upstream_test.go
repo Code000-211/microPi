@@ -20,8 +20,6 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // Equivalence port of packages/coding-agent/test/package-distribution.test.ts (Pi 1.2.0). Pi asserts that its npm
@@ -198,9 +196,10 @@ func packageFiles(t *testing.T, dir string) []string {
 
 func TestPackageDistributionUpstream(t *testing.T) {
 	root := repoRoot(t)
-	cases := upstreamTestCases(t, root, packageDistributionTest)
-	if len(cases) != 1 {
-		t.Fatalf("upstream denominator has %d cases, want the 1 this port maps", len(cases))
+	// The case inventory of packages/coding-agent/test/package-distribution.test.ts of the pinned Pi, inlined
+	// when the compiler-derived inventory (test/parity/interfaces) was retired with the parity tree.
+	cases := []upstreamTestCase{
+		{ID: "package distribution entrypoints › uses the bundle for executables and modular output for libraries", Line: 18},
 	}
 	targets := releaseTargets(t, root)
 	out, manifests := packNpm(t, root, targets)
@@ -284,10 +283,15 @@ func TestPackageDistributionUpstream(t *testing.T) {
 			t.Fatalf("unmapped upstream case %s at line %d", tc.ID, tc.Line)
 		}
 		t.Run(tc.ID, func(t *testing.T) {
-			t.Logf(".upstream/current/%s:%d", packageDistributionTest, tc.Line)
+			t.Logf("%s:%d (pinned Pi)", packageDistributionTest, tc.Line)
 			run(t)
 		})
 	}
+}
+
+type upstreamTestCase struct {
+	ID   string
+	Line int
 }
 
 func sameStringMap(a, b map[string]string) bool {
@@ -300,34 +304,4 @@ func sameStringMap(a, b map[string]string) bool {
 		}
 	}
 	return true
-}
-
-type upstreamTestCase struct {
-	ID   string `json:"id"`
-	Line int    `json:"line"`
-}
-
-// upstreamTestCases reads the compiler-derived case inventory of one pinned upstream test file.
-func upstreamTestCases(t *testing.T, root, path string) []upstreamTestCase {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, "test", "parity", "interfaces", "upstream-tests-v"+pigversion.UpstreamVersion+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inventory struct {
-		Files []struct {
-			Path  string             `json:"path"`
-			Cases []upstreamTestCase `json:"cases"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(raw, &inventory); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range inventory.Files {
-		if file.Path == path {
-			return file.Cases
-		}
-	}
-	t.Fatalf("missing upstream case inventory for %s", path)
-	return nil
 }

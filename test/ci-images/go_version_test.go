@@ -43,7 +43,6 @@ func TestGoVersionPolicy(t *testing.T) {
 	goVersion := goToolchain(t, root)
 	buildPins := map[string]string{
 		"automation/images/ci-go/Dockerfile":        "ARG GO_IMAGE=golang:" + goVersion + "-",
-		"automation/images/ci-parity/Dockerfile":    "ARG GO_VERSION=" + goVersion + "\n",
 		"docs/site/docs/containerization.md":        "FROM golang:" + goVersion + " AS build",
 		"docs/site/docs/termux.md":                  "Go " + goVersion + " builds PiG",
 		"docs/site/docs/windows.md":                 "Install Git and Go " + goVersion + ".",

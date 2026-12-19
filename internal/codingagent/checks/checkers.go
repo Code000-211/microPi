@@ -315,6 +315,8 @@ var goChecker Checker = &simpleChecker{
 		}()
 		ran, err := runCommand(ctx, []string{"go", "build", "-gcflags=-e", "-o", os.DevNull, relPkg}, unit.CWD, nil, 0)
 		if err != nil {
+			stopVet()
+			<-vetDone
 			return nil, err
 		}
 		// µPi: a package of test files only has nothing to build; vet type-checks its tests.

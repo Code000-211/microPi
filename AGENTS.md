@@ -41,7 +41,7 @@ The µPi TypeScript sources these were ported from are on the `pi-bolt` branch; 
 - Inline single-line helpers that have only one call site.
 - Check the module cache (`go doc`, `$(go env GOMODCACHE)`) for external API types; don't guess.
 - No new dependency without need; `go.mod` pins exact versions. Run `go mod tidy` only for a change that needs it.
-- Keep PiG's behavior where µPi does not change it: PiG matches Pi, and its parity tests check that. A deliberate µPi difference is marked `µPi:` and has a test.
+- Keep PiG's behavior where µPi does not change it. A deliberate µPi difference is marked `µPi:` and has a test.
 - Always ask before removing functionality or code that appears intentional.
 - Do not preserve backward compatibility unless the user asks for it.
 - Never hardcode key checks (e.g. `matchesKey(keyData, "ctrl+x")`). Add defaults to the keybinding tables so they stay configurable.
@@ -56,9 +56,9 @@ The µPi TypeScript sources these were ported from are on the `pi-bolt` branch; 
 - After code changes (not docs): `gofmt -l <changed dirs>` must print nothing, `go vet` the changed packages, and `golangci-lint run <changed packages>/...`. Fix every finding before committing.
 - Build: `CGO_ENABLED=0 go build -o upi ./cmd/upi`.
 - Test the packages you changed: `go test -count=1 ./internal/docsearch/`, or one test with `-run TestName`. Add `-race` for concurrent code.
-- Do not run `go test ./...` over the whole tree without being asked: it takes long, and some parity tests need Pi's npm package and Node (`make parity-deps`) and fail without them. Compare failures with the same tests on the previous commit before calling one new.
+- Do not run `go test ./...` over the whole tree without being asked: it takes long. Compare failures with the same tests on the previous commit before calling one new.
 - End to end: `cd tests/e2e && GOWORK=off go test .` (builds and drives `upi`).
-- `make check` is the full pre-commit gate (parity included); run it when asked or before a release.
+- `make check` is the full pre-commit gate; run it when asked or before a release.
 - If you create or modify a test file, run it and iterate on test or implementation until it passes.
 - A test for a µPi fix says what it guards in its comment; for a GitHub issue, add the issue number next to the test.
 - For ad-hoc scripts, write them to a temp file (e.g. `/tmp`), run, edit if needed, remove when done. Don't embed multi-line scripts in `bash` commands.

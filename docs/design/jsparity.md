@@ -133,6 +133,12 @@ Encoders write into a caller-owned buffer. Hot writers (session append, request 
 
 ### Codegen pipeline and drift gate
 
+> Removal note: this pipeline was retired with the parity apparatus (the Node
+> extractor under `test/parity/interface-extractor`, `jsparitygen`, the
+> `jsparity-check`/`jsparity-generate` targets and the `ci-contracts` gate are
+> gone); the shape library in `internal/jsparity` remains. The description
+> below is the record of the gate as it was.
+
 1. `test/parity/interface-extractor/src/extract-json-shapes.mjs` (TypeScript 5.9.3 checker, already pinned there) reads `internal/jsparity/shapes.toml`, which names each Pi type (`package`, `module`, `symbol`) and its Go type. It writes `test/parity/interfaces/json-shapes-v<version>.json`: members with optionality and `null`/`undefined` unions, discriminant literals, element and nested shape references, the construction sites with `file:line` (literal order, late assignments), and a SHA-256 per shape over the normalized shape (members, types, optionality, literal order), not over declaration text, so a comment edit in Pi does not reopen a shape. A construction-site hash is a review trigger, not a proof: the extractor fails closed on a construct it does not model (spread of a non-literal, `Object.assign`, a computed key, an `as any` write, `delete`) and lists it for review instead of skipping it.
 2. `go run ./internal/jsparity/cmd/jsparitygen` joins each shape with the Go struct through `go/types` and the `json` tags. It fails when a Pi member has no Go field, when a Go field is not a Pi member and has no `jsparity:"pig-only D<N>"` tag, or when a Pi member name is an array index (typed members cannot reorder). It writes the encoders and `internal/jsparity/shapes.lock` (shape hash, generated file hash).
 3. `make jsparity-check` regenerates both stages into a temporary tree and diffs them with the committed files. It fails when Pi changed a shape and the Go encoder was not regenerated, and when a generated file was edited by hand. It needs the Node extractor, so it runs in `ci-contracts` next to `interface-inventory-drift`, not in `ci-drift`; `automation/pin/pin.py ledgers` runs `make jsparity-generate` so pin-follow regenerates the shapes with the other per-pin ledgers.

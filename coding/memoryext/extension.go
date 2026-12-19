@@ -45,10 +45,36 @@ func InlineExtension() extension.InlineExtension {
 	}
 }
 
+var (
+	activeStatesMu sync.Mutex
+	activeStates   = map[*sessionState]struct{}{}
+)
+
+func notifyHostMutation(ctx context.Context) {
+	activeStatesMu.Lock()
+	states := make([]*sessionState, 0, len(activeStates))
+	for st := range activeStates {
+		states = append(states, st)
+	}
+	activeStatesMu.Unlock()
+	for _, st := range states {
+		st.mu.Lock()
+		closed := st.closed
+		cwd := st.cwd
+		ui := st.ui
+		st.mu.Unlock()
+		if !closed && cwd != "" && ui != nil {
+			st.updateStatusWithUI(ctx, cwd, ui)
+		}
+	}
+}
+
 type sessionState struct {
-	mu    sync.Mutex
-	store *memory.Store
-	ui    extension.UIContext
+	mu     sync.Mutex
+	store  *memory.Store
+	ui     extension.UIContext
+	cwd    string
+	closed bool
 }
 
 func (s *sessionState) rememberUI(ctx context.Context) extension.UIContext {
@@ -87,8 +113,27 @@ func (s *sessionState) rememberUI(ctx context.Context) extension.UIContext {
 }
 
 func (s *sessionState) updateStatus(ctx context.Context, cwd string) {
+	if cwd != "" {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		s.cwd = cwd
+		s.mu.Unlock()
+	}
 	ui := s.rememberUI(ctx)
+	s.updateStatusWithUI(ctx, cwd, ui)
+}
+
+func (s *sessionState) updateStatusWithUI(ctx context.Context, cwd string, ui extension.UIContext) {
 	if ui == nil {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
 		return
 	}
 	if !memory.IsEnabled() {
@@ -124,6 +169,9 @@ func (s *sessionState) updateStatus(ctx context.Context, cwd string) {
 func (s *sessionState) ensureStore() (*memory.Store, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("memory session store is closed")
+	}
 	if s.store == nil {
 		dbPath := filepath.Join(codingagent.StateDir("memory"), "memory.db")
 		st, err := memory.Open(dbPath)
@@ -173,6 +221,7 @@ func (s *sessionState) handleForID(ctx context.Context, cwd, memoryID string) (*
 func (s *sessionState) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	if s.store != nil {
 		_ = s.store.Close()
 		s.store = nil
@@ -191,8 +240,11 @@ func Factory() extension.ExtensionFactory {
 			defer mu.Unlock()
 			st, ok := sessions[sess]
 			if !ok {
-				st = &sessionState{}
+				st = &sessionState{cwd: sess.CWD()}
 				sessions[sess] = st
+				activeStatesMu.Lock()
+				activeStates[st] = struct{}{}
+				activeStatesMu.Unlock()
 			}
 			return st
 		}
@@ -202,6 +254,9 @@ func Factory() extension.ExtensionFactory {
 			delete(sessions, sess)
 			mu.Unlock()
 			if st != nil {
+				activeStatesMu.Lock()
+				delete(activeStates, st)
+				activeStatesMu.Unlock()
 				st.close()
 			}
 		}
@@ -416,12 +471,10 @@ func makeProposeTool(stateFor func(*coding.Session) *sessionState) extension.Too
 			hashes := map[string]string{}
 			if target == "project" {
 				for _, rel := range args.FilePaths {
-					full := rel
-					if !filepath.IsAbs(full) {
-						full = filepath.Join(sess.CWD(), rel)
-					}
-					if digest, err := memory.HashFile(full); err == nil {
-						hashes[rel] = digest
+					if full, ok := containFileInCWD(sess.CWD(), rel); ok {
+						if digest, err := memory.HashFile(full); err == nil {
+							hashes[rel] = digest
+						}
 					}
 				}
 			}
@@ -519,6 +572,7 @@ func registerMemoryCommand(
 ) {
 	pi.RegisterCommand("memory", extension.CommandOptions{
 		Description: "Manage opt-in persistent project & system memory (enable|disable|status|review|due|confirm|approve|reject|retract|add|list|forget|audit|rebuild)",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, rawArgs string) error {
 			sess := coding.SessionFromContext(ctx)
 			if sess == nil {

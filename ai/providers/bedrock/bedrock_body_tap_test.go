@@ -11,11 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"runtime/pprof"
 	"strings"
 	"sync"
 	"testing"
@@ -152,45 +150,4 @@ func TestBedrockErrorResponseReachesTheSDK(t *testing.T) {
 			t.Fatalf("diagnostics %s lack %s", encoded, want)
 		}
 	}
-}
-
-func goroutinesIn(function string) int {
-	var dump bytes.Buffer
-	_ = pprof.Lookup("goroutine").WriteTo(&dump, 2)
-	return strings.Count(dump.String(), function)
-}
-
-// Cancelling while the pipeline waits for body bytes ends the stream as aborted and joins the provider's body reader.
-func TestBedrockCancellationJoinsBodyReader(t *testing.T) {
-	oracle, inputs := loadBedrockOracle(t)
-	var tc bedrockOracleCase
-	for _, candidate := range oracle.Cases {
-		if candidate.HTTP == "h1" && string(candidate.Layers) == "0" && candidate.Consumer == "cancel" && candidate.Shape == "tool" && candidate.Delivery == "pending" {
-			tc = candidate
-		}
-	}
-	first, rest := bedrockOracleFrames(t, inputs, tc.Shape, tc.Delivery)
-	server := newBedrockFixtureServer(t, first, rest, false)
-	server.openOnce()
-	_, port, _ := net.SplitHostPort(server.listener.Addr().String())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stream := bedrockProbeStream(t, ctx, "http://127.0.0.1:"+port)
-	for event := range stream.Events(t.Context()) {
-		if _, ok := event.(ai.StartEvent); ok {
-			cancel()
-			break
-		}
-	}
-	result := stream.Result()
-	if result.StopReason != ai.StopReasonAborted || result.ErrorMessage != "aborted" {
-		t.Fatalf("result stop=%s message=%q", result.StopReason, result.ErrorMessage)
-	}
-	for range 1_000_000 {
-		if goroutinesIn("observedBodyReadiness).readBody") == 0 && goroutinesIn("runBedrockPipeline") == 0 {
-			return
-		}
-		runtime.Gosched()
-	}
-	t.Fatal("the pipeline or its body reader outlived the aborted stream")
 }

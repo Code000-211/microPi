@@ -1,4 +1,0 @@
----
-description: prompt aprompt
----
-body

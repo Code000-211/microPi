@@ -72,6 +72,7 @@ func (c *Controller) maybeExitGrillOnFinalDecision(resp extension.AskQuestionsRe
 func registerGrillCommand(pi extension.API) {
 	pi.RegisterCommand("grill-me", extension.CommandOptions{
 		Description: "Interactive structured design interview using ask_question",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -95,7 +96,7 @@ func registerGrillCommand(pi extension.API) {
 			if trimmed != "" {
 				prompt = fmt.Sprintf("Start a structured /grill-me design interview for: %s\n\nInspect relevant codebase files first so you only ask what cannot be answered from code, then ask your first focused question using ask_question.", trimmed)
 			}
-			pi.SendUserMessage(prompt, nil)
+			pi.SendUserMessage(prompt, &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 			return nil
 		},
 	})

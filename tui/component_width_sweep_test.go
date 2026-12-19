@@ -8,13 +8,7 @@ package tui
 // which is the condition Pi's renderer crashes on.
 
 import (
-	"encoding/json"
 	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -106,83 +100,6 @@ func TestComponentWidthSweep(t *testing.T) {
 		}
 	}
 	t.Logf("component width sweep: components=%d widths=20..200 rows=%d violations=%d open=%d", len(cases), rows, violations, open)
-}
-
-// TestComponentRowsMatchUpstream renders the upstream Text, TruncatedText
-// and Markdown components (vendored verbatim in widthx/testdata/pi) under
-// Node over the sweep content at every width 20..200. Text and
-// TruncatedText rows must equal PiG's byte for byte; for Markdown (whose
-// themed styling differs) both sides must emit zero over-wide rows.
-func TestComponentRowsMatchUpstream(t *testing.T) {
-	if testing.Short() {
-		t.Skip("upstream component comparison skipped in -short mode")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("node not found; the upstream component oracle is required in CI")
-		}
-		t.Skip("node not found; upstream component comparison skipped")
-	}
-	src, _ := filepath.Abs(filepath.Join("widthx", "testdata", "pi"))
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
-		t.Fatal(err)
-	}
-	nm := filepath.Join(dir, "node_modules")
-	if err := os.MkdirAll(nm, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, pkg := range []string{"get-east-asian-width", "marked", "marked-cjk-friendly"} {
-		if err := os.Rename(filepath.Join(dir, pkg), filepath.Join(nm, pkg)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type":"module"}`), 0o644)
-	var widths []int
-	for w := 20; w <= 200; w++ {
-		widths = append(widths, w)
-	}
-	in, _ := json.Marshal(map[string]any{"content": sweepContent, "widths": widths})
-	inPath := filepath.Join(dir, "input.json")
-	if err := os.WriteFile(inPath, in, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(node, "--no-warnings", filepath.Join(dir, "components.mjs"), inPath, dir)
-	cmd.Stderr = os.Stderr
-	raw, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("upstream components: %v", err)
-	}
-	var pi struct {
-		Text00, Text11, Truncated00, Truncated11 map[string][]string
-		MarkdownOverflow                         map[string]int
-	}
-	if err := json.Unmarshal(raw, &pi); err != nil {
-		t.Fatal(err)
-	}
-	all := strings.Join(sweepContent, "\n\n")
-	rows, mismatches := 0, 0
-	check := func(name string, w int, got, want []string) {
-		rows += len(got)
-		if !reflect.DeepEqual(got, want) {
-			mismatches++
-			if mismatches <= 10 {
-				t.Errorf("%s width=%d rows differ from upstream:\n go=%+q\n pi=%+q", name, w, got, want)
-			}
-		}
-	}
-	for _, w := range widths {
-		k := strconv.Itoa(w)
-		check("Text(0,0)", w, (&Text{Content: all}).Render(w), pi.Text00[k])
-		check("Text(1,1)", w, (&Text{Content: all, PaddingX: 1, PaddingY: 1}).Render(w), pi.Text11[k])
-		check("TruncatedText(0,0)", w, NewTruncatedText(all, 0, 0).Render(w), pi.Truncated00[k])
-		check("TruncatedText(1,1)", w, NewTruncatedText(all, 1, 1).Render(w), pi.Truncated11[k])
-		if n := pi.MarkdownOverflow[k]; n != 0 {
-			t.Logf("upstream Markdown emits %d over-wide rows at width %d", n, w)
-		}
-	}
-	t.Logf("upstream component comparison: components=3 widths=20..200 rows=%d mismatches=%d", rows, mismatches)
 }
 
 // TestOverlayCompositeWidthSweep composites an adversarial overlay over an

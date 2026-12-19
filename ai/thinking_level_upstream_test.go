@@ -6,40 +6,6 @@ import (
 	"testing"
 )
 
-// packages/ai/src/providers/model-schema.ts THINKING_LEVELS (types.ts re-exports `ThinkingLevel`): `ThinkingLevel` is "minimal" | ... | "max" (no "off"), `ModelThinkingLevel` is "off" | ThinkingLevel, and `SimpleStreamOptions.reasoning` is a `ThinkingLevel` that may be omitted.
-func TestThinkingLevelExcludesOffAndModelThinkingLevelIncludesIt(t *testing.T) {
-	upstream := upstreamStringUnion(t, "providers/model-schema.ts", "const THINKING_LEVELS")
-	levels := []ThinkingLevel{ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh, ThinkingLevelMax}
-	var got []string
-	for _, level := range levels {
-		got = append(got, string(level))
-	}
-	if !slices.Equal(got, upstream) || slices.Contains(upstream, "off") {
-		t.Errorf("ThinkingLevel constants %v, upstream %v", got, upstream)
-	}
-	modelLevels := []ModelThinkingLevel{ThinkingOff, ThinkingMinimal, ThinkingLow, ThinkingMedium, ThinkingHigh, ThinkingXHigh, ThinkingMax}
-	got = nil
-	for _, level := range modelLevels {
-		got = append(got, string(level))
-	}
-	if want := append([]string{"off"}, upstream...); !slices.Equal(got, want) {
-		t.Errorf("ModelThinkingLevel constants %v, upstream %v", got, want)
-	}
-	thinkingLevelType, modelLevelType := reflect.TypeFor[ThinkingLevel](), reflect.TypeFor[ModelThinkingLevel]()
-	if thinkingLevelType == modelLevelType {
-		t.Fatal("ThinkingLevel and ModelThinkingLevel are one type")
-	}
-	if reflect.TypeOf(ThinkingOff) != modelLevelType || reflect.TypeOf(ThinkingOff).AssignableTo(thinkingLevelType) {
-		t.Errorf("ThinkingOff has type %v", reflect.TypeOf(ThinkingOff))
-	}
-	if field, _ := reflect.TypeFor[StreamOptions]().FieldByName("Thinking"); field.Type != thinkingLevelType {
-		t.Errorf("StreamOptions.Thinking has type %v", field.Type)
-	}
-	if field, _ := reflect.TypeFor[ModelCapabilities]().FieldByName("MaxThinking"); field.Type != thinkingLevelType {
-		t.Errorf("ModelCapabilities.MaxThinking has type %v", field.Type)
-	}
-}
-
 // packages/ai/src/models.ts getSupportedThinkingLevels and clampThinkingLevel work on ModelThinkingLevel, so "off" is a supported level and the clamp target of a model without reasoning.
 func TestSupportedAndClampedThinkingLevelsAreModelThinkingLevels(t *testing.T) {
 	plain := &Model{ID: "plain"}

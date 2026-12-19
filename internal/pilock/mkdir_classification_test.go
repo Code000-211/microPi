@@ -35,7 +35,7 @@ var acquirers = []acquirer{
 	{"async", func(path string) (*Lock, error) { return Acquire(context.Background(), path) }},
 }
 
-// packages/coding-agent/src/core/auth-storage.ts acquireLockSyncWithRetry / acquireLockAsync retry ELOCKED, which proper-lockfile raises only after mkdir returned EEXIST (lib/lockfile.js:22-48): a lock held briefly delays acquisition and the next attempt succeeds once the holder releases.
+// packages/coding-agent/src/core/auth-storage.ts acquireLockSyncWithRetry / acquireLockAsync retry ELOCKED, which the protocol raises only after mkdir returned EEXIST (lib/lockfile.js:22-48): a lock held briefly delays acquisition and the next attempt succeeds once the holder releases.
 func TestAcquireRetriesEEXISTUntilHolderReleases(t *testing.T) {
 	for _, a := range acquirers {
 		t.Run(a.name, func(t *testing.T) {
@@ -68,7 +68,7 @@ func TestAcquireRetriesEEXISTUntilHolderReleases(t *testing.T) {
 	}
 }
 
-// Windows returns ERROR_ACCESS_DENIED from mkdir while a just-released lock directory is pending deletion; Node reports it as EPERM and proper-lockfile passes it through (only EEXIST is contention). Pi's auth loops rethrow every code but ELOCKED, and since Pi 1.2.0 (#10801) retry EPERM on Windows (auth-storage.ts:24-29). PiG classifies the same: the injected error is surfaced after exactly one attempt and leaves no lock behind, except Windows EPERM, whose retry finds the removal finished and takes the lock.
+// Windows returns ERROR_ACCESS_DENIED from mkdir while a just-released lock directory is pending deletion; Node reports it as EPERM and the protocol passes it through (only EEXIST is contention). Pi's auth loops rethrow every code but ELOCKED, and since Pi 1.2.0 (#10801) retry EPERM on Windows (auth-storage.ts:24-29). PiG classifies the same: the injected error is surfaced after exactly one attempt and leaves no lock behind, except Windows EPERM, whose retry finds the removal finished and takes the lock.
 func TestAcquireRetriesOnlyWindowsEPERMAmongNonEEXISTMkdirErrors(t *testing.T) {
 	for name, injected := range nonEEXISTMkdirErrors {
 		retried := runtime.GOOS == "windows" && strings.HasPrefix(nonEEXISTMkdirMessages[name], "EPERM:")
@@ -131,7 +131,7 @@ func TestAcquireRetriesOnlyWindowsEPERMAmongNonEEXISTMkdirErrors(t *testing.T) {
 	}
 }
 
-// Every platform error Node reports as EEXIST is contention: proper-lockfile checks the held directory and raises ELOCKED, which Pi's retry loops retry until the holder releases.
+// Every platform error Node reports as EEXIST is contention: the protocol checks the held directory and raises ELOCKED, which Pi's retry loops retry until the holder releases.
 func TestAcquireRetriesEveryEEXISTMkdirError(t *testing.T) {
 	for name, injected := range eexistMkdirErrors {
 		for _, a := range acquirers {

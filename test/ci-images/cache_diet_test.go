@@ -168,21 +168,3 @@ func TestCacheWarmRunsOnlyForALockfileChange(t *testing.T) {
 		}
 	}
 }
-
-// The eight portmap shards' keys share the prefix portmap-coverage-, so pruning by it kept one shard's ledger and deleted the other seven.
-func TestCachePruneKeepsOnePortmapLedgerPerShard(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(data)
-	if strings.Contains(text, "gocache-macOS- golangci-lint-Linux- pi-oracle-Linux- pi-oracle-Windows- pi-oracle-macOS-; do") == false {
-		t.Error("the prune loop's prefix list changed; update this test")
-	}
-	if strings.Contains(text, "Windows- portmap-coverage- ") {
-		t.Error("cache-prune groups every portmap shard under portmap-coverage-, so it keeps one shard's ledger")
-	}
-	if !strings.Contains(text, `sub("-[0-9a-f]{40}$"; "")`) {
-		t.Error("cache-prune does not group the portmap ledgers by shard (the key without its commit)")
-	}
-}

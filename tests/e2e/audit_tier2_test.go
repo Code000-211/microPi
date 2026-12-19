@@ -680,15 +680,22 @@ func TestAuditTier2_CompactionRawZeroRejectedAndRetryLatch(t *testing.T) {
 			},
 			"retry": map[string]any{"enabled": false},
 		})
-		env.WriteFile("bulk.txt", strings.Repeat("LATCH_BULK_LINE_0123456789ABCDEFGH\n", 1200))
+		// µPi (dc21161bf read dedup): repeated reads of ONE file return a dedup
+		// stub, keeping projected context under the 24k threshold so compaction
+		// never fires. One distinct file per read keeps every tool result a full
+		// payload and pushes the projected total past maxContextTokens.
+		const latchBulkLine = "LATCH_BULK_LINE_0123456789ABCDEFGH\n"
+		for i := 0; i < 3; i++ {
+			env.WriteFile(fmt.Sprintf("bulk_%d.txt", i), strings.Repeat(latchBulkLine, 1200))
+		}
 		env.WriteFile("tiny.txt", "tiny\n")
 
 		var compactAttempts atomic.Int32
 		rootQ := auditNewTurnQueue(
 			auditTextTurn("LATCH_DONE"),
-			auditToolTurn("b1", "read", map[string]any{"path": "bulk.txt"}),
-			auditToolTurn("b2", "read", map[string]any{"path": "bulk.txt"}),
-			auditToolTurn("b3", "read", map[string]any{"path": "bulk.txt"}),
+			auditToolTurn("b1", "read", map[string]any{"path": "bulk_0.txt"}),
+			auditToolTurn("b2", "read", map[string]any{"path": "bulk_1.txt"}),
+			auditToolTurn("b3", "read", map[string]any{"path": "bulk_2.txt"}),
 			auditToolTurn("r1", "read", map[string]any{"path": "tiny.txt"}),
 			auditToolTurn("r2", "read", map[string]any{"path": "tiny.txt"}),
 			auditToolTurn("r3", "read", map[string]any{"path": "tiny.txt"}),
@@ -1260,6 +1267,12 @@ func TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMer
 			if auditIsSubagentRequest(req, "implementer") {
 				return implQ.Next()
 			}
+			// µPi (218301b0d): team_merge_worktree only honors skip_verify after a passed
+			// 3-role gate. These merges omit skip_verify so the standard merge verifier
+			// runs; this test guards dirty-root refusal and conflict cleanup, not the gate.
+			if auditIsSubagentRequest(req, "verifier") {
+				return auditTextTurn("VERDICT: PASS")
+			}
 			if auditIsSubagentRequest(req, "orchestrator") {
 				step := orchStep.Add(1)
 				switch step {
@@ -1295,7 +1308,6 @@ func TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMer
 					return auditToolTurn("o_merge_dirty", "team_merge_worktree", map[string]any{
 						"subagent_id":    wID,
 						"commit_message": "merge while dirty",
-						"skip_verify":    true,
 					})
 				case 3:
 					dirtyMergeResult.Store(auditLastToolResult(req))
@@ -1315,7 +1327,6 @@ func TestAuditTier2_SubagentsErrorPropagationEmptyTierOneShotKillTreeAndDirtyMer
 					return auditToolTurn("o_merge_conflict", "team_merge_worktree", map[string]any{
 						"subagent_id":    wID,
 						"commit_message": "merge with conflict",
-						"skip_verify":    true,
 					})
 				default:
 					conflictMergeResult.Store(auditLastToolResult(req))
@@ -1581,7 +1592,10 @@ func TestAuditTier2_GoalFailClosedVerifierAndPersistedGuardrails(t *testing.T) {
 				auditTextTurn("Verifier failed; pausing [GOAL_BLOCKED]"),
 			)
 			srv := auditNewLLMServer(t, func(req CapturedRequest, _ int) auditTurn {
-				if auditIsSubagentRequest(req, "verifier") {
+				// µPi (aaddeec43): the /goal verifier subagent TypeName is "auditor",
+				// not "verifier" (coding/workflows/goal.go); matching "verifier" here
+				// let the auditor launch fall through to the root queue.
+				if auditIsSubagentRequest(req, "auditor") {
 					verifierCalled.Store(true)
 					return auditErrorTurn(500, "verifier provider unavailable")
 				}
@@ -2075,6 +2089,11 @@ func TestAuditTier2_TeamworkAutoMergeFalseWatchdogActiveWorkerAndPlanAbortSkip(t
 				rebasePromptSeen.Store(lastMsg)
 				return auditTextTurn("Worker acknowledged post-conflict instructions.")
 			}
+			// µPi (218301b0d): merges omit skip_verify (no recorded 3-role gate) so the
+			// merge verifier runs; this test guards conflict escalation to the implementer.
+			if auditIsSubagentRequest(req, "verifier") {
+				return auditTextTurn("VERDICT: PASS")
+			}
 			if auditIsSubagentRequest(req, "orchestrator") {
 				switch orchStep.Add(1) {
 				case 1:
@@ -2108,7 +2127,6 @@ func TestAuditTier2_TeamworkAutoMergeFalseWatchdogActiveWorkerAndPlanAbortSkip(t
 					return auditToolTurn("o_merge_conf", "team_merge_worktree", map[string]any{
 						"subagent_id":    wID,
 						"commit_message": "merge worker branch",
-						"skip_verify":    true,
 					})
 				default:
 					return auditTextTurn("ORCH_CONFLICT_DONE")

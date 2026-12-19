@@ -6,30 +6,6 @@
 
 
 [[hit]]
-check = "asyncorder"
-file = "agent/standalone_loop.go"
-func = "AgentLoop"
-snippet = "go func() {"
-
-[[hit]]
-check = "asyncorder"
-file = "agent/standalone_loop.go"
-func = "AgentLoopContinue"
-snippet = "go func() {"
-
-[[hit]]
-check = "asyncorder"
-file = "mcp/client.go"
-func = "Client.startRequest"
-snippet = "go func() {"
-
-[[hit]]
-check = "asyncorder"
-file = "mcp/client.go"
-func = "Client.cancelPending"
-snippet = "go func() {"
-
-[[hit]]
 check = "clock"
 file = "ai/anthropic.go"
 func = "anthropicProvider.parseAnthropicSSE"
@@ -4417,42 +4393,6 @@ check = "testisolation"
 file = "test/integration/perf_test.go"
 func = "installedGopiBin"
 snippet = "home, _ := os.UserHomeDir()"
-
-[[hit]]
-check = "testisolation"
-file = "test/integration/subagent_parity_test.go"
-func = "piSubagentExtFlag"
-snippet = "home, _ := os.UserHomeDir()"
-
-[[hit]]
-check = "testisolation"
-file = "test/integration/subagent_parity_test.go"
-func = "upstreamIsolatedHome"
-snippet = "home, _ := os.UserHomeDir()"
-
-[[hit]]
-check = "testisolation"
-file = "test/integration/subagent_parity_test.go"
-func = "TestParity_SubagentStartupPerf"
-snippet = "home, _ := os.UserHomeDir()"
-
-[[hit]]
-check = "testisolation"
-file = "test/parity/runner/hermetic_environment_test.go"
-func = "TestHeadlessHomeOverridesKeepExplicitFixtureHomes"
-snippet = "t.Setenv(\"PIG_CODING_AGENT_DIR\", \"operator-state\")"
-
-[[hit]]
-check = "testisolation"
-file = "test/parity/runner/pig_agent_isolation_test.go"
-func = "TestResolvePigBinOverridesInheritedAgentDirectory"
-snippet = "t.Setenv(\"PIG_CODING_AGENT_DIR\", inherited)"
-
-[[hit]]
-check = "testisolation"
-file = "test/parity/runner/pig_agent_isolation_test.go"
-func = "TestResolvePigBinPreservesHomeOnlyScenarioOverride"
-snippet = "t.Setenv(\"PIG_CODING_AGENT_DIR\", t.TempDir())"
 
 [[hit]]
 check = "testisolation"

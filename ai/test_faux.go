@@ -16,8 +16,9 @@ import (
 )
 
 // ─── Canned responses for compaction / branch summarization ──────────────────
-// These must be identical in ai/test_faux.go (pig) and
-// test/parity/testdata/test-faux-provider.ts (upstream pi).
+// These were kept identical to the upstream pi faux provider
+// (test/parity/testdata/test-faux-provider.ts) while the parity apparatus
+// existed; that file was retired with it on 2026-12-17.
 
 const testFauxSummaryResponse = `## Goal
 The user explored Go programming language features and error handling patterns.
@@ -96,8 +97,9 @@ The user asked a complex question requiring multi-step analysis.
 //
 // Any other value returns an EventError.
 // Test-faux model limits match the model the upstream side of the parity
-// harness registers (test/parity/testdata/test-faux-provider.ts), so both sides
-// report the same context window and output budget.
+// harness registered (test/parity/testdata/test-faux-provider.ts), so both
+// sides reported the same context window and output budget; the harness was
+// retired on 2026-12-17 and the limits remain as recorded.
 const (
 	TestFauxContextWindow = 128000
 	TestFauxMaxTokens     = 4096

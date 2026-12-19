@@ -1,7 +1,7 @@
 ;;;; SPDX-License-Identifier: MIT
 ;;;; Unit tests of the model runtime, create-provider, extension runner and factories, MCP options, event bus, built-in tools against the
 ;;;; in-process fake host. The values of the session-graph conformance rows (test/extension-conformance, Pi's own tables) are the reference for behavior;
-;;;; the fixtures under test/extension-conformance/testdata/ reach every export, test/parity/sdk-vectors/ holds the pure vectors.
+;;;; the fixtures under test/extension-conformance/testdata/ reach every export.
 (in-package #:pig-tests)
 
 (defun rt-ctx () (pig::make-ctx (pig:make-extension "rt")))

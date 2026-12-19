@@ -32,7 +32,7 @@ Reviewers compare scanner output with these authoritative inputs:
 - Rust crates in every `Cargo.toml` and `Cargo.lock` pair;
 - embedded JavaScript, the embedded Node runtime archive, fonts, images, schemas, and generated tables;
 - vendored forks under `third_party/` (`awssdk`, `goldmark`, `jsonschema`, `semver`), which are packages of the root module, so `go.sum` does not list them; each fork's `FORK.md` names the upstream version and the changes;
-- copied or translated upstream source identified by `NOTICE`, SPDX metadata, and `docs/parity/PORT_MAP.md`;
+- copied or translated upstream source identified by `NOTICE` and SPDX metadata (the per-file port ledger `docs/parity/PORT_MAP.md` was retired with the parity machinery);
 - files included in each source or binary archive;
 - operating-system packages in each published OCI image.
 

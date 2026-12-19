@@ -26,6 +26,7 @@ type RegisteredCommand struct {
 	Name                   string                  `json:"name"`
 	SourceInfo             SourceInfo              `json:"sourceInfo"`
 	Description            string                  `json:"description,omitempty"`
+	Group                  string                  `json:"group,omitempty"`
 	GetArgumentCompletions ArgumentCompletionsFunc `json:"-"`
 	Handler                CommandHandler          `json:"-"`
 }
@@ -42,6 +43,7 @@ type ResolvedCommand struct {
 // : upstream's `Omit<RegisteredCommand, "name" | "sourceInfo">`.
 type CommandOptions struct {
 	Description            string                  `json:"description,omitempty"`
+	Group                  string                  `json:"group,omitempty"`
 	GetArgumentCompletions ArgumentCompletionsFunc `json:"-"`
 	Handler                CommandHandler          `json:"-"`
 }

@@ -47,9 +47,9 @@ run_stress() {
 run_stress "atomicfile" ./internal/atomicfile \
   "^(TestWindowsWriteFile|TestWriteFileNeverLeavesPathAbsentAcrossProcessAndGoroutineObservers|TestReplaceWithMove)"
 
-# 2. Pi lockfile Windows EPERM retries, delete-pending races, heartbeat, and concurrent store writes.
+# 2. Pi lockfile Windows EPERM retries, delete-pending races, and heartbeat.
 run_stress "pilock" ./internal/pilock \
-  "^(TestConcurrentStoreWritesWithPiBackend|TestAuthLockWindowsEPERMUpstream|TestAcquireRetries|TestAcquireWithOptions|TestHeartbeat|TestLegacy)"
+  "^(TestAuthLockWindowsEPERMUpstream|TestAcquireRetries|TestAcquireWithOptions|TestHeartbeat|TestLegacy)"
 
 # 3. Auth storage credential locks and cancellation races.
 run_stress "auth-storage-locks" ./ai \

@@ -203,8 +203,17 @@ def takeFor (s : State) (owner : String) (scope : List String) (byR : Reporter) 
         { j with reporter := byR, pendingReport := false }
       else j) }
 
+/-- Per-job F5 root reporter take (`takeUnreportedIfNoWaiters` in jobs.go): claims only
+pending reports that no parked waiter's audience can claim, leaving reports belonging to
+parked waiters untouched and never touching addressed messages. -/
+def takeForRootReporter (s : State) (byR : Reporter) : State :=
+  { s with jobs := s.jobs.map (fun j =>
+      if reporterCanClaimJobB s j then
+        { j with reporter := byR, pendingReport := false }
+      else j) }
+
 def claimEffect (s : State) (claimer : String) (scope : List String) (byR : Reporter) : State :=
-  if claimer == "" then takeFor s "" [] byR else takeFor s claimer scope byR
+  if claimer == "" then takeForRootReporter s byR else takeFor s claimer scope byR
 
 /-! ## The transition relation -/
 
@@ -253,7 +262,7 @@ theorem eq_of_beq_eq_true {a b : String} (h : (a == b) = true) : a = b := by
 theorem claim_waiters_unchanged (s : State) (claimer : String) (scope : List String)
     (byR : Reporter) : (claimEffect s claimer scope byR).waiters = s.waiters := by
   by_cases hc : (claimer == "") = true
-  · have heff : (claimEffect s claimer scope byR = takeFor s "" [] byR) := by
+  · have heff : (claimEffect s claimer scope byR = takeForRootReporter s byR) := by
       simp [claimEffect, hc]
     rw [heff]
     rfl
@@ -446,57 +455,72 @@ theorem interruptCoverage_preservation :
 
 /-! ## HU-NO-SCOPED-STEAL -/
 
-/-- F5 block lemma: a scoped parked waiter keeps root's JobReporter claim blocked
-(takeUnreportedIfNoWaiters: ANY parked waiter blocks, whatever its audience). -/
-theorem reporterBlocked_of_parkedWaiterOfScoped (s : State) (a : String) :
-    parkedWaiterOfScopedB s a = true → reporterBlockedB s = true := by
-  intro h
-  obtain ⟨w, hw, hwf⟩ := List.any_eq_true.1 h
-  -- parkedWaiterOfScopedB is left-associated: ((owner == a && parked) && !isEmpty) = true.
-  have h1 := Bool.and_eq_true_iff.1 hwf
-  have hp : w.parked = true := (Bool.and_eq_true_iff.1 h1.1).2
-  show s.waiters.any fun x => x.parked = true
-  rw [List.any_eq_true]
-  exact ⟨w, hw, hp⟩
+/-- Per-job F5 block lemma: if every pending report in `s` is claimable by some parked
+waiter, root's JobReporter claim guard is blocked (`reporterBlockedB s = true`). -/
+theorem reporterBlocked_of_allPendingClaimed (s : State) :
+    (∀ j ∈ s.jobs, reportPendingB j = true → waiterClaimsJobB s j = true) →
+    reporterBlockedB s = true := by
+  intro hall
+  unfold reporterBlockedB
+  have hfalse : (s.jobs.any fun j => reporterCanClaimJobB s j) = false := by
+    cases h : (s.jobs.any fun j => reporterCanClaimJobB s j) with
+    | false => rfl
+    | true =>
+      obtain ⟨j, hj, hcan⟩ := List.any_eq_true.1 h
+      unfold reporterCanClaimJobB at hcan
+      have h1 := Bool.and_eq_true_iff.1 hcan
+      have hwc := hall j hj h1.1
+      rw [hwc] at h1
+      exact absurd h1.2 (by decide)
+  simp [hfalse]
 
-/-- **HU-NO-SCOPED-STEAL**: root's reporter claim (Claim "" — JobReporter.report →
-takeUnreportedIfNoWaiters → takeUnreportedLocked) cannot step while ANY scoped parked
-waiter exists, whatever the report's audience. This generalizes takeUnreportedIfNoWaiters
-and is exactly F5 (board N10): the block is keyed on ANY parked waiter, including
-scoped subagent waiters whose audience excludes the report — without that F5
-conjunct, root would claim hub-wide and could strip a scoped waiter's entry, making
-the property false (see the pre-fix demo below). Consequence: an entry claimable by a
-parked scoped waiter is never claimed by root's reporter while that waiter is parked. -/
+/-- **HU-NO-SCOPED-STEAL**: root's reporter claim (`Claim ""` — JobReporter.report →
+takeUnreportedIfNoWaiters) never steals any job `j` whose report is in a parked
+waiter's audience: `j` survives in `s'.jobs` untouched (keeping its exact `reporter`,
+`pendingReport`, and `addressed` fields). Unrelated pending reports (such as a root
+background job while a subagent is parked on its own child job) can still be claimed
+so the idle root wakes promptly. -/
 theorem noScopedSteal_preservation :
-    ∀ (s s' : State) (a : String) (scope : List String) (byR : Reporter),
+    ∀ (s s' : State) (scope : List String) (byR : Reporter) (j : Job),
       step s (.Claim "" scope byR) s' →
-      parkedWaiterOfScopedB s a = true →
-      False := by
-  intro s s' a scope byR hstep hparked
-  rcases hstep with ⟨hg, _⟩
-  have hblock : claimGuard s "" scope = !reporterBlockedB s := by simp [claimGuard]
-  have hb : reporterBlockedB s = true := reporterBlocked_of_parkedWaiterOfScoped s a hparked
-  rw [hblock, hb] at hg
-  exact absurd hg (by decide)
+      j ∈ s.jobs →
+      waiterClaimsJobB s j = true →
+      j ∈ s'.jobs := by
+  intro s s' scope byR j hstep hj hclaim
+  rcases hstep with ⟨_, heq⟩
+  subst heq
+  have hcant : reporterCanClaimJobB s j = false := by
+    simp [reporterCanClaimJobB, hclaim]
+  change j ∈ (takeForRootReporter s byR).jobs
+  refine List.mem_map.mpr ⟨j, hj, ?_⟩
+  simp [hcant]
 
-/-- Corollary in the plan's wording: while a scoped parked waiter of `a` with a
-claimable entry exists, no step of root's reporter can remove that claimability —
-the step does not exist at all (guard-blocked by F5). -/
+/-- Corollary: while a parked waiter `w` has a claimable pending job `j`, any step of
+root's reporter leaves `j` untouched in `s'.jobs`. -/
 theorem noScopedSteal_entry_survives :
-    ∀ (s s' : State) (a : String) (scope : List String) (byR : Reporter),
+    ∀ (s s' : State) (w : Waiter) (scope : List String) (byR : Reporter) (j : Job),
       step s (.Claim "" scope byR) s' →
-      parkedWaiterOfScopedB s a = true →
-      entryClaimableByB s a = true →
-      False := fun s s' a scope byR hstep hp _ =>
-    noScopedSteal_preservation s s' a scope byR hstep hp
+      w ∈ s.waiters →
+      w.parked = true →
+      j ∈ s.jobs →
+      reportPendingB j = true →
+      claimableB j w.owner w.scope = true →
+      j ∈ s'.jobs := by
+  intro s s' w scope byR j hstep hw hparked hj _ hclaim
+  have hwc : waiterClaimsJobB s j = true := by
+    show (s.waiters.any fun x => x.parked && claimableB j x.owner x.scope) = true
+    rw [List.any_eq_true]
+    exact ⟨w, hw, by simp [hparked, hclaim]⟩
+  exact noScopedSteal_preservation s s' scope byR j hstep hj hwc
 
 /-! ## Pre-fix counterexample demo (honesty for HU-NO-SCOPED-STEAL)
 
-The pre-fix reporter guard blocked root only on ROOT waiters. In the state below —
-sub8 parked scoped on bg2, bg2's report unclaimed — the pre-fix guard would admit
-root's Claim "", and takeUnreportedLocked would claim bg2 hub-wide, stripping the
-entry sub8 could have claimed. The as-built F5 guard (any parked waiter) blocks the
-claim, which is what noScopedSteal_preservation proves. -/
+The pre-fix reporter guard blocked root only on ROOT waiters and claimed hub-wide via
+`takeFor s "" [] byR`. In `preFixState` below — sub8 parked scoped on bg2, bg2's report
+unclaimed — the pre-fix guard would admit root's Claim "", and hub-wide `takeFor` would
+strip bg2. The as-built per-job F5 guard blocks Claim "" when only bg2 is pending, and
+even when an unrelated root job `bg1` is also pending, `takeForRootReporter` claims only
+`bg1` and leaves `bg2` untouched for `sub8`. -/
 
 /-- Pre-fix (wrong) guard: blocked only by a parked ROOT waiter. -/
 def reporterBlockedPreFixB (s : State) : Bool :=
@@ -510,14 +534,28 @@ def preFixState : State :=
   , messages := [] }
 
 -- Pre-fix: the reporter is NOT blocked (no root waiter) although sub8's scoped waiter
--- is parked and bg2 is claimable by sub8 — a pre-fix Claim "" would step and claim bg2.
+-- is parked and bg2 is claimable by sub8 — a pre-fix hub-wide takeFor would claim bg2.
 #eval s!"pre-fix guard blocked = {reporterBlockedPreFixB preFixState} (false = would allow the steal); scoped parked waiter = {parkedWaiterOfScopedB preFixState "sub8"}; entry claimable by sub8 = {entryClaimableByB preFixState "sub8"}"
 
--- As-built F5: the reporter IS blocked by the scoped parked waiter.
+-- As-built per-job F5: the reporter IS blocked when the only pending report is claimed by sub8's waiter.
 #eval s!"as-built guard blocked = {reporterBlockedB preFixState} (true = steal blocked)"
 
--- The pre-fix claim WOULD strip the entry (hub-wide takeUnreportedLocked semantics):
-#eval s!"pre-fix claim result: entry still claimable by sub8 = {entryClaimableByB (claimEffect preFixState "" [] .Message) "sub8"} (false = stripped)"
+-- The pre-fix hub-wide takeFor WOULD strip the entry:
+#eval s!"pre-fix hub-wide take result: entry still claimable by sub8 = {entryClaimableByB (takeFor preFixState "" [] .Message) "sub8"} (false = stripped)"
+
+-- Unrelated root job + parked subagent waiter: root's reporter claims bg1 and leaves bg2 untouched.
+def mixedWaitState : State :=
+  { jobs := [{ id := "bg1", kind := .Bash, owner := "", status := .Terminal
+             , reporter := .None, pendingReport := false, addressed := [] }
+           , { id := "bg2", kind := .Bash, owner := "sub7", status := .Terminal
+             , reporter := .None, pendingReport := false, addressed := [] }]
+  , waiters := [{ owner := "sub8", scope := ["bg2"], deadline := some 120
+                , parked := true, woken := false }]
+  , messages := [] }
+
+example : step mixedWaitState (.Claim "" [] .Message) (claimEffect mixedWaitState "" [] .Message) :=
+  ⟨by decide, rfl⟩
+example : entryClaimableByB (claimEffect mixedWaitState "" [] .Message) "sub8" = true := by decide
 
 -- The pre-fix guard is exactly what F5 replaces: with it, noScopedSteal would be
 -- FALSE (the Claim "" step above strips sub8's entry). The as-built guard makes the

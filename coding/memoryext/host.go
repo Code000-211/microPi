@@ -287,6 +287,9 @@ func HostApprove(ctx context.Context, cwd, memoryID, supersedesID string) error 
 		return err
 	}
 	_, err = h.Approve(ctx, memory.ActorHuman, memoryID, supersedesID)
+	if err == nil {
+		notifyHostMutation(ctx)
+	}
 	return err
 }
 
@@ -302,6 +305,9 @@ func HostConfirmReviewed(ctx context.Context, cwd, memoryID string) error {
 		return err
 	}
 	_, err = h.ConfirmReviewed(ctx, memory.ActorHuman, memoryID)
+	if err == nil {
+		notifyHostMutation(ctx)
+	}
 	return err
 }
 
@@ -317,6 +323,9 @@ func HostEdit(ctx context.Context, cwd, memoryID, newValue, reason string) error
 		return err
 	}
 	_, err = h.Edit(ctx, memory.ActorHuman, memoryID, newValue, reason)
+	if err == nil {
+		notifyHostMutation(ctx)
+	}
 	return err
 }
 
@@ -331,7 +340,11 @@ func HostReject(ctx context.Context, cwd, memoryID, reason string) error {
 	if err != nil {
 		return err
 	}
-	return h.Reject(ctx, memory.ActorHuman, memoryID, reason)
+	if err := h.Reject(ctx, memory.ActorHuman, memoryID, reason); err != nil {
+		return err
+	}
+	notifyHostMutation(ctx)
+	return nil
 }
 
 // HostRetract retracts a verified memory as ActorHuman and records a rejected-value tombstone.
@@ -345,7 +358,11 @@ func HostRetract(ctx context.Context, cwd, memoryID, reason string) error {
 	if err != nil {
 		return err
 	}
-	return h.Retract(ctx, memory.ActorHuman, memoryID, reason)
+	if err := h.Retract(ctx, memory.ActorHuman, memoryID, reason); err != nil {
+		return err
+	}
+	notifyHostMutation(ctx)
+	return nil
 }
 
 // HostForget permanently deletes a memory as ActorHuman (audit write is precondition).
@@ -359,7 +376,34 @@ func HostForget(ctx context.Context, cwd, memoryID, reason string) error {
 	if err != nil {
 		return err
 	}
-	return h.ForgetMemory(ctx, memory.ActorHuman, memoryID, reason)
+	if err := h.ForgetMemory(ctx, memory.ActorHuman, memoryID, reason); err != nil {
+		return err
+	}
+	notifyHostMutation(ctx)
+	return nil
+}
+
+func containFileInCWD(cwd, path string) (string, bool) {
+	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(path) == "" {
+		return "", false
+	}
+	absRoot, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", false
+	}
+	full := path
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(absRoot, path)
+	}
+	absFull, err := filepath.Abs(full)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absFull)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return absFull, true
 }
 
 // HostAddHuman adds a verified persistent memory authored by a human to an explicit target ("project" or "system").
@@ -389,12 +433,10 @@ func HostAddHuman(ctx context.Context, cwd string, in HostAddInput) (string, err
 	hashes := map[string]string{}
 	if target == "project" {
 		for _, rel := range in.FilePaths {
-			full := rel
-			if !filepath.IsAbs(full) {
-				full = filepath.Join(cwd, rel)
-			}
-			if digest, err := memory.HashFile(full); err == nil {
-				hashes[rel] = digest
+			if full, ok := containFileInCWD(cwd, rel); ok {
+				if digest, err := memory.HashFile(full); err == nil {
+					hashes[rel] = digest
+				}
 			}
 		}
 	}

@@ -134,7 +134,7 @@ func TestRPCCycleResultSamplesThinkingAfterAwait(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"models.json", "settings.json"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "test/parity", "scenarios", "rpc", "testdata", "cycle-thinking", "agent", name))
+		data, err := os.ReadFile(filepath.Join("testdata", "cycle-thinking", name))
 		if err != nil {
 			t.Fatal(err)
 		}

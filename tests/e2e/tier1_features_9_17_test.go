@@ -323,17 +323,31 @@ func TestT1_F11_RPCSessionSupportsJobsCommand(t *testing.T) {
 
 func TestT1_F12_ToolResultPruningShortensOldLargeResults(t *testing.T) {
 	env := NewTestEnv(t)
-	// Write a ~16KB file (>2000 char threshold) and trigger >40k token context across 12 reads
-	largeContent := strings.Repeat("A_LARGE_LINE_OF_CODE_0123456789\n", 500)
-	env.WriteFile("large.txt", largeContent)
+	// µPi: point upi at env.AgentDir so the settings.json below is the one loaded
+	// (NewTestEnv only pins PI_CODING_AGENT_DIR; the product reads MICROPI_CODING_AGENT_DIR).
+	env.Env["MICROPI_CODING_AGENT_DIR"] = env.AgentDir
+	// µPi: pin the pruning trigger explicitly. Since 6dc832494 the defaults adapt to
+	// the model window (70% of the compaction threshold, KeepRecent=16 at >=128k), which
+	// would not fire for this workload; the explicit settings keep this e2e guard on the
+	// documented 40k/8 profile regardless of adaptive-default changes.
+	settingsPath := filepath.Join(env.AgentDir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"toolResultPruning":{"enabled":true,"triggerTokens":40000,"keepRecent":8}}`), 0o644); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
 
-	// µPi (ade455a6): pruning starts at 2*keepRecent results and clears in steps of keepRecent: 16 reads clear the oldest 8.
+	// µPi (dc21161bf read dedup): repeated reads of ONE file return a dedup stub, so the
+	// profile of repeated large results no longer exists. Use one distinct large file per
+	// read so every tool result is a full ~16KB (>2000 char MinChars) payload.
+	// µPi (ade455a6): pruning starts at 2*keepRecent results and clears in steps of
+	// keepRecent: 16 reads clear the oldest 8.
 	for i := 0; i < 16; i++ {
-		env.MockLLM.EnqueueToolCall(fmt.Sprintf("tc_%d", i), "read", map[string]any{"path": "large.txt"})
+		name := fmt.Sprintf("large_%02d.txt", i)
+		env.WriteFile(name, strings.Repeat(fmt.Sprintf("A_LARGE_LINE_OF_CODE_%02d_0123456789\n", i), 500))
+		env.MockLLM.EnqueueToolCall(fmt.Sprintf("tc_%d", i), "read", map[string]any{"path": name})
 	}
 	env.MockLLM.EnqueueText("done")
 
-	res := env.RunUPI("-p", "--provider", "mock", "--model", "mock-coder", "read large.txt 16 times")
+	res := env.RunUPI("-p", "--provider", "mock", "--model", "mock-coder", "read the 16 large files once each")
 	assertExitZero(t, res)
 
 	req, ok := env.MockLLM.LastRequest()
@@ -352,22 +366,32 @@ func TestT1_F12_ToolResultPruningShortensOldLargeResults(t *testing.T) {
 	hasMarker := strings.Contains(lowerOldest, "cleared from the context to save space") ||
 		strings.Contains(lowerOldest, "cleared") ||
 		strings.Contains(lowerOldest, "pruned")
-	if !hasMarker && len(oldest) >= len(largeContent)/2 {
-		t.Fatalf("expected oldest large tool result to be pruned/shortened (orig=%d bytes), got %d bytes",
-			len(largeContent), len(oldest))
+	if !hasMarker && len(oldest) >= 8000 {
+		t.Fatalf("expected oldest large tool result to be pruned/shortened, got %d bytes", len(oldest))
 	}
 }
 
 func TestT1_F12_ToolResultPruningKeepsRecent8Results(t *testing.T) {
 	env := NewTestEnv(t)
-	env.WriteFile("recent.txt", strings.Repeat("RECENT_KEEP_MARKER_", 120)+"\n")
+	// µPi: point upi at env.AgentDir so the settings.json below is the one loaded.
+	env.Env["MICROPI_CODING_AGENT_DIR"] = env.AgentDir
+	// µPi: pin keepRecent=8 so "recent 8 stay intact" is deterministic under the
+	// window-adaptive pruning defaults (see ShortensOldLargeResults above).
+	settingsPath := filepath.Join(env.AgentDir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"toolResultPruning":{"enabled":true,"triggerTokens":40000,"keepRecent":8}}`), 0o644); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
 
+	// µPi (dc21161bf read dedup): one distinct file per read; a repeated read of the same
+	// file would return a dedup stub instead of the full content this test asserts on.
 	for i := 0; i < 10; i++ {
-		env.MockLLM.EnqueueToolCall(fmt.Sprintf("tc_%d", i), "read", map[string]any{"path": "recent.txt"})
+		name := fmt.Sprintf("recent_%02d.txt", i)
+		env.WriteFile(name, strings.Repeat(fmt.Sprintf("RECENT_KEEP_MARKER_%02d_", i), 120)+"\n")
+		env.MockLLM.EnqueueToolCall(fmt.Sprintf("tc_%d", i), "read", map[string]any{"path": name})
 	}
 	env.MockLLM.EnqueueText("done")
 
-	res := env.RunUPI("-p", "--provider", "mock", "--model", "mock-coder", "read 10 times")
+	res := env.RunUPI("-p", "--provider", "mock", "--model", "mock-coder", "read the 10 recent files once each")
 	assertExitZero(t, res)
 
 	req, _ := env.MockLLM.LastRequest()

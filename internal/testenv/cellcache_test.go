@@ -233,6 +233,35 @@ func TestClaimCellCacheWaitsForARemovalAndClaimsTheNewDirectory(t *testing.T) {
 	}
 }
 
+// A pruner wedged mid-removal, holding the directory's exclusive lock, must not wedge every later test of the checkout: the claim fails at
+// cellCacheLockTimeout, naming the directory and its held lock, instead of waiting on the lock forever. (Regression: the claim waited unbounded.)
+func TestClaimCellCacheGivesUpOnAWedgedPruner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows lock semantics differ; the bounded wait guards the flock path the suite runs on")
+	}
+	dir := cellCacheAged(t, t.TempDir(), cellCacheNamed("pkg", 1, 1), 1)
+	prune := flock.New(filepath.Join(dir, cellCacheUsed))
+	if ok, err := prune.TryLock(); err != nil || !ok {
+		t.Fatalf("take the pruner's lock: %v", err)
+	}
+	t.Cleanup(func() { _ = prune.Unlock() })
+	t.Setenv("PIG_TEST_CELL_CACHE_LOCK_TIMEOUT", "300ms")
+
+	done := make(chan error, 1)
+	go func() { done <- claimCellCache(dir) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the claim succeeded while a pruner held the directory")
+		}
+		if !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), cellCacheUsed) {
+			t.Errorf("the error %v does not name the directory and its held lock", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the claim waited on the held lock past its timeout")
+	}
+}
+
 // A process that starts on a directory at any moment of its removal either finds it held (the pruner leaves it) or ends up with a directory that exists and
 // that it holds: never a claim on a file the removal went on to delete, and never an error. Removing in place broke this in about half the tries: the
 // removal unlinked .used first, a process that arrived meanwhile created and locked a new .used, and the removal then deleted that and its directory.

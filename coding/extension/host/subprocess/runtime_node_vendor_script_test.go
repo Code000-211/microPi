@@ -20,6 +20,13 @@ func TestVendorPiDistIsIdempotentOnTheCommittedTree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("vendor-pi-dist.sh hands Node its MSYS checkout path, which Windows Node reads as a drive-letter path that does not exist; the generator runs on Unix, where this test proves the committed tree")
 	}
+	// µPi: the local loop must not require the npm Pi oracle; the test skips while it is absent.
+	// PIG_REQUIRE_PI_ORACLE says the gate installs it. Tagged parity tests still require the oracle.
+	// The generator regenerates the shims from the installed oracle, so it cannot run without it.
+	oracle := filepath.Join("..", "..", "..", "..", "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent")
+	if _, err := os.Stat(oracle); err != nil {
+		t.Skipf("the installed Pi oracle that vendor-pi-dist.sh regenerates the shims from is not installed: %v", err)
+	}
 	t.Parallel()
 	shims, err := filepath.Abs(filepath.Join("runtime-node", "shims"))
 	if err != nil {

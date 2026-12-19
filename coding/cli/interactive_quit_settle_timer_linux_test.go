@@ -13,12 +13,10 @@ import (
 )
 
 // D649, the interactive cell of claim 4. The user quits with ctrl+d while an agent_settled handler waits on a timer and another extension's session_shutdown handler never
-// settles. Pi 1.5.2 (tmux): its loop stays alive for the handler's timer, so the quit lasts about the timer (2397 to 2415 ms for 3 s). A Node handler holds pig the same way.
-// A Go SDK handler on the same timer does not: pig exits at once (92 to 95 ms).
-func TestInteractiveQuitWithATimerSettleHandlerAndAHangingShutdownComparedWithPi(t *testing.T) {
+// settles. A Node handler holds the quit for the handler's timer (about the timer, 2397 to 2415 ms for 3 s). A Go SDK handler on the same timer does not: pig exits at once (92 to 95 ms).
+func TestInteractiveQuitWithATimerSettleHandlerAndAHangingShutdown(t *testing.T) {
 	t.Parallel()
-	node, err := exec.LookPath("node")
-	if err != nil {
+	if _, err := exec.LookPath("node"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := exec.LookPath("tmux"); err != nil {
@@ -28,9 +26,7 @@ func TestInteractiveQuitWithATimerSettleHandlerAndAHangingShutdownComparedWithPi
 	if err != nil {
 		t.Fatal(err)
 	}
-	piCLI := filepath.Join(root, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js")
 	fixture := filepath.Join(root, "coding", "cli", "testdata", "rpc-shutdown.mjs")
-	faux := filepath.Join(root, "test", "parity", "testdata", "test-faux-provider.ts")
 	pigBinary := buildPigBinaryForSignalTest(t)
 	goExt := buildGoSDKFixture(t, "rpc-shutdown-go")
 	common := []string{"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-session", "--model", "test-faux/faux-1"}
@@ -41,10 +37,6 @@ func TestInteractiveQuitWithATimerSettleHandlerAndAHangingShutdownComparedWithPi
 		env   func(root, agent string) []string
 		extra []string
 	}{
-		{"pi", true, func() []string {
-			return append([]string{node, piCLI}, append(slices.Clone(common), "-e", faux, "-e", fixture)...)
-		},
-			func(root, agent string) []string { return []string{"PI_CODING_AGENT_DIR=" + agent, "PI_OFFLINE=1"} }, []string{"RPC_SHUTDOWN_SETTLED_WAIT=4000"}},
 		{"pig-node", true, func() []string { return append([]string{pigBinary}, append(slices.Clone(common), "-e", fixture)...) },
 			func(root, agent string) []string {
 				return []string{"PIG_CODING_AGENT_DIR=" + agent, "PIG_HOME=" + root, "PIG_OFFLINE=1", "PIG_TEST_FAUX=1", "PIG_TEST_FAUX_SCENARIO=parity-basic"}

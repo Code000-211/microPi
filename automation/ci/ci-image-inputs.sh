@@ -7,7 +7,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: automation/ci/ci-image-inputs.sh <go|parity>" >&2
+  echo "usage: automation/ci/ci-image-inputs.sh <go>" >&2
   exit 2
 }
 
@@ -23,20 +23,6 @@ case "$1" in
       automation/images/ci-go/packages.lock
     )
     ;;
-  parity)
-    files=(
-      .go-version
-      .node-version
-      .upstream/pin
-      automation/images/ci-parity/Dockerfile
-      automation/images/ci-parity/metadata.env
-      automation/images/ci-parity/packages.lock
-      automation/images/ci-parity/package.json
-      automation/images/ci-parity/package-lock.json
-      automation/images/npm-runtime/package.json
-      automation/images/npm-runtime/package-lock.json
-    )
-    ;;
   *) usage ;;
 esac
 
@@ -48,8 +34,4 @@ digest() {
   for file in "${files[@]}"; do
     printf '%s %s\n' "$file" "$(digest < "$root/$file")"
   done
-  # The parity checks compare the image's Rust against the version the workflows pin; the pin is an input of the checks, not of the bytes.
-  if [ "$1" = parity ]; then
-    printf 'rust %s\n' "$(awk '$1 == "RUST_VERSION:" { print $2; exit }' "$root/.github/workflows/ci.yml")"
-  fi
 } | digest

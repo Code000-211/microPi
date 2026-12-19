@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/agent"
-	"github.com/MichaelKinsy/PiG/ai"
 )
 
 type piRenderStep struct {
@@ -45,21 +42,6 @@ type piRenderCase struct {
 	Lines [][]string     `json:"lines"`
 }
 
-func piRenderResult(step piRenderStep) agent.AgentToolResult {
-	result := agent.AgentToolResult{IsError: step.Result.IsError}
-	for _, block := range step.Result.Content {
-		if block.Type == "image" {
-			result.Content = append(result.Content, ai.ImageContent{Data: block.Data, MimeType: block.MimeType})
-			continue
-		}
-		result.Content = append(result.Content, ai.TextContent{Text: block.Text})
-	}
-	if step.Result.Details != nil {
-		result.Details = step.Result.Details
-	}
-	return result
-}
-
 // shortTempDir keeps the probe's path widths comparable: the golden rows wrap at a fixed width, so a long TMPDIR would
 // wrap a row whose path Pi's probe kept on one line. The directory is created under /tmp, not os.TempDir.
 func shortTempDir(t *testing.T) string {
@@ -71,11 +53,4 @@ func shortTempDir(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
-}
-
-// previewExpected reports whether an edit call step starts the preview computation.
-func previewExpected(step piRenderStep) bool {
-	_, _, ok := editPreviewInput(step.Args)
-	complete := step.Ctx.ArgsComplete == nil || *step.Ctx.ArgsComplete
-	return ok && complete
 }

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -33,16 +32,12 @@ var eexistMkdirErrors = map[string]error{
 	"ERROR_FILE_EXISTS":    syscall.ERROR_FILE_EXISTS,
 }
 
-// libuv translates a Windows error it has no code for to UV_UNKNOWN (src/win/error.c uv_translate_sys_error), and Node reports it as "UNKNOWN: unknown error, <syscall> '<path>'". mkdir under a share this machine does not have fails that way (ERROR_BAD_NET_NAME), and proper-lockfile passes it through (lib/lockfile.js:47-48). PiG reports the same message, never Go's text, and errors.Is still matches the Windows error. Each row runs Pi's pinned proper-lockfile on the same path first.
+// libuv translates a Windows error it has no code for to UV_UNKNOWN (src/win/error.c uv_translate_sys_error), and Node reports it as "UNKNOWN: unknown error, <syscall> '<path>'". mkdir under a share this machine does not have fails that way (ERROR_BAD_NET_NAME), and the protocol passes it through (lib/lockfile.js:47-48). PiG reports the same message, never Go's text, and errors.Is still matches the Windows error.
 func TestAcquireSurfacesAnErrorLibuvCannotNameAsUnknownUpstream(t *testing.T) {
 	path := fmt.Sprintf(`\\localhost\pig-no-such-share-%x\auth.json`, rand.Uint64())
+	message := "UNKNOWN: unknown error, mkdir '" + path + ".lock'"
 	for i, api := range []string{"sync", "async"} {
 		t.Run(api, func(t *testing.T) {
-			pi := runProperLockfile(t, path, api)
-			message, ok := strings.CutPrefix(pi, "code=UNKNOWN message=")
-			if !ok {
-				t.Fatalf("proper-lockfile %s under a missing share: %q, want UNKNOWN", api, pi)
-			}
 			lock, err := linkAcquirers[i].run(path)
 			if lock != nil {
 				_ = lock.Release()
@@ -52,7 +47,7 @@ func TestAcquireSurfacesAnErrorLibuvCannotNameAsUnknownUpstream(t *testing.T) {
 				t.Fatalf("err = %v, want mkdir's ERROR_BAD_NET_NAME, which libuv has no code for", err)
 			}
 			if err.Error() != message {
-				t.Fatalf("message = %q, want proper-lockfile's %q", err.Error(), message)
+				t.Fatalf("message = %q, want %q", err.Error(), message)
 			}
 		})
 	}

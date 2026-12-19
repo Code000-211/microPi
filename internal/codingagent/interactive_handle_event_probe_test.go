@@ -1,7 +1,6 @@
 package codingagent
 
-// The Pig half of the handleEvent differential: the corpus test/parity/testdata/handle-event-corpus.json runs through the production owner-loop event
-// handler, and the trace is printed in the shape test/parity/testdata/handle-event-pi.mjs prints for the pinned Pi InteractiveMode.handleEvent.
+// A smoke probe of the production owner-loop event handler: the corpus testdata/handle-event-corpus.json runs through it and the trace is printed.
 
 import (
 	"bytes"
@@ -217,9 +216,9 @@ func handleEventText(c tui.Component) string {
 	return strings.Trim(strings.Join(lines, "\n"), "\n")
 }
 
-// TestHandleEventProbe prints the trace the handle-event scenario compares with the pinned Pi.
+// TestHandleEventProbe runs the corpus through the production event handler and prints the trace.
 func TestHandleEventProbe(t *testing.T) {
-	raw, err := os.ReadFile("../../test/parity/testdata/handle-event-corpus.json")
+	raw, err := os.ReadFile("testdata/handle-event-corpus.json")
 	if err != nil {
 		t.Fatal(err)
 	}

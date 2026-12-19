@@ -69,7 +69,7 @@ func TestHarnessHelperBinaryWorksThroughEntry(t *testing.T) {
 	t.Run("exit code 7", func(t *testing.T) {
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "binary.pid")
-		cmd := exec.Command(node, cli)
+		cmd := exec.CommandContext(t.Context(), node, cli)
 		cmd.Env = append(os.Environ(),
 			"PIG_HARNESS_BINARY="+binary,
 			harnessTestHelperEnv+"=exit",
@@ -89,7 +89,7 @@ func TestHarnessHelperBinaryWorksThroughEntry(t *testing.T) {
 		pidFile := filepath.Join(dir, "binary.pid")
 		argsFile := filepath.Join(dir, "binary.args.json")
 		var stdout, stderr bytes.Buffer
-		cmd := exec.Command(node, cli, "--mode", "rpc x")
+		cmd := exec.CommandContext(t.Context(), node, cli, "--mode", "rpc x")
 		cmd.Stdin = strings.NewReader("hello-helper\n")
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

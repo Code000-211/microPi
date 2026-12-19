@@ -191,12 +191,20 @@ def parkedWaiterOfScopedB (s : State) (a : String) : Bool :=
 def parkedWaiterOfB (s : State) (a : String) : Bool :=
   s.waiters.any fun w => w.owner == a && w.parked
 
-/-- F5 (board N10): takeUnreportedIfNoWaiters blocks root's JobReporter while ANY
-waiter is parked — including scoped subagent waiters whose audience excludes the
-report. Modeled literally as "a parked waiter exists"; the blocker is the reporter's
-claim guard in Transition.lean. -/
+/-- Per-job F5 (`waiterClaimsLocked` in jobs.go): some parked waiter's audience includes `j`. -/
+def waiterClaimsJobB (s : State) (j : Job) : Bool :=
+  s.waiters.any fun w => w.parked && claimableB j w.owner w.scope
+
+/-- Per-job F5 (`takeUnreportedIfNoWaiters` in jobs.go): root's JobReporter may claim `j`
+only when `j` has a pending report AND no parked waiter's audience includes `j`. -/
+def reporterCanClaimJobB (s : State) (j : Job) : Bool :=
+  reportPendingB j && !waiterClaimsJobB s j
+
+/-- Per-job F5: root's JobReporter is blocked when no job in `s` is claimable by it
+(either nothing is pending, or every pending report is held back for a parked waiter
+whose audience includes it). -/
 def reporterBlockedB (s : State) : Bool :=
-  s.waiters.any fun w => w.parked
+  !(s.jobs.any fun j => reporterCanClaimJobB s j)
 
 /-- An entry claimable by agent `a` exists: a report of a job `a` owns or watches, or
 (a != "") a hub message addressed to `a`. Root ("") never claims addressed messages,
@@ -236,20 +244,16 @@ def coveredAfterB (s : State) (a : String) : Bool :=
   || s.jobs.any fun j => reportPendingB j && (j.owner == a || watchedByB s a j.id)
   || (!(a == "") && s.jobs.any fun j => j.addressed.any fun m => m.recipient == a)
 
-/-- **HU-NO-SCOPED-STEAL** (P3, F5), state form: there is no state where root's
-reporter claim is unblocked (no parked waiter) while a scoped parked waiter has a
-claimable entry. The step-level theorem is `Hub.noScopedSteal_preservation`: root's
-reporter claim (Claim "") cannot even step while such a waiter is parked — F5's
-any-parked-waiter block is what makes this hold; without it the reporter would claim
-hub-wide and the theorem would be false (see the pre-fix demo in Transition.lean). -/
+/-- **HU-NO-SCOPED-STEAL** (P3, per-job F5), state form: no job claimable by a parked
+waiter is claimable by root's JobReporter. The step-level theorem is
+`Hub.noScopedSteal_preservation`: root's reporter claim (`Claim ""`) leaves every job
+in a parked waiter's audience untouched, while still allowing unrelated root reports
+to be claimed without waiting for an unrelated subagent waiter. -/
 def noScopedStealWitnessFree (s : State) : Prop :=
-  ¬ (reporterBlockedB s = false ∧ ∃ a, parkedWaiterOfScopedB s a = true ∧ entryClaimableByB s a = true)
+  ∀ j ∈ s.jobs, waiterClaimsJobB s j = true → reporterCanClaimJobB s j = false
 
-/-- Computable companion of `noScopedStealWitnessFree`, relativized to a bounded owner
-set (the explorer's finite universe): no owner in `owners` is both unblocked and
-holding a claimable entry while a scoped parked waiter exists. -/
-def noScopedStealWitnessFreeB (s : State) (owners : List String) : Bool :=
-  owners.all fun a =>
-    !(reporterBlockedB s == false && parkedWaiterOfScopedB s a && entryClaimableByB s a)
+/-- Computable companion of `noScopedStealWitnessFree`. -/
+def noScopedStealWitnessFreeB (s : State) (_owners : List String) : Bool :=
+  s.jobs.all fun j => !waiterClaimsJobB s j || !reporterCanClaimJobB s j
 
 end Hub

@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,17 +13,75 @@ import (
 	"time"
 )
 
-func bothSystems(t *testing.T) []systemConfig {
-	t.Helper()
-	return []systemConfig{pigConfig(t), upstreamConfig(t)}
+// systemConfig describes one binary launch for the tmux-based tests.
+type systemConfig struct {
+	name   string
+	bin    string
+	args   []string
+	env    []string
+	prompt string // what to grep for to detect readiness
 }
 
-func normalizeEscapedTmuxBlock(value string) string {
-	lines := strings.Split(value, "\n")
-	for index, line := range lines {
-		lines[index] = strings.TrimPrefix(line, "\x1b[39m")
+func pigConfigWithHome(t *testing.T, pigHome string) systemConfig {
+	t.Helper()
+	trustIntegrationProject(t, pigHome)
+	// Without a settings.json in the agent directory pig opens its first-time setup (D88), which blocks readiness.
+	seedIntegrationSettings(t, pigHome)
+	// Loaded resources follow the awaited session_start handlers; the footer paints earlier.
+	return systemConfig{
+		name:   "pig",
+		bin:    buildBinary(t),
+		args:   []string{"--model", "github-copilot/gpt-5-mini"},
+		env:    []string{"PIG_HOME=" + pigHome, "PIG_QUIET_STARTUP=1"},
+		prompt: "[Extensions]",
 	}
-	return strings.Join(lines, "\n")
+}
+
+// launchSystem starts a binary in tmux and waits for it to be ready.
+func launchSystem(t *testing.T, cfg systemConfig) (session string, cleanup func()) {
+	t.Helper()
+	requireTmux(t)
+	session = fmt.Sprintf("parity-%s-%s", cfg.name, randID())
+
+	if err := tmuxCommand("new-session", "-d", "-s", session, "-x", "130", "-y", "36").Run(); err != nil {
+		t.Fatal(err)
+	}
+	cleanup = func() { _ = killSession(t, session) }
+
+	// Build the launch command.
+	envPrefix := strings.Join(cfg.env, " ")
+	if envPrefix != "" {
+		envPrefix += " "
+	}
+	args := strings.Join(cfg.args, " ")
+	cmd := fmt.Sprintf("%s%s %s", envPrefix, cfg.bin, args)
+	if err := tmuxCommand("send-keys", "-t", session, "-l", cmd+"\n").Run(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for readiness.
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		out, _ := tmuxCommand("capture-pane", "-t", session, "-p").Output()
+		if strings.Contains(string(out), cfg.prompt) {
+			return session, cleanup
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	out, _ := tmuxCommand("capture-pane", "-t", session, "-p").Output()
+	cleanup()
+	t.Fatalf("%s failed to start within 20s:\n%s", cfg.name, string(out))
+	return "", nil
+}
+
+func sendSlashAndCapture(t *testing.T, session, cmd string, wait time.Duration) string {
+	t.Helper()
+	if err := tmuxCommand("send-keys", "-t", session, "-l", cmd+"\r").Run(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(wait)
+	out, _ := tmuxCommand("capture-pane", "-t", session, "-p").Output()
+	return string(out)
 }
 
 func launchSystemWithReady(t *testing.T, config systemConfig, timeout time.Duration, markers ...string) (string, func()) {

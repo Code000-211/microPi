@@ -22,7 +22,7 @@ func BenchmarkNativeProviderStream(b *testing.B) {
 	defer host.Shutdown("benchmark done")
 	host.SetProviderCallbacks(services.Registry().RegisterExtensionProvider, services.Registry().UnregisterProvider)
 	host.SetUIBridge(subprocess.NewUIBridge(nil))
-	path, err := filepath.Abs("../../../../test/parity/scenarios/testdata/extension-native-provider.mjs")
+	path, err := filepath.Abs(filepath.Join("testdata", "extension-native-provider.mjs"))
 	if err != nil {
 		b.Fatal(err)
 	}

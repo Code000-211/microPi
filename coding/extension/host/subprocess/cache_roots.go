@@ -1,6 +1,7 @@
 package subprocess
 
 import (
+	"context"
 	"path/filepath"
 
 	"github.com/MichaelKinsy/PiG/coding/extension/host/runtimecell"
@@ -45,7 +46,8 @@ func CurrentCacheEntries(configs []ExtConfig, cacheRoot string) (map[string]stru
 				var ext runtimecell.RustExtension
 				ext, err = rustExtensionFromConfig(cfg)
 				if err == nil {
-					entry, valid, err = runtimecell.CurrentRustPackedCellEntry(cacheRoot, cell.Key, []runtimecell.RustExtension{ext})
+					// µPi: the startup lookup carries no context; the SDK-lock wait stays bounded by pigsdklock's own deadline.
+					entry, valid, err = runtimecell.CurrentRustPackedCellEntry(context.Background(), cacheRoot, cell.Key, []runtimecell.RustExtension{ext})
 				}
 			case isPythonFactoryConfig(cfg):
 				var ext runtimecell.PythonExtension
@@ -82,7 +84,8 @@ func CurrentCacheEntries(configs []ExtConfig, cacheRoot string) (map[string]stru
 				exts = append(exts, ext)
 			}
 			if err == nil {
-				entry, valid, err = runtimecell.CurrentRustPackedCellEntry(cacheRoot, cell.Key, exts)
+				// µPi: the startup lookup carries no context; the SDK-lock wait stays bounded by pigsdklock's own deadline.
+				entry, valid, err = runtimecell.CurrentRustPackedCellEntry(context.Background(), cacheRoot, cell.Key, exts)
 			}
 		case CellStrategyPackedPython:
 			exts := make([]runtimecell.PythonExtension, 0, len(cell.Extensions))

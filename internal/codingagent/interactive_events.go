@@ -344,6 +344,7 @@ func (m *InteractiveMode) applyAgentEvent(ev agent.AgentEvent) {
 			m.assistantBlocks = slices.DeleteFunc(m.assistantBlocks, func(block *tui.AssistantMessageComponent) bool { return block == m.evCurrentBlock })
 			m.evCurrentBlock = nil
 		}
+		m.finishWorkingGroup()
 		// Finalize any tool still mid-execution when the turn ended (an
 		// aborted run emits no ToolExecutionEnd, so its component would stay
 		// ToolStateRunning and its live "Elapsed X.Xs" footer would keep
@@ -515,7 +516,7 @@ func (m *InteractiveMode) applyAgentEvent(ev agent.AgentEvent) {
 				m.toolByID[pta.id] = comp
 				m.toolOrder = append(m.toolOrder, comp)
 				m.toolMu.Unlock()
-				m.appendToChat(comp)
+				m.appendToolCard(pta.name, comp)
 			} else {
 				m.toolMu.Unlock()
 				unchanged = skippable && hasStreamed && comp.CallShowsNoChange()
@@ -592,6 +593,7 @@ func (m *InteractiveMode) applyAgentEvent(ev agent.AgentEvent) {
 		}
 		m.previousDroppedReasoning, _ = countDroppedReasoning(e.Message.Assistant)
 		m.evCurrentBlock.FinishStreaming() // its last delta arrived; keep no memos for the next one
+		m.handleWorkingGroupMessageEnd(m.evCurrentBlock, e.Message.Assistant)
 		m.evCurrentBlock = nil
 		m.tuiInst.RequestRender()
 
@@ -640,7 +642,7 @@ func (m *InteractiveMode) applyAgentEvent(ev agent.AgentEvent) {
 			m.toolStarts[e.ToolCallID] = time.Now()
 			m.toolOrder = append(m.toolOrder, comp)
 			m.toolMu.Unlock()
-			m.appendToChat(comp)
+			m.appendToolCard(e.ToolName, comp)
 		}
 		// upstream: tool-execution.ts markExecutionStarted runs updateDisplay, the card's renderers, at the event, so a renderer's
 		// clock starts here; interactive-mode.ts:3754 then requests the frame, which the throttle draws.

@@ -17,7 +17,7 @@ import (
 func TestRPCStartupMalformedPackageManifests(t *testing.T) {
 	t.Parallel()
 	binary := buildPigBinaryForSignalTest(t)
-	fixtures := "../../test/parity/scenarios/extensions-runtime/testdata/package-manifests/agent"
+	fixtures := "testdata/package-manifests-agent"
 	entries, err := os.ReadDir(filepath.Join(fixtures, "packages"))
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestMalformedPackageManifestUpstream7187(t *testing.T) {
 }
 
 func TestConfiguredPackageManifestDiscoveryMatchesStartup(t *testing.T) {
-	fixtures := "../../test/parity/scenarios/extensions-runtime/testdata/package-manifests/agent"
+	fixtures := "testdata/package-manifests-agent"
 	home := t.TempDir()
 	agentDir := filepath.Join(home, "agent")
 	if err := os.CopyFS(agentDir, os.DirFS(fixtures)); err != nil {

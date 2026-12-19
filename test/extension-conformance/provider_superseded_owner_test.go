@@ -34,7 +34,7 @@ func TestSupersededOwnerKeepsACapturedProviderCallableAcrossSDKs(t *testing.T) {
 			host.SetProviderCallbacks(services.Registry().RegisterExtensionProvider, services.Registry().UnregisterProvider)
 			host.SetNativeProviderCallback(services.Registry().RegisterNativeProvider)
 			host.SetUIBridge(subprocess.NewUIBridge(nil))
-			owner := subprocess.ExtConfig{Name: "extension-provider-carrier-owner", Source: filepath.Join(root, "test/parity/scenarios/testdata/extension-provider-carrier-owner.mjs"), Enabled: true, Isolation: "strict"}
+			owner := subprocess.ExtConfig{Name: "extension-provider-carrier-owner", Source: filepath.Join(root, "test/extension-conformance/testdata/extension-provider-carrier-owner.mjs"), Enabled: true, Isolation: "strict"}
 			switch language {
 			case "go":
 				owner = subprocess.ExtConfig{Name: "provider-object-go", Source: filepath.Join(root, "test/extension-conformance/testdata/provider-object-go"), Enabled: true, Isolation: "strict", RuntimeKind: "subprocess", RuntimeLanguage: language, EntrypointKind: "factory", Factory: "Extension", SDKName: "github.com/MichaelKinsy/PiG/extensions/sdk", ModulePath: "example.com/provider-object-go", Package: "example.com/provider-object-go"}
@@ -45,7 +45,7 @@ func TestSupersededOwnerKeepsACapturedProviderCallableAcrossSDKs(t *testing.T) {
 			case "lisp":
 				owner = subprocess.ExtConfig{Name: "provider-object-lisp", Source: filepath.Join(root, "test/extension-conformance/testdata/provider-object-lisp"), Enabled: true, Isolation: "strict", RuntimeKind: "subprocess", RuntimeLanguage: language, EntrypointKind: "factory", Factory: "new-extension", SDKName: "pig-sdk-lisp", Package: "provider-object"}
 			}
-			reader := subprocess.ExtConfig{Name: "extension-provider-carrier-remote", Source: filepath.Join(root, "test/parity/scenarios/testdata/extension-provider-carrier-remote.mjs"), Enabled: true, Isolation: "strict"}
+			reader := subprocess.ExtConfig{Name: "extension-provider-carrier-remote", Source: filepath.Join(root, "test/extension-conformance/testdata/extension-provider-carrier-remote.mjs"), Enabled: true, Isolation: "strict"}
 			loaded, errs := host.LoadAll(t.Context(), []subprocess.ExtConfig{owner, reader})
 			applyQueuedRegistrations(host)
 			if len(errs) > 0 {

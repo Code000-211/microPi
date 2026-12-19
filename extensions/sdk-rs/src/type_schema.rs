@@ -616,8 +616,7 @@ impl From<i32> for LiteralValue {
 }
 
 /// pi-ai's `Type`. Every member is an associated function: `Type::object(...)`, `Type::string(None)`, `Type::optional(...)`. Pi's `Type.Ref` is `ref_`, `Type.Enum` is `enum_` and
-/// `Type.Unsafe` is `unsafe_`; the guards are `is_string` and so on. The JSON Schema each returns is what Pi's `Type` returns, member order included
-/// (test/parity/sdk-vectors/pi-ai/Type.json).
+/// `Type.Unsafe` is `unsafe_`; the guards are `is_string` and so on. The JSON Schema each returns is what Pi's `Type` returns, member order included.
 ///
 /// The Codec family is absent (pig divergence (D198)); a call does not compile:
 ///

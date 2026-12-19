@@ -5,7 +5,6 @@ package subprocess
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -33,53 +32,6 @@ func loadNodeCommandDescription(t *testing.T, h *Host, entry, isolation, command
 		t.Fatalf("extension did not register /%s", command)
 	}
 	return cmd.Description
-}
-
-// Pi 0.87.1 loads extensions with the jiti release it pins, created with
-// moduleCache false, tryNative false and its virtual modules. The fixture
-// probes package.json "imports" and "exports" maps, extensionless and
-// emitted-extension specifiers, index files, JSON, CommonJS interop,
-// import.meta and the CommonJS globals; PiG must load it the same way
-// (@gotgenes/pi-permission-system imports "#src/..." without an extension,
-// confluence-cli reads __dirname).
-func TestNodeExtensionModulesLoadLikePinnedPi(t *testing.T) {
-	t.Parallel()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("node is required: %v", err)
-	}
-	modRoot := findModuleRoot(t)
-	entry := filepath.Join(modRoot, "test/parity", "scenarios", "extensions-runtime", "testdata", "module-loading", "index.ts")
-	pinnedJiti := filepath.Join(modRoot, "extensions", "sdk-ts", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "jiti", "lib", "jiti.cjs")
-	if _, err := os.Stat(pinnedJiti); err != nil {
-		t.Fatalf("pinned Pi package missing (run make parity-deps; npm ci in extensions/sdk-ts empties the shared oracle build): %v", err)
-	}
-	script := `const createJiti = require(process.argv[1]);
-const jiti = createJiti(process.argv[1], { moduleCache: false, virtualModules: {}, tryNative: false });
-jiti.import(process.argv[2], { default: true }).then(
-  (factory) => factory({ registerCommand: (name, options) => process.stdout.write(options.description) }),
-  (error) => { console.error(error); process.exit(1); });`
-	out, err := exec.CommandContext(t.Context(), node, "-e", script, pinnedJiti, entry).Output()
-	if err != nil {
-		t.Fatalf("pinned jiti: %v", err)
-	}
-	var want map[string]any
-	if err := json.Unmarshal(out, &want); err != nil {
-		t.Fatalf("pinned jiti probe %q: %v", out, err)
-	}
-
-	for _, isolation := range []string{"", "isolated"} {
-		t.Run("isolation="+isolation, func(t *testing.T) {
-			var got map[string]any
-			description := loadNodeCommandDescription(t, NewHost(t.TempDir()), entry, isolation, "module-loading")
-			if err := json.Unmarshal([]byte(description), &got); err != nil {
-				t.Fatalf("probe %q: %v", description, err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("module loading differs from Pi's jiti\n got: %s\nwant: %s", description, out)
-			}
-		})
-	}
 }
 
 // Pi's setupCli titles the process "pi", sets PI_CODING_AGENT and AI_AGENT

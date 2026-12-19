@@ -15,11 +15,6 @@ var markedLexerSurvivorDocs = []string{
 	"> \uFFFF", ">\uFFFF\nx", "- a\n<a>", "- a\n<z>", "- a\n<z>x</z>", "- a\n<A>", "- a\n<Z>", "- a\n<@>", "- a\n<`>", "- a\n<{>",
 }
 
-// TestMarkedBlockLexerSurvivorDocsMatchMarked requires PiG's block tokens to equal marked's on markedLexerSurvivorDocs.
-func TestMarkedBlockLexerSurvivorDocsMatchMarked(t *testing.T) {
-	requireMarkedLexerMatchesPi(t, "survivor documents", markedLexerSurvivorDocs, 1)
-}
-
 func firstRune(s string) rune {
 	r, _ := utf8.DecodeRuneInString(s)
 	return r
@@ -27,12 +22,7 @@ func firstRune(s string) rune {
 
 // A token's offset is where it starts in the source that was lexed (the resume points of a streamed render are recorded from it): the source has the first character of the token's raw there, and the tokens of a source follow each other.
 func TestMarkedBlockTokenOffsetsLocateTheirTokens(t *testing.T) {
-	sets := markedLexerCommittedSources(t)
-	var docs []string
-	for _, set := range sets {
-		docs = append(docs, set...)
-	}
-	docs = append(docs, markedLexerSurvivorDocs...)
+	docs := append([]string{}, markedLexerSurvivorDocs...)
 	state := &markedInlineState{}
 	checked := 0
 	for _, doc := range docs {

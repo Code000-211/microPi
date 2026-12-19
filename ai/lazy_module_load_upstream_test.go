@@ -224,78 +224,62 @@ func wantNoProviderEffects(t *testing.T, report lazyProbeReport) {
 	}
 }
 
-func TestLazyModuleLoadUpstream(t *testing.T) {
-	cases := upstreamCaseSites(t, "packages/ai/test/lazy-module-load.test.ts")
-	if len(cases) != 5 {
-		t.Fatalf("upstream denominator has %d cases, want the 5 this port maps", len(cases))
-	}
-	byLine := map[int]func(t *testing.T){
-		// does not load provider SDKs when importing the root barrel: package initialization of ai (and of every
-		// package this test binary links) leaves no goroutine, socket or credential read behind.
-		60: func(t *testing.T) { wantNoProviderEffects(t, runLazyProbe(t, "import")) },
-		// does not load provider SDKs when building all builtin providers: builtinModels().getModels() is
-		// BuiltinModels(...).GetModels() plus BuiltinProviders(); the credential and models stores are never read.
-		65: func(t *testing.T) {
-			report := runLazyProbe(t, "build")
-			if report.Models == 0 {
-				t.Fatal("built-in collection exposes no models")
-			}
-			wantNoProviderEffects(t, report)
-		},
-		// does not load provider SDKs when importing the compat entrypoint: the global catalog and API registry that
-		// compat.ts re-exports (ListProviders/ListModels/LookupModelExact/RegisteredAPIs/LookupBuiltInProvider).
-		74: func(t *testing.T) {
-			report := runLazyProbe(t, "compat")
-			if report.Models == 0 {
-				t.Fatal("global catalog exposes no models")
-			}
-			wantNoProviderEffects(t, report)
-		},
-		// loads only the Anthropic SDK when streaming through the lazy API wrapper: anthropicMessagesApi().streamSimple
-		// is the direct ai.StreamSimple, which connects once, to the Anthropic endpoint only.
-		81: func(t *testing.T) {
-			server, requests := anthropicLazyServer(t)
-			model := lazyAnthropicModel(t, ai.BuiltinModels(), server.URL)
-			stream, err := ai.StreamSimple(t.Context(), model, ai.NormalizeContext(ai.Context{Messages: []ai.Message{ai.UserMessage{Content: ai.UserText("hi")}}}), ai.StreamOptions{APIKey: "test-key"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantAnthropicOnly(t, stream.Result(), requests())
-		},
-		// loads only the Anthropic SDK when dispatching through streamSimple: the collection dispatch reads only the
-		// Anthropic credential and connects once, to the Anthropic endpoint only.
-		103: func(t *testing.T) {
-			server, requests := anthropicLazyServer(t)
-			credentials := &countingCredentialStore{InMemoryCredentialStore: ai.NewInMemoryCredentialStore()}
-			if _, err := credentials.Modify(t.Context(), "anthropic", func(*ai.Credential) (*ai.Credential, error) {
-				return &ai.Credential{Type: ai.CredentialAPIKey, Key: "test-key"}, nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			models := ai.BuiltinModels(ai.CreateModelsOptions{Credentials: credentials})
-			model := lazyAnthropicModel(t, models, server.URL)
-			if before := credentials.read(); len(before) != 0 {
-				t.Fatalf("credentials read before dispatch: %v", before)
-			}
-			message := models.CompleteSimple(t.Context(), model, ai.Context{Messages: []ai.Message{ai.UserMessage{Content: ai.UserText("hi")}}})
-			wantAnthropicOnly(t, message, requests())
-			for _, provider := range credentials.read() {
-				if provider != "anthropic" {
-					t.Fatalf("credentials read for %q during an Anthropic dispatch (all reads %v)", provider, credentials.read())
-				}
-			}
-		},
-	}
-	for _, tc := range cases {
-		run, ok := byLine[tc.Line]
-		if !ok {
-			t.Fatalf("unmapped upstream case %s at line %d", tc.ID, tc.Line)
+func TestLazyModuleLoad(t *testing.T) {
+	// does not load provider SDKs when importing the root barrel: package initialization of ai (and of every
+	// package this test binary links) leaves no goroutine, socket or credential read behind.
+	t.Run("import", func(t *testing.T) { wantNoProviderEffects(t, runLazyProbe(t, "import")) })
+	// does not load provider SDKs when building all builtin providers: builtinModels().getModels() is
+	// BuiltinModels(...).GetModels() plus BuiltinProviders(); the credential and models stores are never read.
+	t.Run("build", func(t *testing.T) {
+		report := runLazyProbe(t, "build")
+		if report.Models == 0 {
+			t.Fatal("built-in collection exposes no models")
 		}
-		t.Run(tc.ID, func(t *testing.T) {
-			t.Logf(".upstream/current/packages/ai/test/lazy-module-load.test.ts:%d", tc.Line)
-			run(t)
-		})
-	}
+		wantNoProviderEffects(t, report)
+	})
+	// does not load provider SDKs when importing the compat entrypoint: the global catalog and API registry that
+	// compat.ts re-exports (ListProviders/ListModels/LookupModelExact/RegisteredAPIs/LookupBuiltInProvider).
+	t.Run("compat", func(t *testing.T) {
+		report := runLazyProbe(t, "compat")
+		if report.Models == 0 {
+			t.Fatal("global catalog exposes no models")
+		}
+		wantNoProviderEffects(t, report)
+	})
+	// loads only the Anthropic SDK when streaming through the lazy API wrapper: anthropicMessagesApi().streamSimple
+	// is the direct ai.StreamSimple, which connects once, to the Anthropic endpoint only.
+	t.Run("anthropic stream", func(t *testing.T) {
+		server, requests := anthropicLazyServer(t)
+		model := lazyAnthropicModel(t, ai.BuiltinModels(), server.URL)
+		stream, err := ai.StreamSimple(t.Context(), model, ai.NormalizeContext(ai.Context{Messages: []ai.Message{ai.UserMessage{Content: ai.UserText("hi")}}}), ai.StreamOptions{APIKey: "test-key"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAnthropicOnly(t, stream.Result(), requests())
+	})
+	// loads only the Anthropic SDK when dispatching through streamSimple: the collection dispatch reads only the
+	// Anthropic credential and connects once, to the Anthropic endpoint only.
+	t.Run("anthropic dispatch", func(t *testing.T) {
+		server, requests := anthropicLazyServer(t)
+		credentials := &countingCredentialStore{InMemoryCredentialStore: ai.NewInMemoryCredentialStore()}
+		if _, err := credentials.Modify(t.Context(), "anthropic", func(*ai.Credential) (*ai.Credential, error) {
+			return &ai.Credential{Type: ai.CredentialAPIKey, Key: "test-key"}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		models := ai.BuiltinModels(ai.CreateModelsOptions{Credentials: credentials})
+		model := lazyAnthropicModel(t, models, server.URL)
+		if before := credentials.read(); len(before) != 0 {
+			t.Fatalf("credentials read before dispatch: %v", before)
+		}
+		message := models.CompleteSimple(t.Context(), model, ai.Context{Messages: []ai.Message{ai.UserMessage{Content: ai.UserText("hi")}}})
+		wantAnthropicOnly(t, message, requests())
+		for _, provider := range credentials.read() {
+			if provider != "anthropic" {
+				t.Fatalf("credentials read for %q during an Anthropic dispatch (all reads %v)", provider, credentials.read())
+			}
+		}
+	})
 }
 
 const lazyAnthropicSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_lazy\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n" +

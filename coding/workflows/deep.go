@@ -246,6 +246,7 @@ func criticFoundMajorIssues(out string) bool {
 func registerDeepCommand(pi extension.API) {
 	pi.RegisterCommand("deep", extension.CommandOptions{
 		Description: "Deep Reasoning mode: max thinking + parallel analysis + challenger critic pass (/deep [on|off|<prompt>])",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -290,7 +291,7 @@ func registerDeepCommand(pi extension.API) {
 				if ui != nil {
 					ui.Notify("Running Deep Reasoning turn.", "info")
 				}
-				pi.SendUserMessage(trimmed, nil)
+				pi.SendUserMessage(trimmed, &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			}
 		},

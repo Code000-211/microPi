@@ -110,6 +110,7 @@ func Factory() extension.ExtensionFactory {
 
 		pi.RegisterCommand("fastxiv", extension.CommandOptions{
 			Description: "Local arXiv search: status | enable | disable | categories [tags] | harvest | citations | index",
+			Group:       "Research",
 			Handler: func(ctx context.Context, args string) error {
 				return handleFastXiVCommand(ctx, ctrl, syncTools, args)
 			},

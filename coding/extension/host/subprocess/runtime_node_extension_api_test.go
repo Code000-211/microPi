@@ -3,10 +3,8 @@ package subprocess
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -344,35 +342,6 @@ assert.equal(calls.length, 3);
 `, (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String())
 	if output, err := exec.CommandContext(t.Context(), "node", "--input-type=module", "--eval", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, output)
-	}
-}
-
-// examples/sdk/14-codemode-mcp.ts is the unchanged Pi 0.99.1 SDK example: it builds a session with the codemode, tool-search and MCP built-in extension factories, activates the first two through the defaultTools setting and prints the active tools before it prompts. The SDK and its extension runtime are Pi's own vendored code running under PiG's module loader, so this proves the example loads and binds every 0.99.1 API it uses; it stops at the prompt, which needs an API key.
-//
-// upstream: .upstream/v0.99.1/packages/coding-agent/examples/sdk/14-codemode-mcp.ts:14-55
-func TestNodeRuntimeRunsTheCodemodeMCPSDKExample(t *testing.T) {
-	root := findModuleRoot(t)
-	runtimeDir := filepath.Join(root, "coding", "extension", "host", "subprocess", "runtime-node")
-	work := t.TempDir()
-	example, err := os.ReadFile(filepath.Join(root, ".upstream", "current", "packages", "coding-agent", "examples", "sdk", "14-codemode-mcp.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "14-codemode-mcp.ts"), example, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	agentDir := filepath.Join(work, "agent")
-	command := exec.CommandContext(t.Context(), "node", "--import", (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(runtimeDir, "register-loader.mjs"))}).String(), "14-codemode-mcp.ts")
-	command.Dir = work
-	command.Env = append(os.Environ(), "HOME="+work, "PIG_HOME="+filepath.Join(work, "pig"), "PIG_CODING_AGENT_DIR="+agentDir, "PI_CODING_AGENT_DIR="+agentDir, "PIG_OFFLINE=1", "PI_OFFLINE=1")
-	output, err := command.CombinedOutput()
-	text := string(output)
-	if !strings.HasPrefix(text, "Active tools: read, bash, edit, write, codemode, tool_search\n") {
-		t.Fatalf("output = %q, want the active tools with codemode and tool_search first", text)
-	}
-	// The example ends at the prompt, which fails for want of credentials.
-	if err == nil || !strings.Contains(text, "No API key found for the selected model.") {
-		t.Fatalf("err = %v; output %q, want it to stop at the prompt without an API key", err, text)
 	}
 }
 

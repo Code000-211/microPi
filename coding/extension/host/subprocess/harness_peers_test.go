@@ -77,7 +77,7 @@ console.log(JSON.stringify(failed));`
 	if err := os.WriteFile(list, encoded, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, "--input-type=module", "-e", script, list).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", script, list).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}

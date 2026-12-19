@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/upi-logo.png" alt="µPi logo" width="128" height="128" />
+</p>
+
 <h1 align="center">µPi</h1>
 
 <p align="center">
@@ -138,8 +142,9 @@ The release executables are built the same way for each platform (`GOOS`/`GOARCH
 
 ## Pi, PiG and µPi
 
-[PiG](https://github.com/MichaelKinsy/PiG) is Pi rewritten in Go, checked against Pi's own behaviour by its parity
-tests. µPi 0.2 is PiG with µPi's features built into the harness: no extension, no second process, nothing to install.
+[PiG](https://github.com/MichaelKinsy/PiG) is Pi rewritten in Go. µPi retired the Pi fidelity contract on
+2026-12-17: upstream divergence made the parity apparatus moot, so PiG is no longer checked against Pi's own
+behaviour. µPi 0.2 is PiG with µPi's features built into the harness: no extension, no second process, nothing to install.
 It uses Pi's file formats for settings, skills, sessions, models and extensions, and keeps them in `~/.micropi/agent`
 (the `upi` command), so it installs next to Pi or PiG without touching theirs. Copy `~/.pi/agent` over to take your Pi
 setup along, or set `MICROPI_USE_PI_DIRS=1` to work in Pi's folders.
@@ -399,6 +404,19 @@ Not measured on a real host yet: checked with an ssh stand-in that runs the remo
 </details>
 
 <details>
+<summary><b>Side questions</b>: /btw read-only modal</summary>
+
+### Side questions
+
+`/btw [question]` opens a read-only side-conversation modal while the main session stays untouched.
+
+- **KV-cache prefix reuse.** The side agent snapshots the parent agent's system prompt, model, thinking settings, and completed-turn message prefix so prompt caching applies without mutating the parent conversation or session file.
+- **Read-only tool guard.** Only read-only tools (`read`, `grep`, `find`, `ls`, `project_search`, `pdf_info`, `pdf_to_images`, and read-only `bash` commands) are permitted; mutating tools (`write`, `edit`, mutating `bash`, etc.) are blocked.
+- **Optional initial question.** Passing `/btw <question>` submits immediately; `/btw` opens the modal for interactive input, and `Esc` closes and aborts any in-flight side turn.
+
+</details>
+
+<details>
 <summary><b>Context and compaction</b>: compaction cap, pruning, summaries ahead and from cache</summary>
 
 ### Context and compaction
@@ -528,8 +546,6 @@ Everything above is on by default (except persistent memory, which is opt-in).
 
 ### Tests
 
-- **PiG's parity tests** check the harness against Pi's own behaviour (they need Pi's npm package and Node for the
-  comparisons; `make parity-deps`).
 - **µPi's features** are tested in Go next to their code: `internal/codingagent/checks`, `internal/codingagent/jobs`,
   `internal/codingagent/compaction`, `internal/docsearch`, `internal/codingagent/tools` (search, early start, bash
   writes, pruning), and the session tests in `coding/`. Tests added for a µPi fix are named in their comment.

@@ -96,7 +96,7 @@ type sessionIdentityRecord struct {
 func TestHeadlessExtensionSessionIdentity(t *testing.T) {
 	t.Parallel()
 	binary := buildPigBinaryForSignalTest(t)
-	fixture, err := filepath.Abs("../../test/parity/scenarios/testdata/extension-session-id.mjs")
+	fixture, err := filepath.Abs(filepath.Join("testdata", "extension-session-id.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}

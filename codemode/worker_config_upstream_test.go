@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/codemode"
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // Equivalence port of packages/coding-agent/test/codemode-worker-config.test.ts (Pi 1.0.0, #10204).
@@ -187,9 +186,12 @@ func TestCodemodeEmbedsItsOnlyModuleSource(t *testing.T) {
 }
 
 func TestCodemodeWorkerConfigUpstream(t *testing.T) {
-	cases := upstreamCases(t, codemodeWorkerConfig)
-	if len(cases) != 3 {
-		t.Fatalf("upstream denominator has %d cases, want the 3 this port maps", len(cases))
+	// The case inventory of packages/coding-agent/test/codemode-worker-config.test.ts of the pinned Pi,
+	// inlined when the compiler-derived inventory (test/parity/interfaces) was retired with the parity tree.
+	cases := []upstreamCase{
+		{ID: "resolveCodemodeWorkerSpecifier › uses a relative source entrypoint in Bun binaries", Line: 6},
+		{ID: "resolveCodemodeWorkerSpecifier › uses the emitted worker beside the bundled Node module", Line: 12},
+		{ID: "resolveCodemodeWorkerSpecifier › uses the pi-codemode worker when unbundled", Line: 18},
 	}
 	exe := ""
 	if runtime.GOOS == "windows" {
@@ -238,7 +240,7 @@ func TestCodemodeWorkerConfigUpstream(t *testing.T) {
 			t.Fatalf("unmapped upstream case %s at line %d", tc.ID, tc.Line)
 		}
 		t.Run(tc.ID, func(t *testing.T) {
-			t.Logf(".upstream/current/%s:%d", codemodeWorkerConfig, tc.Line)
+			t.Logf("%s:%d (pinned Pi)", codemodeWorkerConfig, tc.Line)
 			run(t)
 		})
 	}
@@ -247,30 +249,4 @@ func TestCodemodeWorkerConfigUpstream(t *testing.T) {
 type upstreamCase struct {
 	ID   string `json:"id"`
 	Line int    `json:"line"`
-}
-
-// upstreamCases reads the compiler-derived case inventory of one pinned upstream test file.
-func upstreamCases(t *testing.T, path string) []upstreamCase {
-	t.Helper()
-	// The constant, not the text of pigversion.go, so a PI_UPSTREAM_REF run (a Go overlay of that file) reads its own pin's inventory.
-	raw, err := os.ReadFile(filepath.Join("..", "test", "parity", "interfaces", "upstream-tests-v"+pigversion.UpstreamVersion+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inventory struct {
-		Files []struct {
-			Path  string         `json:"path"`
-			Cases []upstreamCase `json:"cases"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(raw, &inventory); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range inventory.Files {
-		if file.Path == path {
-			return file.Cases
-		}
-	}
-	t.Fatalf("missing upstream case inventory for %s", path)
-	return nil
 }

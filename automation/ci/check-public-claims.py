@@ -13,8 +13,8 @@ passes its page sources and generated docs data), and fails on:
   governance sponsorship, OSPO approval, community ownership, endorsement, or
              signed releases stated without a negation on the same line
   version    a Pi version other than the pin in internal/coding/pigversion/pigversion.go
-             (UpstreamReviewedVersion, read from coding/upstream.go, is
-             accepted only on a line about review). Two kinds of text record work
+             (UpstreamReviewedVersion, read from coding/upstream.go when still
+             present, is accepted only on a line about review). Two kinds of text record work
              done against an earlier release and keep that release's number: the
              released sections of CHANGELOG.md, and the files that
              automation/ci/version-records.toml lists for that exact version. A
@@ -125,7 +125,7 @@ PACKAGE_ROW = re.compile(r"^\| `[^`]+` \|(?: \d+ \|){6} (\d+\.\d)% \| (\d+\.\d)%
 RATIO = re.compile(r"\b(\d+)\s*(?:/|of)\s*(\d+)\s+(?:intended-portable|upstream files|PORT_MAP|ported)")
 
 SKIP_DIRS = {"node_modules", "vendor", "public", ".next", "out"}
-SKIP_ROOT_FILES = {"AGENTS.md", "docs/parity/PORT_MAP.md", "THIRD_PARTY_NOTICES.md"}
+SKIP_ROOT_FILES = {"AGENTS.md", "THIRD_PARTY_NOTICES.md"}
 # Generated text the site serves as is. The site's page sources and the docs
 # data it generates from docs/site/docs live in the private hosting
 # repository, whose CI passes them to this script as extra paths.
@@ -161,10 +161,12 @@ class Finding:
     text: str
 
 
-def go_const(root: pathlib.Path, name: str, relpath: str = "coding/upstream.go") -> str:
+def go_const(root: pathlib.Path, name: str, relpath: str = "coding/upstream.go", required: bool = True) -> str:
     source = (root / relpath).read_text(encoding="utf-8")
     match = re.search(rf'^const {name} = "([^"]+)"$', source, re.MULTILINE)
     if not match:
+        if not required:
+            return ""
         sys.exit(f"public-claims: {relpath} has no {name}")
     return match.group(1)
 
@@ -426,7 +428,7 @@ def main() -> int:
     args = parser.parse_args()
     root = args.root
     pinned = go_const(root, "UpstreamPackageVersion", "internal/coding/pigversion/pigversion.go")
-    reviewed = go_const(root, "UpstreamReviewedVersion")
+    reviewed = go_const(root, "UpstreamReviewedVersion", required=False)  # retired with the parity ledger; empty exempts nothing
     cov = coverage_block(root)
 
     findings: list[Finding] = []

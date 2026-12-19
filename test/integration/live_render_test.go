@@ -96,7 +96,7 @@ func TestLiveRenderingAdvancesWithoutInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fixture := filepath.Join(root, "test/parity", "scenarios", "compaction", "testdata", "compact-session")
+		fixture := filepath.Join(root, "test", "integration", "testdata", "compact-session")
 		cwd := t.TempDir()
 		if err := os.CopyFS(cwd, os.DirFS(fixture)); err != nil {
 			t.Fatalf("copy compact session: %v", err)

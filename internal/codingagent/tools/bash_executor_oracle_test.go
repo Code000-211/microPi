@@ -3,19 +3,14 @@ package tools
 // pi: packages/coding-agent/src/core/bash-executor.ts
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 type bashExecScenario struct {
@@ -125,47 +120,6 @@ func (s scriptedBashOperations) Exec(_ context.Context, _, _ string, options Bas
 	return BashOperationsResult{ExitCode: s.scenario.ExitCode}, nil
 }
 
-// runBashOracle runs scenarios through pinned Pi's executeBashWithOperations (testdata/bash_executor.mjs); env is added to the oracle's environment.
-func runBashOracle(t *testing.T, scenarios []bashExecScenario, env ...string) []bashExecOutcome {
-	t.Helper()
-	input, err := json.Marshal(scenarios)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/bash_executor.mjs", pigversion.UpstreamPackageVersion)
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var want []bashExecOutcome
-	if err := json.Unmarshal(output, &want); err != nil {
-		t.Fatal(err)
-	}
-	return want
-}
-
-// Pi ends the stream of its spill file without waiting for it, so the oracle must read the file only once Pi's stream has closed. libuv on Windows writes the buffers of one writev one WriteFile at a time, and a write thread that is descheduled between two of them leaves a prefix of the file standing: CI read 29397 of 55385 bytes for scenario 133 of the test below. testdata/slow_spill_writev.cjs forces that schedule: the first two buffers of Pi's writev land at once and the rest 300 ms later.
-func TestBashOracleReadsPiSpillFileOnlyOnceItsStreamHasClosed(t *testing.T) {
-	line := strings.Repeat("a", 19999) + "\n"
-	var chunks []string
-	for range 4 {
-		chunks = append(chunks, hex.EncodeToString([]byte(line)))
-	}
-	code := 0
-	preload := strings.TrimSpace(os.Getenv("NODE_OPTIONS") + " --require=./testdata/slow_spill_writev.cjs")
-	got := runBashOracle(t, []bashExecScenario{{Chunks: chunks, AbortAfter: -2, UseSignal: true, ExitCode: &code}}, "NODE_OPTIONS="+preload)
-	if len(got) != 1 || got[0].File == nil {
-		t.Fatalf("oracle outcome %+v: no spill file", got)
-	}
-	if want := strings.Repeat(line, 4); *got[0].File != want {
-		t.Fatalf("oracle read %d bytes of Pi's spill file, want all %d", len(*got[0].File), len(want))
-	}
-}
-
 // Pi's executor ends its output stream without awaiting it (bash-executor.ts tempFileStream?.end() on both the finished and the aborted path), so Pi returns while the file may still be flushing. PiG flushes and closes the file before it returns: a reader that opens FullOutputPath at once, with no wait, finds all of it, for a finished run and for one cancelled partway.
 func TestExecuteBashWithOperationsFileIsCompleteWhenItReturns(t *testing.T) {
 	text := strings.Repeat("x", 59999) + "\n"
@@ -191,72 +145,6 @@ func TestExecuteBashWithOperationsFileIsCompleteWhenItReturns(t *testing.T) {
 		}
 	}
 }
-
-// executeBashWithOperations (core/bash-executor.ts) against pinned Pi over 900 seeded scripted runs: chunk boundaries inside multi-byte characters and escape sequences, ANSI and OSC sequences, carriage returns, NUL and other control bytes, invalid UTF-8, a leading byte-order mark, outputs from empty to 260 KB (past the 50 KB spill to a file and the 100 KB rolling window), more than 2000 lines, aborts before, during and after the output, error throws, null and nonzero exit codes. Compared: every onChunk call, the result and the spilled file's content.
-func TestExecuteBashWithOperationsMatchesPi(t *testing.T) {
-	scenarios := bashExecScenarios()
-	want := runBashOracle(t, scenarios)
-	mismatches, spilled, truncated, cancelled, thrown := 0, 0, 0, 0, 0
-	for i, scenario := range scenarios {
-		ctx, cancel := context.WithCancel(t.Context())
-		runCtx := ctx
-		if !scenario.UseSignal {
-			// Pi passes no signal: its abort() cannot be seen by the executor.
-			runCtx = context.WithoutCancel(ctx)
-		}
-		var chunks []string
-		result, runErr := ExecuteBashWithOperations(runCtx, "cmd", "/cwd", scriptedBashOperations{scenario, cancel}, BashExecOptions{OnChunk: func(c string) { chunks = append(chunks, c) }})
-		cancel()
-		w := want[i]
-		var got bashExecOutcome
-		got.Chunks = chunks
-		if runErr != nil {
-			message := runErr.Error()
-			got.Thrown = &message
-		} else {
-			got.Output, got.ExitCode, got.Cancelled, got.Truncated = result.Output, result.ExitCode, result.Cancelled, result.Truncated
-			if result.FullOutputPath != "" {
-				data, readErr := os.ReadFile(result.FullOutputPath)
-				text := string(data)
-				if readErr != nil {
-					text = "<missing>"
-				}
-				got.File = &text
-				_ = os.Remove(result.FullOutputPath)
-			}
-		}
-		if got.Chunks == nil {
-			got.Chunks = []string{}
-		}
-		if w.Chunks == nil {
-			w.Chunks = []string{}
-		}
-		switch {
-		case w.Thrown != nil:
-			thrown++
-		case w.Truncated:
-			truncated++
-		}
-		if w.File != nil {
-			spilled++
-		}
-		if w.Cancelled {
-			cancelled++
-		}
-		if !sameBashOutcome(got, w) {
-			if mismatches++; mismatches <= 6 {
-				t.Errorf("scenario %d (%d chunks, abortAfter %d, signal %v): %s", i, len(scenario.Chunks), scenario.AbortAfter, scenario.UseSignal, describeBashDiff(got, w))
-			}
-		}
-	}
-	if mismatches > 6 {
-		t.Errorf("%d of %d scenarios differ from Pi", mismatches, len(scenarios))
-	}
-	if spilled < 100 || truncated < 50 || cancelled < 50 || thrown < 50 {
-		t.Errorf("thin coverage: spilled %d truncated %d cancelled %d thrown %d", spilled, truncated, cancelled, thrown)
-	}
-}
-
 func sameBashOutcome(got, want bashExecOutcome) bool {
 	if (got.Thrown == nil) != (want.Thrown == nil) || (got.Thrown != nil && *got.Thrown != *want.Thrown) {
 		return false

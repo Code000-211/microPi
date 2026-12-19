@@ -3,7 +3,6 @@ package codingagent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,7 +11,6 @@ import (
 	"math"
 	"math/bits"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -72,179 +70,6 @@ func logoTestScreen() []string {
 		"\x1b[1;4;3m bold underline italic \x1b[0m",
 		"plain text after everything",
 	)
-}
-
-type logoOracleStep struct {
-	Ms      float64      `json:"ms"`
-	Kind    string       `json:"kind"`
-	Data    string       `json:"data,omitempty"`
-	Type    string       `json:"type,omitempty"`
-	Offsets [][3]float64 `json:"offsets,omitempty"`
-	Colors  []logoRgb    `json:"colors,omitempty"`
-}
-
-type logoOracleCase struct {
-	name           string
-	width, height  int
-	logoColumn     int
-	logoRow        int
-	textMark       bool
-	variant        piglogin.Variant
-	foreground, bg logoRgb
-	appearance     string
-	renderMs       []float64
-	closeMs        float64
-	closeKind      string
-}
-
-// TestPigLogoAnimationMatchesPinnedPi runs the pinned pi-logo-animation.ts with the pig's blocks and geometry and compares
-// every frame with the Go port: dissolve, flight, spin, starfield, hint, halo, the running pig's moved blocks, the exit and
-// its skip. Pi has no tests for this component (no file under packages/coding-agent/test references it).
-func TestPigLogoAnimationMatchesPinnedPi(t *testing.T) {
-	entry := []float64{0, 16, 50, 100, 150, 200, 260, 350, 500, 700, 900, 1100, 1300, 1450, 1700, 2000, 2600, 3200, 4000, 4399, 4400, 4500, 4700, 5000, 5300, 6100, 7000, 8000, 8900, 9300, 9700, 10300, 12000}
-	cases := []logoOracleCase{
-		{name: "dark full timeline", width: 100, height: 30, logoColumn: 1, logoRow: 1, variant: piglogin.Default(), foreground: logoRgb{220, 220, 220}, bg: logoRgb{12, 14, 18}, appearance: "dark", renderMs: entry, closeMs: 10500, closeKind: "key"},
-		{name: "light halo and sheriff", width: 80, height: 24, logoColumn: 1, logoRow: 1, variant: piglogin.FindVariant("sheriff"), foreground: logoRgb{30, 30, 30}, bg: logoRgb{250, 250, 245}, appearance: "light", renderMs: entry[:24], closeMs: 5200, closeKind: "click"},
-		{name: "early exit during the flight", width: 60, height: 18, logoColumn: 3, logoRow: 2, variant: piglogin.FindVariant("pink"), foreground: logoRgb{200, 200, 200}, bg: logoRgb{0, 0, 0}, appearance: "dark", renderMs: []float64{0, 100, 300, 600}, closeMs: 650, closeKind: "ctrl+c"},
-		{name: "narrow screen hides the hint", width: 14, height: 8, logoColumn: 1, logoRow: 1, variant: piglogin.Default(), foreground: logoRgb{220, 220, 220}, bg: logoRgb{20, 20, 20}, appearance: "dark", renderMs: []float64{0, 400, 1500, 2600, 3000}, closeMs: 3100, closeKind: "key"},
-		{name: "text mark and kratos, exit while running", width: 90, height: 26, logoColumn: 1, logoRow: 1, textMark: true, variant: piglogin.FindVariant("kratos"), foreground: logoRgb{220, 220, 220}, bg: logoRgb{12, 14, 18}, appearance: "dark", renderMs: []float64{0, 700, 4400, 4500, 4560, 4700, 6000}, closeMs: 6100, closeKind: "key"},
-	}
-	colors := tui.ActiveTheme().Colors()
-	theme := map[string]logoRgb{"text": logoToRgb(colors["text"]), "muted": logoToRgb(colors["muted"]), "dim": logoToRgb(colors["dim"])}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := &logoTestClock{}
-			options := pigLogoAnimationOptions{screen: logoTestScreen(), logoColumn: tc.logoColumn, logoRow: tc.logoRow, clearColumns: piglogin.HeadCells, clearRows: piglogin.HeadRows}
-			if tc.textMark {
-				options.clearColumns, options.clearRows = piglogin.TextMarkWidth, 1
-			}
-			a, done := newTestPigLogoAnimation(t, clock, tc.height, options, tc.variant, tc.foreground, tc.bg)
-			var steps []logoOracleStep
-			var want []any
-			offsetsAt := func(ms float64) [][3]float64 {
-				if ms/1000 < logoPuzzleStart {
-					return nil
-				}
-				return a.blockOffsets(ms / 1000)
-			}
-			// The blocks keep their own colors; the running pig is PiG's layer over Pi's frame (TestPigLogoRunCycle).
-			colorsNow := func() []logoRgb { return nil }
-			render := func() []string { return a.renderFrame(tc.width, nil) }
-			for _, ms := range tc.renderMs {
-				clock.at(ms)
-				steps = append(steps, logoOracleStep{Ms: ms, Kind: "render", Offsets: offsetsAt(ms), Colors: colorsNow()})
-				want = append(want, render())
-			}
-			closeMs := tc.closeMs
-			closeStep := func(ms float64) {
-				clock.at(ms)
-				switch tc.closeKind {
-				case "key":
-					steps = append(steps, logoOracleStep{Ms: ms, Kind: "key", Data: "\x1b", Offsets: offsetsAt(ms)})
-					a.HandleInput("\x1b")
-					want = append(want, *done)
-				case "ctrl+c":
-					steps = append(steps, logoOracleStep{Ms: ms, Kind: "key", Data: "\x03", Offsets: offsetsAt(ms)})
-					a.HandleInput("\x03")
-					want = append(want, *done)
-				case "click":
-					steps = append(steps, logoOracleStep{Ms: ms, Kind: "click", Type: "click", Offsets: offsetsAt(ms)})
-					result := a.HandleMouse(tui.TuiMouseEvent{Type: tui.MouseClick})
-					want = append(want, map[string]any{"handled": result.Handled, "render": *result.Render}, *done)
-				}
-			}
-			// Keys and mouse events that do not close the animation.
-			clock.at(closeMs - 1)
-			steps = append(steps, logoOracleStep{Ms: closeMs - 1, Kind: "key", Data: "q"}, logoOracleStep{Ms: closeMs - 1, Kind: "click", Type: "press"})
-			a.HandleInput("q")
-			want = append(want, *done)
-			press := a.HandleMouse(tui.TuiMouseEvent{Type: tui.MousePress})
-			want = append(want, map[string]any{"handled": press.Handled, "render": *press.Render}, *done)
-			closeStep(closeMs)
-			for _, after := range []float64{0, 60, 200, 330, 550, 700, 880, 1000, 1099, 1100, 1300} {
-				ms := closeMs + after
-				clock.at(ms)
-				steps = append(steps, logoOracleStep{Ms: ms, Kind: "render", Colors: colorsNow()})
-				want = append(want, render())
-			}
-			steps = append(steps, logoOracleStep{Ms: closeMs + 1300, Kind: "invalidate"})
-			a.Invalidate()
-			want = append(want, nil)
-			steps = append(steps, logoOracleStep{Ms: closeMs + 1300, Kind: "render", Colors: colorsNow()})
-			want = append(want, render())
-			// A second close skips the exit animation.
-			closeStep(closeMs + 1300)
-
-			input := map[string]any{
-				"upstream": pigversion.UpstreamVersion, "width": tc.width, "height": tc.height,
-				"screen": options.screen, "logoColumn": tc.logoColumn, "logoRow": tc.logoRow,
-				"foreground": tc.foreground, "background": tc.bg, "appearance": tc.appearance,
-				"theme": theme, "colorMode": string(tui.ActiveTheme().GetColorMode()),
-				"blocks": oracleBlocks(a.blocks), "radius": pigLogoRadius,
-				"centerX": pigLogoCenterX, "centerY": pigLogoCenterY, "pixel": pigLogoPixel,
-				"headCells": piglogin.HeadCells, "headRows": piglogin.HeadRows,
-				"clearColumns": options.clearColumns, "clearRows": options.clearRows,
-				"steps": steps,
-			}
-			payload, err := json.Marshal(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			command := exec.CommandContext(t.Context(), "node", "--disable-warning=ExperimentalWarning", "testdata/pig-logo-animation-oracle.mjs")
-			command.Stdin = bytes.NewReader(payload)
-			var stderr bytes.Buffer
-			command.Stderr = &stderr
-			output, err := command.Output()
-			if err != nil {
-				t.Fatalf("pinned Pi oracle: %v\n%s", err, stderr.String())
-			}
-			var got []any
-			if err := json.Unmarshal(output, &got); err != nil {
-				t.Fatal(err)
-			}
-			wantJSON, err := json.Marshal(want)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var normalizedWant []any
-			if err := json.Unmarshal(wantJSON, &normalizedWant); err != nil {
-				t.Fatal(err)
-			}
-			if len(got) != len(normalizedWant) {
-				t.Fatalf("oracle returned %d results, want %d", len(got), len(normalizedWant))
-			}
-			for i := range got {
-				g, _ := json.Marshal(got[i])
-				w, _ := json.Marshal(normalizedWant[i])
-				if !bytes.Equal(g, w) {
-					t.Errorf("step %d (%s at %v ms) differs from Pi:\n%s", i, steps[min(i, len(steps)-1)].Kind, steps[min(i, len(steps)-1)].Ms, describeLogoDiff(got[i], normalizedWant[i]))
-				}
-			}
-		})
-	}
-}
-
-func oracleBlocks(blocks []logoBlock) []map[string]any {
-	result := make([]map[string]any, len(blocks))
-	for i, block := range blocks {
-		result[i] = map[string]any{"home": block.home, "color": block.color}
-	}
-	return result
-}
-
-func describeLogoDiff(got, want any) string {
-	gotLines, ok1 := got.([]any)
-	wantLines, ok2 := want.([]any)
-	if !ok1 || !ok2 || len(gotLines) != len(wantLines) {
-		return fmt.Sprintf("pi=%v\ngo=%v", got, want)
-	}
-	var out strings.Builder
-	for row := range gotLines {
-		if gotLines[row] != wantLines[row] {
-			fmt.Fprintf(&out, "row %d:\n pi=%q\n go=%q\n", row, gotLines[row], wantLines[row])
-		}
-	}
-	return out.String()
 }
 
 // newLogoClickMode is a fullscreen interactive mode showing the built-in header, as Run mounts it. It renders the header in

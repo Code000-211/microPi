@@ -65,8 +65,6 @@
   with:
     placeholders: [me, me2, user, user2, you, u, x, example, tester, someone, victim, owner, foo, alice, bob, test, name, username, runner, pig, public, default, shared]
   allow:
-    - path: test/parity/scenarios/extensions-runtime/testdata/ext/overlay-qa-tests.ts
-      reason: Pi 1.2.0's packages/coding-agent/examples/extensions/overlay-qa-tests.ts byte for byte (see 84-overlay-focus.toml); the /Users/<name>/ strings are upstream's published example source, not a capture.
     - path: tui/internal/hljs/testdata/corpus.json
       reason: highlight.js language sample corpus; the /home/kew string is a RenderMan RIB search-path sample in a public highlighter test input, not an account path.
     - path: internal/nodepath/testdata/resolve_cases.json

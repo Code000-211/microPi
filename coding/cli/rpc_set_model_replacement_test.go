@@ -12,7 +12,7 @@ import (
 // resumes in the microtasks of its batch, while the replacement starts after the batch (rpc-mode.ts:470-478, agent-session.ts:2477-2480). Measured 3 of 3:
 // new_session,set_model answers 2, 1 and set_model,new_session answers 1, 2, every answer a success.
 func TestRPCSetModelAnswersSuccessWhenANewSessionIsInItsBatch(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

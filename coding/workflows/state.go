@@ -41,13 +41,17 @@ type Controller struct {
 	goal     *goalState
 	teamwork *teamworkState
 	swarm    *swarmState
+	steps    []coding.StepSnapshot
 	// autoresearch holds the /autoresearch loop state (coding/workflows/autoresearch.go).
-	autoresearch *AutoresearchState
+	autoresearch         *AutoresearchState
+	autoresearchPlanning bool
+	autoresearchPlanGoal string
 
 	swarmTickMu       sync.Mutex
 	teamworkToolsOnce sync.Once
 	pigStop           context.CancelFunc
 	pigDone           chan struct{}
+	pigMeter          *tokMeter
 	lastUI            extension.UIContext
 	lastStatus        string
 	subscribers       map[int]func(coding.WorkflowSnapshot)
@@ -457,6 +461,7 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 		GrillTopic:    c.grillTopic,
 		DeepReasoning: c.deepReasoning,
 		DeepPhase:     c.deepPhase,
+		Steps:         slices.Clone(c.steps),
 	}
 	if c.plan != nil {
 		cp := *c.plan
@@ -642,6 +647,15 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 			parts = append(parts, "deep")
 		}
 	}
+	if len(s.Steps) > 0 && s.ActiveMode == "" {
+		done := 0
+		for _, st := range s.Steps {
+			if st.Status == "done" || st.Status == "skipped" {
+				done++
+			}
+		}
+		parts = append(parts, fmt.Sprintf("steps %d/%d", done, len(s.Steps)))
+	}
 	return strings.Join(parts, " | ")
 }
 
@@ -724,7 +738,7 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		}
 		c.startSwarm(objective)
 		if c.pi != nil {
-			c.pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", objective), nil)
+			c.pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", objective), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
 	case "swarm_retry_failed":
 		unitID := ""

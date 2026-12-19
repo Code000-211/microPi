@@ -14,7 +14,9 @@ import (
 // malformed metadata as absent, keep valid sibling fields, and do not emit a
 // diagnostic. This uses the same synthetic manifests as the CLI parity test.
 func TestStartupUsesDiscoveryManifestParsing(t *testing.T) {
-	fixtures := "../../test/parity/scenarios/extensions-runtime/testdata/package-manifests/agent/packages"
+	// The manifests moved to coding/cli/testdata/package-manifests-agent when the parity tree was retired; the CLI
+	// startup test reads the same committed copy.
+	fixtures := "../../coding/cli/testdata/package-manifests-agent/packages"
 	entries, err := os.ReadDir(fixtures)
 	if err != nil {
 		t.Fatal(err)

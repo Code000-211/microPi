@@ -843,6 +843,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				ctrl.mu.Unlock()
 				return extension.AgentToolResult{}, errors.New("no /swarm session")
 			}
+			swPtr := ctrl.swarm
 			units := slices.Clone(ctrl.swarm.board.Units)
 			boardNotes := slices.Clone(ctrl.swarm.board.BoardNotes)
 			origObjective := ctrl.swarm.board.OriginalObjective
@@ -933,13 +934,19 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 
 			synthPath := ""
 			if synthText != "" {
+				ctrl.mu.Lock()
+				if ctrl.disposed || ctrl.swarm != swPtr || ctrl.swarm == nil || !ctrl.swarm.board.Active {
+					ctrl.mu.Unlock()
+					return extension.AgentToolResult{}, errors.New("/swarm session changed while swarm auditor was running")
+				}
+				ctrl.mu.Unlock()
 				if runDir != "" {
 					synthPath = filepath.Join(runDir, "SWARM_SYNTHESIS.md")
 					_ = writeAtomicFile(synthPath, []byte(synthText+"\n"))
 				}
 				ctrl.stopSwarmScheduler()
 				ctrl.mu.Lock()
-				if ctrl.swarm != nil {
+				if !ctrl.disposed && ctrl.swarm == swPtr && ctrl.swarm != nil && ctrl.swarm.board.Active {
 					if synthPath != "" {
 						ctrl.swarm.board.SynthesisPath = synthPath
 					}
@@ -947,7 +954,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					ctrl.swarm.board.Active = false
 					ctrl.persistSwarmLocked()
 				}
-				if ctrl.activeMode == "swarm" {
+				if ctrl.activeMode == "swarm" && ctrl.swarm == swPtr {
 					ctrl.activeMode = ""
 				}
 				ctrl.mu.Unlock()
@@ -976,6 +983,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 func registerSwarmCommand(pi extension.API) {
 	pi.RegisterCommand("swarm", extension.CommandOptions{
 		Description: "Start a flat high-parallelism Fan-Out/Fan-In swarm (/swarm <objective> | status | stop | retry-failed)",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -1021,7 +1029,7 @@ func registerSwarmCommand(pi extension.API) {
 				return nil
 			default:
 				ctrl.startSwarm(trimmed)
-				pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", trimmed), nil)
+				pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", trimmed), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			}
 		},

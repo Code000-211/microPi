@@ -1,16 +1,13 @@
 package coding
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"strconv"
 	"testing"
 
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/coding/extension"
-	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 )
 
 // lastAssistantTextCase is one history of testdata/last_assistant_text_cases.json: the messages as a session holds them and what Pi's
@@ -66,34 +63,5 @@ func TestSessionLastAssistantTextCases(t *testing.T) {
 				t.Fatalf("LastAssistantText = %s, want %s", quotedText(got), quotedText(tc.Want))
 			}
 		})
-	}
-}
-
-// The Pi the parity tests compare with carries ede360e4d as a post-release backport (automation/gen/pi-post-release-backports.mjs): its
-// getLastAssistantText returns each case's `want`. Without the block the installed Pi is the pinned release, which returns null where a
-// turn without an answer follows the answer, and this test fails.
-func TestSessionLastAssistantTextMatchesPi(t *testing.T) {
-	cases := lastAssistantTextCases(t)
-	cmd := exec.CommandContext(t.Context(), "node", "testdata/last_assistant_text.mjs", pigversion.UpstreamPackageVersion)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Pi oracle: %v\n%s", err, &stderr)
-	}
-	var results []struct {
-		Name string  `json:"name"`
-		Text *string `json:"text"`
-	}
-	if err := json.Unmarshal(output, &results); err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != len(cases) {
-		t.Fatalf("Pi answered %d cases, want %d", len(results), len(cases))
-	}
-	for i, tc := range cases {
-		if results[i].Name != tc.Name || quotedText(results[i].Text) != quotedText(tc.Want) {
-			t.Errorf("%s: the installed Pi returns %s, want %s", tc.Name, quotedText(results[i].Text), quotedText(tc.Want))
-		}
 	}
 }

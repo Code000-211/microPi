@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -309,47 +306,6 @@ func TestSessionContextEditPreparesCompactionFromEditedModelContent(t *testing.T
 	}
 	if strings.Contains(messagesJSON(t, prep.MessagesToSummarize), "OMIT-ME") || strings.Contains(messagesJSON(t, prep.TurnPrefixMessages), "OMIT-ME") {
 		t.Fatal("omitted content was summarized")
-	}
-}
-
-// upstreamCompactionSource returns the pinned Pi compaction source file.
-func upstreamCompactionSource(t *testing.T, name string) string {
-	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", ".upstream", "current", "packages", "coding-agent", "src", "core", "compaction", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(source)
-}
-
-// upstreamTemplateConstant returns a `const NAME = `...`;` template literal
-// from source, expanding ${OTHER} references to other template constants.
-func upstreamTemplateConstant(t *testing.T, source, name string) string {
-	t.Helper()
-	match := regexp.MustCompile("(?s)(?:export )?const " + name + " = `(.*?)`;").FindStringSubmatch(source)
-	if match == nil {
-		t.Fatalf("constant %s not found in upstream source", name)
-	}
-	return regexp.MustCompile(`\$\{([A-Z_]+)\}`).ReplaceAllStringFunc(match[1], func(reference string) string {
-		return upstreamTemplateConstant(t, source, reference[2:len(reference)-1])
-	})
-}
-
-func TestSummarizationPromptsMatchUpstreamSourceByteForByte(t *testing.T) {
-	compactionSource := upstreamCompactionSource(t, "compaction.ts")
-	for _, tc := range []struct {
-		name, got string
-	}{
-		{"TURN_PREFIX_SUMMARIZATION_PROMPT", turnPrefixSummarizationPrompt},
-		{"SUMMARIZATION_PROMPT", SUMMARIZATION_PROMPT},
-		{"UPDATE_SUMMARIZATION_PROMPT", UPDATE_SUMMARIZATION_PROMPT},
-	} {
-		if want := upstreamTemplateConstant(t, compactionSource, tc.name); tc.got != want {
-			t.Errorf("%s differs from upstream:\n got %q\nwant %q", tc.name, tc.got, want)
-		}
-	}
-	if want := upstreamTemplateConstant(t, upstreamCompactionSource(t, "utils.ts"), "SUMMARIZATION_SYSTEM_PROMPT"); SummarizationSystemPrompt != want {
-		t.Errorf("SUMMARIZATION_SYSTEM_PROMPT differs from upstream:\n got %q\nwant %q", SummarizationSystemPrompt, want)
 	}
 }
 

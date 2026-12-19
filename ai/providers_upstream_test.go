@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -306,39 +305,4 @@ func TestBuiltinProvidersUpstream(t *testing.T) {
 			t.Fatal(result)
 		}
 	})
-}
-
-// getBuiltinProviders is Object.keys(MODELS) (providers/all.ts:94-96), so a provider whose shard holds only classifier
-// models (typesafe) is a builtin provider, and the list keeps the barrel's order.
-func TestListProvidersMatchesPinnedBarrelKeys(t *testing.T) {
-	data, err := os.ReadFile("../.upstream/current/packages/ai/src/models.generated.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, body, ok := strings.Cut(string(data), "} = {\n")
-	if !ok {
-		t.Fatal("MODELS initializer not found in the pinned barrel")
-	}
-	body, _, _ = strings.Cut(body, "\n};")
-	var want []string
-	for line := range strings.SplitSeq(body, "\n") {
-		if id, _, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), `"`), `":`); ok {
-			want = append(want, id)
-		}
-	}
-	if len(want) < 40 || !slices.Contains(want, "typesafe") {
-		t.Fatalf("barrel keys = %v", want)
-	}
-	if got := ListProviders(); !slices.Equal(got, want) {
-		t.Fatalf("ListProviders() = %v\nwant barrel keys %v", got, want)
-	}
-	var built []string
-	for _, provider := range BuiltinProviders() {
-		built = append(built, provider.ID)
-	}
-	// A build with a pig_strip_<api> tag builds the barrel's providers without the one it strips.
-	want = slices.DeleteFunc(want, func(id string) bool { return slices.Contains(BuiltStrippedProviders(), id) })
-	if !slices.Equal(built, want) {
-		t.Fatalf("BuiltinProviders() ids = %v\nwant %v", built, want)
-	}
 }

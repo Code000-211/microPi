@@ -42,7 +42,7 @@ func TestResourceLoaderUpstreamThemePrecedence(t *testing.T) {
 // Upstream dedupeThemes keeps the first theme of a name in precedence order
 // (resource-loader.ts); loadThemeResources gives the registry the same winner.
 func TestLoadThemePathsKeepsTheFirstThemeOfAName(t *testing.T) {
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "test/parity", "scenarios", "startup", "testdata", "listing", "pig-agent", "themes", "fixture-theme.json"))
+	fixture, err := os.ReadFile(filepath.Join("testdata", "theme_fixture.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

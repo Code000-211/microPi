@@ -1,8 +1,6 @@
 package codingagent
 
 import (
-	"os"
-	"regexp"
 	"slices"
 	"testing"
 )
@@ -30,20 +28,5 @@ func TestAppKeybindingConstantsAreTheAppKeybindingTable(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("AppKeybinding constants differ from the app.* keybinding table\n got  %v\n want %v", got, want)
-	}
-}
-
-// Pi keybindings.ts:14-60 AppKeybinding = keyof AppKeybindings: the variants are the "app.*" keys of the keybinding table, in source order.
-func TestAppKeybindingVariantsMatchPiAppKeybindings(t *testing.T) {
-	raw, err := os.ReadFile("../../.upstream/current/packages/coding-agent/src/core/keybindings.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want []AppKeybinding
-	for _, m := range regexp.MustCompile(`(?m)^\t"(app\.[\w.]+)": \{`).FindAllSubmatch(raw, -1) {
-		want = append(want, AppKeybinding(m[1]))
-	}
-	if len(want) == 0 || !slices.Equal(appKeybindingIDs, want) {
-		t.Fatalf("AppKeybinding variants\n got  %v\n Pi   %v", appKeybindingIDs, want)
 	}
 }

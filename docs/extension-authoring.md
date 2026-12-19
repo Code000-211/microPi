@@ -4,17 +4,14 @@ Pig extensions target the upstream pi extension API through the subprocess bridg
 
 Read these files before adding or changing extension behavior:
 
-1. `docs/extension-api-parity.md`: parity boundary and SDK coverage matrix.
-2. `docs/parity/DIVERGENCES.md`: numbered intentional differences from upstream pi.
-3. `coding/extension/host/subprocess/protocol.go`: canonical wire protocol.
-4. `extensions/sdk/`, `extensions/sdk-rs/`, `extensions/sdk-py/`, `extensions/sdk-lisp/`: SDK bridges.
-5. `extensions/sdk-ts/`: declarations for Pi-compatible TypeScript extensions and PiG-only additions.
-6. `test/extension-conformance/conformance_test.go`: cross-SDK behavior gate.
-7. `test/extension-conformance/sdkscenarios/`: the scenario table. A scenario is data: the extension every SDK's scenario driver (`testdata/scenario-driver*`) registers, the host steps `TestSDKScenarios` runs against the real host, and the observation every SDK must produce. Add a capability as a scenario here, not as a copy per SDK. A row an SDK fails today goes in the scenario's `Red` map with the owner of the fix and the observation the SDK produces today (`Got`). `make test-sdk-conformance` runs the table. A red row must produce exactly its `Got`, and the entry must be deleted when the row passes.
-8. `docs/extension-sdk-consistency.md`: for every Pi extension API member and event, whether each SDK has it and whether a conformance fixture of that SDK reaches it. A member an SDK has and no fixture reaches is a hole: it needs an entry in `test/parity/sdk-conformance-gaps.toml` with an owner and the row that closes it, and `go run ./test/parity/cmd/sdksurface` fails on an unlisted hole and on an entry whose hole closed. Close a hole with a scenario row, not a per-SDK test.
-9. `docs/extension-sdk-exports.md`: the disposition, per runtime, of every runtime export and class member of the packages Pi serves to extensions (`pi-tui` helpers, `createAgentSession`, `StringEnum`, ...). A `gap:<lane>` cell is an export a Node extension can import that this SDK cannot yet offer; `test/parity/sdk-exports.toml` names the lane that owns it. Check it before you assume an import has a native equivalent.
-10. `docs/performance/extension-ipc.md`: the wire's framing, queue and stderr guarantees, the benchmarks, the open-loop round-trip test and the soak test (`TestExtensionSoak`, leak and latency budgets) with the commands that run them.
-11. `examples/extensions/`: one runnable example per SDK (`go-factory`, `rust-factory`, `python-factory`, `node-factory`) and `plan-mode`. `TestExamplesRunThroughTheHost` loads each example into a real host and calls its tool.
+1. `docs/extension-api-parity.md`: parity boundary and SDK coverage notes.
+2. `coding/extension/host/subprocess/protocol.go`: canonical wire protocol.
+3. `extensions/sdk/`, `extensions/sdk-rs/`, `extensions/sdk-py/`, `extensions/sdk-lisp/`: SDK bridges.
+4. `extensions/sdk-ts/`: declarations for Pi-compatible TypeScript extensions and PiG-only additions.
+5. `test/extension-conformance/conformance_test.go`: cross-SDK behavior gate.
+6. `test/extension-conformance/sdkscenarios/`: the scenario table. A scenario is data: the extension every SDK's scenario driver (`testdata/scenario-driver*`) registers, the host steps `TestSDKScenarios` runs against the real host, and the observation every SDK must produce. Add a capability as a scenario here, not as a copy per SDK. A row an SDK fails today goes in the scenario's `Red` map with the owner of the fix and the observation the SDK produces today (`Got`). `make test-sdk-conformance` runs the table. A red row must produce exactly its `Got`, and the entry must be deleted when the row passes.
+7. `docs/performance/extension-ipc.md`: the wire's framing, queue and stderr guarantees, the benchmarks, the open-loop round-trip test and the soak test (`TestExtensionSoak`, leak and latency budgets) with the commands that run them.
+8. `examples/extensions/`: one runnable example per SDK (`go-factory`, `rust-factory`, `python-factory`, `node-factory`) and `plan-mode`. `TestExamplesRunThroughTheHost` loads each example into a real host and calls its tool.
 
 ## Hard rules
 
@@ -422,8 +419,6 @@ The Go SDK changes that the upgrade reports since 0.4.1:
 - `HostHelpers.HighlightCode` has no `markdown` parameter: `getMarkdownTheme().highlightCode` is `highlightCode`.
 
 - `Context.SetModel` takes a model object (`map[string]any`) instead of the `provider/id` string, and `Context.SetModelNamed` takes the string. The upgrade rewrites a call whose argument is a string; it lists a call whose argument has another type.
-
-`make sdk-apidiff` fails an incompatible change to an extension SDK package that has no upgrade rule or release note.
 
 ## Switching the model (`setModel`)
 
@@ -886,10 +881,10 @@ A second `Register` replaces the first, and `Register(nil)` removes the hook. `R
 
 ## Adding a new extension API surface
 
-1. Read upstream Pi behavior in Pi's `packages/coding-agent/docs/extensions.md` and the upstream source under `.upstream/current/`.
+1. Read upstream Pi behavior in Pi's `packages/coding-agent/docs/extensions.md` and the upstream source (the source mirror `.upstream/current` was retired with the parity machinery; read a checkout of the pin `internal/coding/pigversion` records).
 2. Add/confirm protocol shape in `coding/extension/host/subprocess/protocol.go`.
 3. Wire host behavior in `coding/extension/host/subprocess/`.
-4. Add matching Go, Rust, Python, and Lisp SDK behavior (`extensions/sdk`, `extensions/sdk-rs`, `extensions/sdk-py`, `extensions/sdk-lisp`), with a conformance row (the scenario table, the SDK harness or the family fixture under `test/extension-conformance/testdata/*-lisp`), or name the Lisp gap in `test/parity/sdk-exports.toml`.
+4. Add matching Go, Rust, Python, and Lisp SDK behavior (`extensions/sdk`, `extensions/sdk-rs`, `extensions/sdk-py`, `extensions/sdk-lisp`), with a conformance row (the scenario table, the SDK harness or the family fixture under `test/extension-conformance/testdata/*-lisp`), or name the Lisp gap in `docs/extension-api-parity.md`.
 5. Update the Node compatibility runtime and `extensions/sdk-ts` declarations when the surface is available to Node extensions.
 6. Add or extend `test/extension-conformance` so every runtime matches the in-process reference.
 7. Update `docs/extension-api-parity.md`.

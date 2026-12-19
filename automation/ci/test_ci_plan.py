@@ -48,26 +48,16 @@ class CIPlanTest(unittest.TestCase):
             self.assertTrue(plan["full"], event)
             self.assertFalse(plan["full-required"], event)
 
-    def test_portmap_shards_are_queue_only_in_light_pr_plan(self):
-        light = run_plan("pull_request", "label", "false")
-        full = run_plan("merge_group", "", "")
-        light_shards = [entry["shard"] for entry in light["linux"]]
-        full_portmap = [entry["shard"] for entry in full["linux"] if entry["shard"].startswith("portmap-")]
-        self.assertEqual(full_portmap, [f"portmap-{i}" for i in range(1, 13)])
-        for shard in full_portmap:
-            self.assertNotIn(shard, light_shards, f"{shard} must stay in queue tier, not pr")
-
     def test_light_pr_plan_includes_required_fast_rows(self):
         light = run_plan("pull_request", "label", "false")
         targets = {entry["shard"]: entry["target"] for entry in light["linux"]}
         self.assertEqual(targets.get("test-fast"), "ci-test-changed")
         self.assertEqual(targets.get("build"), "ci-build-pr")
         self.assertEqual(targets.get("checks"), "ci-checks-pr")
-        self.assertEqual(targets.get("contracts"), "ci-contracts")
         self.assertEqual(light["windows"], [])
         self.assertEqual(light["macos"], [])
 
-    def test_portmap_inputs_promote_to_full_run_via_classify_changes(self):
+    def test_os_specific_inputs_promote_to_full_run_via_classify_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             git_base = [
@@ -92,16 +82,16 @@ class CIPlanTest(unittest.TestCase):
             git("init", "-q")
             base = commit_file("README.md", "base\n")
             neutral = commit_file("coding/plain.go", "package coding\n")
-            portmap_doc = commit_file("docs/parity/PORT_MAP.md", "| a | b |\n")
-            portmap_tool = commit_file("test/parity/cmd/portmapcheck/main.go", "package main\n")
+            os_pkg = commit_file("internal/pilock/lock.go", "package pilock\n")
+            os_test = commit_file("internal/pilock/lock_windows_test.go", "package pilock\n")
 
             def classify(frm: str, to: str) -> dict[str, str]:
                 out = subprocess.check_output(["bash", str(CLASSIFY), "pull_request", frm, to], cwd=repo, text=True)
                 return dict(line.split("=", 1) for line in out.strip().splitlines())
 
             self.assertEqual(classify(base, neutral)["os-specific"], "false")
-            self.assertEqual(classify(neutral, portmap_doc)["os-specific"], "true")
-            self.assertEqual(classify(portmap_doc, portmap_tool)["os-specific"], "true")
+            self.assertEqual(classify(neutral, os_pkg)["os-specific"], "true")
+            self.assertEqual(classify(os_pkg, os_test)["os-specific"], "true")
 
     def test_test_grouped_declares_tree_wide_guard_packages(self):
         text = TEST_GROUPED.read_text(encoding="utf-8")

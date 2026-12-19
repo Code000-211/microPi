@@ -2,43 +2,11 @@ package ai
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	stdjson "encoding/json"
 )
-
-type credentialExpiryOracle struct {
-	Pi   string `json:"pi"`
-	Now  int64  `json:"now"`
-	Rows []struct {
-		Raw                   *string `json:"raw"`
-		Absent                bool    `json:"absent"`
-		Persisted             string  `json:"persisted"`
-		GetAuthRefreshes      bool    `json:"getAuthRefreshes"`
-		ModelRefreshRefreshes bool    `json:"modelRefreshRefreshes"`
-		MinValidityError      bool    `json:"minValidityError"`
-	} `json:"rows"`
-}
-
-func loadCredentialExpiryOracle(t *testing.T) credentialExpiryOracle {
-	t.Helper()
-	data, err := os.ReadFile("testdata/credential-expiry.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var oracle credentialExpiryOracle
-	if err := stdjson.Unmarshal(data, &oracle); err != nil {
-		t.Fatal(err)
-	}
-	if oracle.Pi != UpstreamVersionString() || len(oracle.Rows) == 0 {
-		t.Fatalf("oracle = %+v", oracle)
-	}
-	return oracle
-}
 
 func withNowMillis(t *testing.T, now int64) {
 	t.Helper()
@@ -47,84 +15,12 @@ func withNowMillis(t *testing.T, now int64) {
 	t.Cleanup(func() { nowMillis = previous })
 }
 
+// expiryEntry builds one stored credential record from its expires member and a trailing fragment.
 func expiryEntry(raw *string, tail string) string {
 	if raw == nil {
 		return `{"type":"oauth","refresh":"r","access":"a"` + tail + `}`
 	}
 	return `{"type":"oauth","refresh":"r","access":"a","expires":` + *raw + tail + `}`
-}
-
-// semanticJSON decodes JSON with number literals retained, so key order is ignored but JSON.stringify number text is compared.
-func semanticJSON(t *testing.T, text string) any {
-	t.Helper()
-	decoder := stdjson.NewDecoder(strings.NewReader(text))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		t.Fatalf("decode %s: %v", text, err)
-	}
-	return value
-}
-
-// TestCredentialExpiryMatchesPi compares persistence and every Pi expiry decision against ai/testdata/credential-expiry.json, which test/parity/probes/credential-expiry.mjs records from the pinned Pi (auth-storage.ts JSON round-trip, resolve.ts:refreshStoredOAuthCredential, models.ts:resolveRefreshCredential).
-func TestCredentialExpiryMatchesPi(t *testing.T) {
-	oracle := loadCredentialExpiryOracle(t)
-	withNowMillis(t, oracle.Now)
-	for _, row := range oracle.Rows {
-		name := "absent"
-		if row.Raw != nil {
-			name = *row.Raw
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			path := filepath.Join(t.TempDir(), "auth.json")
-			if err := os.WriteFile(path, []byte(`{"p":`+expiryEntry(row.Raw, `,"meta":{"k":[1,null,""]}`)+`}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			storage, err := NewAuthStorage(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := storage.Modify(ctx, "p", func(current *Credential) (*Credential, error) {
-				next := cloneCredential(*current)
-				return &next, nil
-			}); err != nil {
-				t.Fatalf("modify: %v", err)
-			}
-			written, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var file map[string]stdjson.RawMessage
-			if err := stdjson.Unmarshal(written, &file); err != nil {
-				t.Fatal(err)
-			}
-			if got, want := semanticJSON(t, string(file["p"])), semanticJSON(t, row.Persisted); !reflect.DeepEqual(got, want) {
-				t.Errorf("persisted = %s, Pi = %s", file["p"], row.Persisted)
-			}
-
-			var stored Credential
-			if err := stdjson.Unmarshal([]byte(expiryEntry(row.Raw, "")), &stored); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			refreshed := jsonInt(oracle.Now + 3_600_000)
-			if got := expiryGetAuthRefreshes(t, stored, &refreshed, nil); got != row.GetAuthRefreshes {
-				t.Errorf("getAuth refreshes = %v, Pi = %v", got, row.GetAuthRefreshes)
-			}
-			if got := expiryModelRefreshRefreshes(t, stored); got != row.ModelRefreshRefreshes {
-				t.Errorf("model refresh refreshes = %v, Pi = %v", got, row.ModelRefreshRefreshes)
-			}
-			one := "1"
-			var old Credential
-			if err := stdjson.Unmarshal([]byte(expiryEntry(&one, "")), &old); err != nil {
-				t.Fatal(err)
-			}
-			minimum := 60_000.0
-			if got := expiryGetAuthError(t, old, row.Raw, &minimum); got != row.MinValidityError {
-				t.Errorf("min validity error = %v, Pi = %v", got, row.MinValidityError)
-			}
-		})
-	}
 }
 
 // jsonInt formats an int64 as a JSON number literal for the probe's refresh value.

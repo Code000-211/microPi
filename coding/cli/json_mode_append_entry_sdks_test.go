@@ -19,7 +19,10 @@ func TestJSONModePrintsEntryAppendedForEveryExtensionSDK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtures := filepath.Join(root, "test", "parity", "testdata", "robust-notes")
+	fixtures, err := filepath.Abs(filepath.Join("testdata", "robust-notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	binary := buildPigBinaryForSignalTest(t)
 	for _, sdk := range []string{"node", "go", "python", "rust", "lisp"} {
 		t.Run(sdk, func(t *testing.T) {

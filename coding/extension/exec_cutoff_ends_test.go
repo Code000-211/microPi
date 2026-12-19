@@ -114,3 +114,12 @@ func TestCutOffEndsAreTheOutcomesMeasuredForPi(t *testing.T) {
 		}
 	}
 }
+
+type execOutcome struct {
+	Stdout    string `json:"stdout,omitempty"`
+	Stderr    string `json:"stderr,omitempty"`
+	Code      int    `json:"code"`
+	Killed    bool   `json:"killed"`
+	Truncated bool   `json:"truncated"`
+	Thrown    string `json:"thrown,omitempty"`
+}

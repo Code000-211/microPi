@@ -5,9 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,25 +35,8 @@ func reportAcquisition(err error) string {
 	}
 }
 
-// proper-lockfile 4.1.2's lock hands every failed attempt to the retry module (lib/lockfile.js:231-240, `if (operation.retry(err)) return;`), and retry 0.13.1 retries any error until the retries run out, then rejects with mainError: the most frequent message, ties going to the later error (lib/retry_operation.js). Pi's MCP OAuth refresh lock, experimental server and session-worker locks and durable session lock all pass retries, so an EPERM from mkdir, which Windows returns while another process is still deleting a just-released lock directory, waits like ELOCKED. Each row runs Pi's pinned proper-lockfile first, then AcquireWithOptions on the same sequence of mkdir results.
+// The lock protocol hands every failed attempt to the retry module (lib/lockfile.js:231-240, `if (operation.retry(err)) return;`), and retry 0.13.1 retries any error until the retries run out, then rejects with mainError: the most frequent message, ties going to the later error (lib/retry_operation.js). Pi's MCP OAuth refresh lock, experimental server and session-worker locks and durable session lock all pass retries, so an EPERM from mkdir, which Windows returns while another process is still deleting a just-released lock directory, waits like ELOCKED. Each row runs AcquireWithOptions on the sequence of mkdir results.
 func TestAcquireWithOptionsRetriesEveryAttemptErrorUpstream(t *testing.T) {
-	const script = `
-const fs = require('fs');
-const [module, file, held, eperm, retries] = process.argv.slice(1);
-const lockfile = require(module);
-let calls = 0;
-const hooked = { ...fs, mkdir(p, callback) {
-  calls++;
-  if (calls > Number(held) && calls <= Number(held) + Number(eperm)) {
-    const err = Object.assign(new Error("EPERM: operation not permitted, mkdir '" + p + "'"), { code: 'EPERM', syscall: 'mkdir', path: p });
-    return process.nextTick(callback, err);
-  }
-  fs.mkdir(p, callback);
-} };
-const report = (err) => console.log(err ? (err.code === 'ELOCKED' ? 'code=ELOCKED' : 'message=' + err.message) : 'acquired');
-lockfile.lock(file, { realpath: false, fs: hooked, onCompromised() {}, retries: { retries: Number(retries), factor: 1, minTimeout: 1, maxTimeout: 1 } })
-  .then((release) => release().then(() => report()), report);
-`
 	eperm := epermMkdirError(t)
 	for _, test := range []struct {
 		name string
@@ -74,7 +55,7 @@ lockfile.lock(file, { realpath: false, fs: hooked, onCompromised() {}, retries: 
 			lockPath := func(path string) string { return path + ".lock" }
 			setup := func(path string) {
 				if test.held > 0 {
-					// A fresh directory: proper-lockfile stats it and reports ELOCKED.
+					// A fresh directory: the protocol stats it and reports ELOCKED.
 					if err := os.Mkdir(lockPath(path), 0o777); err != nil {
 						t.Fatal(err)
 					}
@@ -86,17 +67,6 @@ lockfile.lock(file, { realpath: false, fs: hooked, onCompromised() {}, retries: 
 						t.Fatal(err)
 					}
 				}
-			}
-
-			upstream := filepath.Join(t.TempDir(), "refresh")
-			setup(upstream)
-			out, err := exec.CommandContext(t.Context(), "node", "-e", script, properLockfileModule(t), upstream,
-				strconv.Itoa(test.held), strconv.Itoa(test.eperm), strconv.Itoa(test.retries)).CombinedOutput()
-			if err != nil {
-				t.Fatalf("node: %v\n%s", err, out)
-			}
-			if got, want := strings.TrimSpace(string(out)), strings.ReplaceAll(test.want, "%s", lockPath(upstream)); got != want {
-				t.Fatalf("proper-lockfile = %q, want %q", got, want)
 			}
 
 			path := filepath.Join(t.TempDir(), "refresh")
@@ -120,7 +90,7 @@ lockfile.lock(file, { realpath: false, fs: hooked, onCompromised() {}, retries: 
 				}
 			}
 			if got, want := reportAcquisition(err), strings.ReplaceAll(test.want, "%s", lockPath(path)); got != want {
-				t.Fatalf("AcquireWithOptions = %q, want proper-lockfile's %q", got, want)
+				t.Fatalf("AcquireWithOptions = %q, want %q", got, want)
 			}
 			if test.want == "acquired" {
 				if got := int(calls.Load()); got != test.eperm+1 {

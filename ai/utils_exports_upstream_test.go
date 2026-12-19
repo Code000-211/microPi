@@ -3,13 +3,9 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"github.com/MichaelKinsy/PiG/internal/lazyregexp"
 	"net/http"
-	"os"
 	"reflect"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -170,36 +166,6 @@ func TestFauxResponseFactoryReceivesTranscriptOptionsStateAndModel(t *testing.T)
 	result := models.CompleteSimple(t.Context(), faux.GetModel(), Context{Messages: []Message{UserMessage{Content: UserText("hi")}}}, StreamOptions{SessionID: "session-1"})
 	if gotMessages != 1 || gotSession != "session-1" || gotModel == nil || gotState == nil || result.StopReason != StopReasonStop || len(result.Content) != 1 {
 		t.Errorf("factory args: messages=%d session=%q model=%v state=%v result=%+v", gotMessages, gotSession, gotModel, gotState, result)
-	}
-}
-
-// packages/ai/src/utils/overflow.ts getOverflowPatterns: a copy of OVERFLOW_PATTERNS, in order, with the same sources (every upstream pattern is case-insensitive, compiled with JavaScript's /i folding as production does).
-func TestGetOverflowPatternsMatchesUpstreamList(t *testing.T) {
-	data, err := os.ReadFile("../.upstream/current/packages/ai/src/utils/overflow.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := regexp.MustCompile(`(?s)const OVERFLOW_PATTERNS = \[(.*?)\n\];`).FindStringSubmatch(string(data))
-	if block == nil {
-		t.Fatal("OVERFLOW_PATTERNS not found")
-	}
-	var want []string
-	for line := range strings.SplitSeq(block[1], "\n") {
-		if match := regexp.MustCompile(`^\s*/(.+)/i,`).FindStringSubmatch(line); match != nil {
-			want = append(want, lazyregexp.NewJSIgnoreCase(strings.ReplaceAll(match[1], `\s`, jsSpaceClass)).Regexp().String())
-		}
-	}
-	patterns := GetOverflowPatterns()
-	var got []string
-	for _, pattern := range patterns {
-		got = append(got, pattern.String())
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("patterns differ:\n got %q\nwant %q", got, want)
-	}
-	patterns[0] = nil
-	if GetOverflowPatterns()[0] == nil {
-		t.Error("GetOverflowPatterns returned the registry slice instead of a copy")
 	}
 }
 

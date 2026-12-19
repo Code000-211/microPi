@@ -263,6 +263,7 @@ type ToolDecl struct {
 type CommandDecl struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Group       string `json:"group,omitempty"`
 	// ArgumentCompletions reports that the command defines upstream
 	// getArgumentCompletions. The host asks for them with
 	// RequestCommandArgumentCompletions.

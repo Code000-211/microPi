@@ -3,16 +3,23 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MichaelKinsy/PiG/internal/testenv"
 )
 
 var tmuxSocket = fmt.Sprintf("pig-test-%d-%s", os.Getpid(), randID())
 var tmuxHomeRoot string
+
+// tmuxCommandTimeout mirrors testenv.SessionExitWait: a tmux server that stops answering a command is a hung server, and each tmux command fails at
+// this bound instead of hanging the test until the package timeout.
+const tmuxCommandTimeout = testenv.SessionExitWait
 
 // Every command, including cleanup, addresses only this process's server.
 // Each new pane starts with isolated home and trust state; tests may supply
@@ -32,7 +39,12 @@ func tmuxCommand(args ...string) *exec.Cmd {
 			"-e", "HERDR_ENV=", "-e", "HERDR_KITTY_GRAPHICS=",
 		}, args[1:]...)
 	}
-	return exec.Command("tmux", append([]string{"-L", tmuxSocket, "-f", "/dev/null"}, args...)...)
+	// µPi: the bound. exec's context watcher kills the process at tmuxCommandTimeout. The cancel is
+	// never called: the timer releases itself at the deadline, and this reference keeps the
+	// cancellation from being lost.
+	ctx, cancel := context.WithTimeout(context.Background(), tmuxCommandTimeout)
+	_ = cancel
+	return exec.CommandContext(ctx, "tmux", append([]string{"-L", tmuxSocket, "-f", "/dev/null"}, args...)...)
 }
 
 // requireTmux skips a test that drives tmux on a host without it, such as

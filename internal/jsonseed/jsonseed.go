@@ -4,10 +4,14 @@ package jsonseed
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/MichaelKinsy/PiG/internal/jsstring"
 )
 
 // Documents returns JSON texts, valid and not, covering duplicate members, nesting, escapes, invalid UTF-8, whitespace, truncation and
@@ -110,5 +114,29 @@ func Bench(b *testing.B, doc []byte, old, new func([]byte)) {
 				c.read(doc)
 			}
 		})
+	}
+}
+
+// SkipJSKeys skips the test when an object name in data is one that encoding/json v1 and Token.String() read differently from JSON.parse: an
+// escaped surrogate or ill-formed UTF-8 in a name. The ordered-object readers key a repeated name on the JavaScript key (jsonopts.ReadName),
+// so on such a document they differ from the v1 walkers they replaced on purpose. Every other document, including ill-formed UTF-8 in a
+// value, still compares.
+func SkipJSKeys(t *testing.T, data []byte) {
+	t.Helper()
+	d := jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	for {
+		if k, n := d.StackIndex(d.StackDepth()); k == '{' && n%2 == 0 && d.PeekKind() == '"' {
+			raw, err := d.ReadValue()
+			if err != nil {
+				return
+			}
+			if !utf8.Valid(raw) || jsstring.HasSurrogateEscape(raw) {
+				t.Skip("a name with a surrogate escape or ill-formed UTF-8: the reader keys on the JavaScript key, as JSON.parse does, and v1 did not")
+			}
+			continue
+		}
+		if _, err := d.ReadToken(); err != nil {
+			return
+		}
 	}
 }

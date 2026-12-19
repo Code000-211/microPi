@@ -237,19 +237,13 @@ Use a Piglet when the extension belongs to a named agent application. [Your firs
 
 ## Verify a source checkout
 
-Prepare the exact Pi comparator and source mirror:
-
-```bash
-make upstream-mirror
-```
-
 Run the primary gate:
 
 ```bash
 make check
 ```
 
-Use the toolchain versions declared by the repository. A green build does not replace parity review, vulnerability review, artifact inventory, or release authorization.
+Use the toolchain versions declared by the repository. A green build does not replace vulnerability review, artifact inventory, or release authorization.
 
 ## Choose how to customize PiG
 

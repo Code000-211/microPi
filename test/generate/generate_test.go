@@ -8,46 +8,44 @@ import (
 	"testing"
 )
 
-// Run the actual Make recipe against a tiny generator fixture. This checks failure status and the contributor's repair command without changing the tree.
-func TestGoDriftGateNamesRepairCommand(t *testing.T) {
-	// Git for Windows ships bash without make.
-	if _, err := exec.LookPath("make"); err != nil {
-		t.Skipf("make is not on PATH; the test runs the interface-go-drift recipe of automation/make/parity.mk: %v", err)
+// Run the actual drift gate against a tiny fixture. This checks the failure status and the contributor's repair
+// command without changing the tree. The gate is automation/ci/check-generated.sh: `make generate`'s generated-file
+// comparisons call it with the generated path, the committed path and the target that regenerates the file, and its
+// failure must name that target.
+func TestGeneratedFileGateNamesRepairCommand(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skipf("sh is not on PATH; the test runs the check-generated.sh drift gate: %v", err)
 	}
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := t.TempDir()
-	put := func(name, body string, mode os.FileMode) {
-		t.Helper()
-		path := filepath.Join(fixture, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put("bin/go", "#!/bin/sh\nprintf 'fresh\\n' > \"$4\"\n", 0o700)
-	comparator := filepath.Join(root, "automation/ci/check-generated.sh")
-	data, err := os.ReadFile(comparator)
-	if err != nil {
+	script := filepath.Join(root, "automation/ci/check-generated.sh")
+	if _, err := os.Stat(script); err != nil {
 		t.Fatal(err)
 	}
-	put("automation/ci/check-generated.sh", string(data), 0o700)
+	fixture := t.TempDir()
+	const target = "example-target"
 	for _, state := range []string{"stale", "fresh", "missing"} {
 		t.Run(state, func(t *testing.T) {
-			if state == "missing" {
-				if err := os.Remove(filepath.Join(fixture, "test/parity/interfaces/pig-go.json")); err != nil {
+			generated := filepath.Join(fixture, state+"-generated.txt")
+			committed := filepath.Join(fixture, state+"-committed.txt")
+			if err := os.WriteFile(committed, []byte("fresh\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			switch state {
+			case "fresh":
+				if err := os.WriteFile(generated, []byte("fresh\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				put("test/parity/interfaces/pig-go.json", state+"\n", 0o600)
+			case "stale":
+				if err := os.WriteFile(generated, []byte("stale\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "missing":
+				// No generated file at all: the gate must fail, not pass vacuously.
 			}
-			cmd := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-f", filepath.Join(root, "automation/make/parity.mk"), "interface-go-drift", "MKTEMP=mktemp "+filepath.Join(fixture, "generated.XXXXXXXX"))
-			cmd.Dir = fixture
-			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(fixture, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd := exec.CommandContext(t.Context(), "sh", script, generated, committed, target)
 			output, err := cmd.CombinedOutput()
 			if state == "fresh" {
 				if err != nil {
@@ -56,9 +54,9 @@ func TestGoDriftGateNamesRepairCommand(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatal("stale inventory passed")
+				t.Fatalf("%s artifact passed the gate", state)
 			}
-			for _, want := range []string{"run: make generate", "make interface-go", "test/parity/interfaces/pig-go.json"} {
+			for _, want := range []string{"run: make generate", "make " + target, committed} {
 				if !strings.Contains(string(output), want) {
 					t.Errorf("missing %q in failure:\n%s", want, output)
 				}

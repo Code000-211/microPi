@@ -982,6 +982,7 @@ func (c *Controller) updateTaskStatus(taskID, status, notes string) {
 func registerTeamworkCommand(pi extension.API) {
 	pi.RegisterCommand("teamwork", extension.CommandOptions{
 		Description: "3-tier multi-agent team orchestration: Sentinel -> Orchestrator -> Workers (/teamwork [objective|status|stop])",
+		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -1037,7 +1038,7 @@ func registerTeamworkCommand(pi extension.API) {
 			if skipInterview {
 				skipNote = " ([skip-interview] active: do not ask clarifying questions)"
 			}
-			pi.SendUserMessage(fmt.Sprintf("Teamwork started for objective: %s%s\nOrchestrator %s has been launched on the Hub with the shared task board. Acknowledge to the user concisely and await Orchestrator reports over the Hub.", trimmed, skipNote, orchID), nil)
+			pi.SendUserMessage(fmt.Sprintf("Teamwork started for objective: %s%s\nOrchestrator %s has been launched on the Hub with the shared task board. Acknowledge to the user concisely and await Orchestrator reports over the Hub.", trimmed, skipNote, orchID), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 			return nil
 		},
 	})

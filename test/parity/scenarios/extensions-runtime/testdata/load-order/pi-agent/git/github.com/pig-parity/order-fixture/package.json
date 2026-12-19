@@ -1,7 +1,0 @@
-{
-  "name": "order-fixture",
-  "pi": {
-    "extensions": ["./extensions"],
-    "prompts": ["./prompts"]
-  }
-}

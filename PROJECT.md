@@ -3,7 +3,7 @@
 ## Architecture
 Port `microPi` (`µPi`, CLI `upi`) from `Pi-Bolt` (patched Bun + WebKit/JSC AOT) to `PiG` (`https://github.com/MichaelKinsy/PiG`, Go 1.27.4, `CGO_ENABLED=0` static binary).
 
-- **Foundation**: `PiG` (`0.8.0+1.6.0`, upstream Pi `v1.6.0` parity) provides the static Go binary, `agent/`, `ai/`, `coding/`, `tui/`, `env/`, `mcp/`, `codemode/`, `chord/`, `durable/`, `schema/`, `telemetry/`, `internal/codingagent/`, `extensions/sdk*`, and `piglets/`.
+- **Foundation**: `PiG` (`0.8.0+1.6.0`, built from upstream Pi `v1.6.0`) provides the static Go binary, `agent/`, `ai/`, `coding/`, `tui/`, `env/`, `mcp/`, `codemode/`, `chord/`, `durable/`, `schema/`, `telemetry/`, `internal/codingagent/`, `extensions/sdk*`, and `piglets/`.
 - **microPi Product Layer**: Ported into Go (`internal/docsearch/`, `internal/codingagent/`, `cmd/upi/`, `ai/`) on top of PiG, preserving `upi` branding (`~/.micropi`, `MICROPI_*`) and all microPi agentic speed/cost features without Pi-Bolt AOT or Node/Bun runtime requirements.
 - **Migration Strategy**: Keep reference TypeScript/Rust `packages/` readable during M1–M5 (Go tooling ignores non-Go directories), then remove Pi-Bolt and obsolete TypeScript files in M6.
 

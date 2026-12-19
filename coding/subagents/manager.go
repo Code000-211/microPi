@@ -366,7 +366,7 @@ func (m *Manager) tryCloseOnIdle(inst *subagentInstance) bool {
 	}
 	inst.running = false
 	inst.closed = true
-	delete(m.instances, inst.id)
+	// Keep inst.id in m.instances until runLoop's defer completes cleanup so Manager.Dispose waits for it.
 	return true
 }
 

@@ -1,6 +1,7 @@
 package configschema
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -168,4 +169,10 @@ func TestPartialModelCostSchemaIsModelCostWithoutRequired(t *testing.T) {
 	if _, ok := full.get("required"); !ok {
 		t.Error("ModelCostSchema lost its required list: PartialModelCostSchema must not change it")
 	}
+}
+
+func schemaText(s *Schema) string {
+	var buf bytes.Buffer
+	marshal(s, "", &buf)
+	return buf.String()
 }

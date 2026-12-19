@@ -16,7 +16,7 @@ Start here, choose one row, and read that focused document completely. Do not lo
 | piglet schema, CLI, artifacts, records, or component closure | [Ecosystem ontology](piglet-resource-ontology.md) | [Piglet design](pig-piglet-spec.md), then [Extension runtime cells](extension-runtime-cells.md) |
 | package structure, manifests, discovery, or member identity | [Package structure](pig-package-spec.md) | [Marketplace boundary](pig-plugin-marketplace-spec.md) |
 | package/install/marketplace vocabulary | [Marketplace boundary](pig-plugin-marketplace-spec.md) | [Package structure](pig-package-spec.md) |
-| exact Pi behavior, TypeScript/JavaScript semantics, Go representation, interfaces, or performance proof | [TypeScript-to-Go porting](typescript-to-go-porting.md) | `AGENTS.md`, then the owning parity family and upstream source |
+| exact Pi behavior, TypeScript/JavaScript semantics, Go representation, interfaces, or performance proof | [TypeScript-to-Go porting](typescript-to-go-porting.md) | `AGENTS.md`, then the upstream source |
 | Go toolchain pins, build flags, allocation gates, or TinyGo costs in Durable | [Go practices for performance work](performance/go-practices.md) | [TypeScript-to-Go porting](typescript-to-go-porting.md) |
 | extension source forms and discovery | [Extensions](extensions.md) | [Extension authoring](extension-authoring.md) |
 | public extension host APIs or an SDK | [Extension API parity](extension-api-parity.md) | [Extension authoring](extension-authoring.md) |
@@ -57,8 +57,7 @@ The maintainer and user information architectures preserve these entities while 
 
 - Public user documentation: `site/docs/`.
 - Embedded binary and agent reference: `../internal/pigdocs/content/`.
-- Upstream Pi behavior: `.upstream/pin` (the pinned Pi release, see [upstream pin](parity/upstream-pin.md)), `.upstream/current/`, and `docs/parity/PORT_MAP.md`.
-- Intentional behavioral differences: `docs/parity/DIVERGENCES.md`.
+- The Pi fidelity contract was retired on 2026-12-17: the pin, the upstream mirror, the port map and the divergence ledger that documented upstream Pi behavior are gone.
 - Pig-only additions: `docs/additive-features.md`.
 - Extension protocol: `coding/extension/host/subprocess/protocol.go` and the conformance suite.
 - Piglet/Package/artifact ontology: `piglet-resource-ontology.md`.

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: automation/ci/build-ci-image.sh <go|parity>" >&2
+  echo "usage: automation/ci/build-ci-image.sh <go>" >&2
   echo "  RESOLVE_APK_LOCK=1   write the package index's current versions of the locked packages to the image's packages.lock, build nothing" >&2
   echo "  VERIFY_IMAGE_REF=<ref>  skip the build and run the tool-version checks against this existing image (a published image by digest)" >&2
   exit 2
@@ -15,7 +15,6 @@ shift || true
 
 case "$image" in
   go) image_dir=ci-go ;;
-  parity) image_dir=ci-parity ;;
   *) usage ;;
 esac
 
@@ -87,14 +86,6 @@ build_image() {
           --build-context "pig-ci-go-base=oci-layout://$CI_BASE_DIR/go"
         )
         ;;
-      parity)
-        build_args+=(
-          --build-arg GO_BUILDER=pig-ci-go-builder
-          --build-arg WOLFI_BASE=pig-ci-wolfi-base
-          --build-context "pig-ci-go-builder=oci-layout://$CI_BASE_DIR/go-builder"
-          --build-context "pig-ci-wolfi-base=oci-layout://$CI_BASE_DIR/wolfi"
-        )
-        ;;
     esac
 
     docker buildx create \
@@ -144,25 +135,6 @@ case "$image" in
       test "$(go env GOVERSION)" = "$1"
       git --version
     ' -- "$go_version"
-    ;;
-  parity)
-    node_version="$(tr -d '\r\n' < "$root/.node-version")"
-    npm_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["dependencies"]["npm"])' "$root/automation/images/npm-runtime/package.json")"
-    rust_version="$(awk '$1 == "RUST_VERSION:" { print $2; exit }' "$root/.github/workflows/ci.yml")"
-    pi_version="$(python3 "$root/automation/pin/pin.py" get package_version)"
-    python_version="$(awk -F= '/^python-[0-9]+\.[0-9]+=/ { sub(/^python-/, "", $1); print $1; exit }' "$root/automation/images/ci-parity/packages.lock")"
-    for pin in "$node_version" "$npm_version" "$rust_version" "$pi_version" "$python_version"; do
-      [ -n "$pin" ] || { echo "missing parity toolchain pin" >&2; exit 2; }
-    done
-    docker run --rm --platform "$platform" "$ref" bash -euo pipefail -c '
-      test "$(go env GOVERSION)" = "$1"
-      test "$(node --version)" = "v$2"
-      test "$(npm --version)" = "$3"
-      test "$(rustc --version | cut -d" " -f2)" = "$4"
-      test "$(pi --version)" = "$5"
-      python3 -c '"'"'import sys; assert ".".join(map(str, sys.version_info[:2])) == sys.argv[1]'"'"' "$6"
-      tmux -V
-    ' -- "$go_version" "$node_version" "$npm_version" "$rust_version" "$pi_version" "$python_version"
     ;;
 esac
 

@@ -12,7 +12,7 @@ Read more: [Overview](/docs/latest/)
 
 ## PiG
 
-PiG is the Go implementation in this repository. The executable is `pig`. PiG follows the exact Pi build pinned in `.upstream/pin` (a release tag, or a pinned commit).
+PiG is the Go implementation in this repository. The executable is `pig`. PiG follows the exact Pi build its `internal/coding/pigversion` pins (the pin file `.upstream/pin` was retired with the parity machinery).
 
 Where you meet it: The `pig` executable and every page of this documentation.
 
@@ -90,21 +90,11 @@ Where you meet it: The curated Piglet that ships in `piglets/standard/`. You sel
 
 Read more: [Piglets](/docs/latest/piglets)
 
-## Pig Porter
-
-Pig Porter is the local interactive and headless workbench for upstream-first parity work. It is a Piglet Resource in this repository. It does not define PiG product behavior.
-
-Where you meet it: A maintainer workbench in `piglets/porter/`. You do not need it to use PiG.
-
-Read more: [Pig Porter README](https://github.com/MichaelKinsy/PiG/blob/main/piglets/porter/README.md)
-
 ## Divergence
 
-A divergence is an intentional user-visible or interoperability difference from the pinned Pi behavior. `docs/parity/DIVERGENCES.md` records each approved divergence. Language mechanics and implementation details that do not change observable behavior are not divergences.
+A divergence is an intentional user-visible or interoperability difference from the pinned Pi behavior. The Divergences page records each approved divergence. Language mechanics and implementation details that do not change observable behavior are not divergences.
 
 Where you meet it: The "Differs from Pi" boxes and the numbered D entries.
-
-Read more: [Divergences](https://github.com/MichaelKinsy/PiG/blob/main/docs/parity/DIVERGENCES.md)
 
 ## Evidence
 

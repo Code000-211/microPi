@@ -58,8 +58,8 @@ func (t *orderableScriptTool) ReserveMutationOrder(args json.RawMessage) (*Mutat
 // registration step) runs in call order before any call's async work
 // begins. Without this, admission order would depend on which goroutine
 // happens to reach the queue first, which is exactly the bug
-// test/parity/scenarios/tools/10-print-batched-file-mutation.toml caught: a
-// batched write-then-edit on one file could apply out of order.
+// the parity scenario suite caught: a batched write-then-edit on one file
+// could apply out of order.
 func TestParallelDispatchReservesMutationOrderInSourceOrder(t *testing.T) {
 	ids := []string{"call-1", "call-2", "call-3"}
 	var log orderLog

@@ -1,33 +1,6 @@
 ;;;; SPDX-License-Identifier: MIT
-;;;; The pi-coding-agent helpers. The Pi vectors (test/parity/sdk-vectors/pi-coding-agent/<export>.json) are what the pinned package's own functions
-;;;; return; every case of every file is run. Host-served helpers run against a fake host that answers the call the SDK makes.
+;;;; The pi-coding-agent helpers. Host-served helpers run against a fake host that answers the call the SDK makes.
 (in-package #:pig-tests)
-
-(defparameter *ct-vectors* "test/parity/sdk-vectors/pi-coding-agent/")
-
-(defun ct-cases (export)
-  (let ((cases (pig:jget (pig:from-json (read-text-file (repo-path (format nil "~A~A.json" *ct-vectors* export)))) "cases")))
-    (check (plusp (length cases)) export)
-    cases))
-
-(defun ct-undefined-p (value) (and (hash-table-p value) (equal (pig:jget value "$") "undefined")))
-
-(defun ct-arg (case index)
-  "Argument INDEX of the vector CASE, NIL when absent or Pi's undefined."
-  (let* ((args (pig:jget case "args")) (value (and (< index (length args)) (aref args index))))
-    (if (ct-undefined-p value) nil value)))
-
-(defun ct-equal (a b)
-  "JSON equality: strings by case, numbers by value, objects by members."
-  (cond ((and (hash-table-p a) (hash-table-p b))
-         (and (= (hash-table-count a) (hash-table-count b))
-              (loop for k being the hash-keys of a using (hash-value v)
-                    always (multiple-value-bind (w found) (gethash k b) (and found (ct-equal v w))))))
-        ((and (stringp a) (stringp b)) (string= a b))
-        ((and (realp a) (realp b)) (= a b))
-        ((and (vectorp a) (vectorp b) (not (stringp a)) (not (stringp b)))
-         (and (= (length a) (length b)) (every #'ct-equal a b)))
-        (t (eql a b))))
 
 (defmacro check-json (expected actual &optional message)
   `(let ((e ,expected) (a ,actual))
@@ -131,17 +104,6 @@
                        (pig:truncation-result-last-line-partial r) (pig:truncation-result-truncated-by r))))
   (check-equal "... [truncated]" (pig:truncate-line "abcdef" -2))
   (check-equal "... [truncated]" (pig:truncate-line "ab" -5)))
-
-(deftest truncate-to-visual-lines-matches-pi
-  (dolist (case (coerce (ct-cases "truncateToVisualLines") 'list))
-    (let* ((padding (ct-arg case 3)) (keep (ct-arg case 4))
-           (got (pig:truncate-to-visual-lines (ct-arg case 0) (ct-arg case 1) (ct-arg case 2)
-                                              :padding-x (or padding 0) :keep (or keep "end")))
-           (want (pig:jget case "result")))
-      (check-json (pig:jget want "visualLines") (pig:visual-truncate-result-visual-lines got) (pig:jget case "name"))
-      (check-equal (pig:jget want "skippedCount") (pig:visual-truncate-result-skipped-count got) (pig:jget case "name")))))
-
-;;; ---------------------------------------------------------------- compaction
 
 (deftest compaction-defaults-and-usage
   (let ((d pig:*default-compaction-settings*))
@@ -273,35 +235,6 @@ C
                          "\"[Assistant tool calls]: t(0=\\\"\\\\ud83d\\\", 1=\\\"\\\\ud83d\\\", 2=\\\"\\\\ude00\\\")\""))
         do (check-equal (json-of want) (pig:serialize-conversation (vector (json-of message))))))
 
-(deftest session-entries-become-context-messages
-  (with-answering-host ((lambda (method args)
-                          (check-equal "date.parse" method)
-                          (pig:obj "ms" (let ((text (pig:jget args "text")))
-                                          (cond ((string= text "2026-01-02") 1767312000000)
-                                                ((string= text "Jan 2, 2026 10:00:00 GMT+0200") 1767340800000)
-                                                (t :null))))))
-    (dolist (case (coerce (ct-cases "sessionEntryToContextMessages") 'list))
-      (let ((name (pig:jget case "name")))
-        (check-json (pig:jget case "result") (pig:session-entry-to-context-messages (aref (pig:jget case "args") 0)) name)))
-    ;; the ISO form toISOString writes is parsed here: only the three other forms reached the host
-    (check-equal '("not a date" "2026-01-02" "Jan 2, 2026 10:00:00 GMT+0200")
-                 (mapcar (lambda (args) (pig:jget args "text")) (ct-calls "date.parse")))))
-
-(deftest build-session-context-matches-pi
-  (dolist (case (coerce (ct-cases "buildSessionContext") 'list))
-    (let* ((name (pig:jget case "name")) (args (pig:jget case "args"))
-           (leaf (if (> (length args) 1) (let ((v (aref args 1))) (if (eq v :null) nil v)) pig:+session-leaf-last+))
-           (by-id (and (> (length args) 2)
-                       (let ((index (make-hash-table :test 'equal)))
-                         (loop for pair across (aref args 2) do (setf (gethash (aref pair 0) index) (aref pair 1)))
-                         index)))
-           (throws (pig:jget case "throws")))
-      (if throws
-          (check-equal throws (handler-case (progn (pig:build-session-context (aref args 0) :leaf-id leaf :by-id by-id) "no error")
-                                (pig:js-type-error (e) (pig:js-type-error-message e)))
-                       name)
-          (check-json (pig:jget case "result") (pig:build-session-context (aref args 0) :leaf-id leaf :by-id by-id) name)))))
-
 (deftest branch-summary-helpers
   (let* ((entries (json-of "[{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hello\"}},
                              {\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"assistant\",\"content\":[
@@ -389,18 +322,6 @@ C
     (check-equal "[Image: original 1x1, displayed at 0x1. Multiply coordinates by Infinity to map to original image.]" (note 1 1 0 1 t))
     (check-equal "[Image: original 0x1, displayed at 0x1. Multiply coordinates by NaN to map to original image.]" (note 0 1 0 1 t))))
 
-(deftest stored-credential-matches-pi
-  (let ((dir (format nil "/tmp/pig-coding-~D-~D/" (sb-posix:getpid) (random 1000000))))
-    (ensure-directories-exist dir)
-    (dolist (case (coerce (ct-cases "readStoredCredential") 'list))
-      (let ((path (format nil "~Aauth-~A.json" dir (random 1000000))) (content (ct-arg case 1)))
-        (when content
-          (with-open-file (out path :direction :output :external-format :utf-8 :if-exists :supersede) (write-string content out)))
-        (let ((got (pig:read-stored-credential (ct-arg case 0) path)))
-          (check-json (pig:jget (pig:jget case "result") "credential") (or got :null) (pig:jget case "name")))
-        (ignore-errors (delete-file path))))
-    (ignore-errors (sb-ext:delete-directory dir :recursive t))))
-
 ;;; ---------------------------------------------------------------- helpers the host answers
 
 (deftest parse-date-answers-the-iso-form-without-the-host
@@ -426,25 +347,18 @@ C
     (check-equal "---\nz: 1\n---\ntext" (pig:jget (first (ct-calls "frontmatter.parse")) "content"))))
 
 (deftest diff-helpers-pass-their-arguments-and-decode-the-answer
-  (let ((patches (ct-cases "generateUnifiedPatch")) (diffs (ct-cases "generateDiffString")))
-    (with-answering-host ((lambda (method args)
-                            (cond ((string= method "diff.patch") (pig:obj "patch" (format nil "patch:~A:~A:~A:~A" (pig:jget args "path") (pig:jget args "oldContent") (pig:jget args "newContent") (pig:jget args "contextLines"))))
-                                  (t (pig:obj "diff" (format nil "diff:~A:~A:~A" (pig:jget args "oldContent") (pig:jget args "newContent") (pig:jget args "contextLines"))
-                                              "firstChangedLine" 7)))))
-      (loop for case across patches
-            do (let ((args (pig:jget case "args")))
-                 (check-equal (format nil "patch:~A:~A:~A:~A" (aref args 0) (aref args 1) (aref args 2) (if (> (length args) 3) (aref args 3) nil))
-                              (pig:generate-unified-patch (aref args 0) (aref args 1) (aref args 2) (and (> (length args) 3) (aref args 3))) (pig:jget case "name"))))
-      (loop for case across diffs
-            do (let* ((args (pig:jget case "args"))
-                      (got (pig:generate-diff-string (aref args 0) (aref args 1) (and (> (length args) 2) (aref args 2)))))
-                 (check-equal (format nil "diff:~A:~A:~A" (aref args 0) (aref args 1) (if (> (length args) 2) (aref args 2) nil)) (pig:diff-string-diff got) (pig:jget case "name"))
-                 (check-equal 7 (pig:diff-string-first-changed-line got))))
-      ;; contextLines is omitted when not given
-      (pig:generate-diff-string "a" "b")
-      (check (not (nth-value 1 (gethash "contextLines" (car (last (ct-calls "diff.string"))))))))
-    (with-answering-host ((lambda (method args) (declare (ignore method args)) (pig:obj "diff" "" )))
-      (check-equal nil (pig:diff-string-first-changed-line (pig:generate-diff-string "a" "a"))))))
+  (with-answering-host ((lambda (method args)
+                          (check-equal "diff.string" method)
+                          (pig:obj "diff" (format nil "diff:~A:~A:~A" (pig:jget args "oldContent") (pig:jget args "newContent") (pig:jget args "contextLines"))
+                                   "firstChangedLine" 7)))
+    (let ((got (pig:generate-diff-string "a" "b" 3)))
+      (check-equal "diff:a:b:3" (pig:diff-string-diff got))
+      (check-equal 7 (pig:diff-string-first-changed-line got)))
+    ;; contextLines is omitted when not given
+    (pig:generate-diff-string "a" "b")
+    (check (not (nth-value 1 (gethash "contextLines" (car (last (ct-calls "diff.string"))))))))
+  (with-answering-host ((lambda (method args) (declare (ignore method args)) (pig:obj "diff" "" )))
+    (check-equal nil (pig:diff-string-first-changed-line (pig:generate-diff-string "a" "a")))))
 
 (deftest clipboard-and-images-reach-the-host
   (with-answering-host ((lambda (method args)
@@ -468,11 +382,7 @@ C
                          (pig:resized-image-height resized) (pig:resized-image-was-resized resized) (pig:resized-image-data resized)
                          (pig:resized-image-mime-type resized))))
     (pig:resize-image (coerce '(1) '(simple-array (unsigned-byte 8) (*))) "image/png")
-    (check (not (nth-value 1 (gethash "options" (car (last (ct-calls "image.resize")))))))
-    ;; the converted and resized vectors' inputs reach the host as given
-    (loop for case across (ct-cases "convertToPng")
-          do (pig:convert-to-png (aref (pig:jget case "args") 0) (aref (pig:jget case "args") 1))
-             (check-equal (aref (pig:jget case "args") 0) (pig:jget (car (last (ct-calls "image.convertToPng"))) "data") (pig:jget case "name")))))
+    (check (not (nth-value 1 (gethash "options" (car (last (ct-calls "image.resize")))))))))
 
 (deftest file-mutation-queue-takes-and-returns-its-turn
   (let ((order '()))

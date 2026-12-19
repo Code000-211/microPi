@@ -15,7 +15,7 @@ import (
 // (:2195), which marks the Session busy (:1944) without a check: both answer "started" (:1960), the second's agent.prompt throws (:1969), its
 // error is dropped and an agent_settled is emitted for it (:1986). TestRPCPromptsWrittenInOneChunkDivergeFromPi records Pi's side.
 func TestRPCPromptsOfOneBatchAnswerInRequestOrder(t *testing.T) {
-	source, err := os.ReadFile("../../test/parity/scenarios/rpc/testdata/session/sessions/source.jsonl")
+	source, err := os.ReadFile("testdata/source.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

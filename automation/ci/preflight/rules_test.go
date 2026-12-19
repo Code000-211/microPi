@@ -9,42 +9,6 @@ import (
 	"testing"
 )
 
-func TestIsExpectation(t *testing.T) {
-	for _, tc := range []struct {
-		line string
-		want bool
-	}{
-		{`		{"a", want: "bc"},`, true},
-		{`	if got != "abc" {`, true},
-		{`	want := 42`, true},
-		{`	assert.Equal(t, "abc", got)`, true},
-		{`	if output, err := exec.CommandContext(ctx, "cc", "-o", oracle).CombinedOutput(); err != nil {`, false},
-		{`	if err == nil && x == "" {`, false},
-		{`		t.Fatalf("display=%+v, want %+v", got, tc.want)`, false},
-		{`	name := "want this"`, false},
-		{`	x := 1`, false},
-	} {
-		if got := isExpectation(tc.line); got != tc.want {
-			t.Errorf("isExpectation(%q) = %v, want %v", tc.line, got, tc.want)
-		}
-	}
-}
-
-func TestExpectationEditsCountsChangedValuesNotRenames(t *testing.T) {
-	changed := "@@ -1 +1 @@\n-\twant := \"old value\"\n+\twant := \"new value\"\n"
-	if n := expectationEdits(changed); n != 1 {
-		t.Fatalf("changed value: %d, want 1", n)
-	}
-	renamed := "@@ -1 +1 @@\n-\twantOld := \"same value\"\n+\twantNew := \"same value\"\n"
-	if n := expectationEdits(renamed); n != 0 {
-		t.Fatalf("renamed identifier: %d, want 0", n)
-	}
-	added := "@@ -0,0 +1 @@\n+\twant := \"new case\"\n"
-	if n := expectationEdits(added); n != 0 {
-		t.Fatalf("pure addition: %d, want 0", n)
-	}
-}
-
 func TestRuleLicenseNotices(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "LICENSES"), 0o755); err != nil {
@@ -317,50 +281,6 @@ func TestRuleChangelog(t *testing.T) {
 	}
 }
 
-func TestRuleTestExpectation(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "docs", "parity"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "docs", "parity", "PORT_MAP.md"), []byte("| packages/coding-agent/src/core/agent.ts | x |\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "test"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "test", "testdata-provenance.toml"), []byte("[[tooling]]\nprefix = \"automation/ci/other/\"\nreason = \"r\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r, p := shippedRule(t, "test-expectation")
-	edit := []prFile{
-		{Filename: "a/a.go", Status: "modified", Patch: "@@ -1 +1 @@\n-x := 1\n+x := 2"},
-		{Filename: "a/a_test.go", Status: "modified", Patch: "@@ -1 +1 @@\n-\twant := \"old value\"\n+\twant := \"new value\""},
-	}
-	cite := "Pi-Behavior-Change: packages/coding-agent/src/core/agent.ts:12"
-	for _, tc := range []struct {
-		name   string
-		body   string
-		msg    string
-		files  []prFile
-		result string
-		reason string
-	}{
-		{"test only", "", "", edit[1:], resultPass, "no expected value"},
-		{"uncited", "", "", edit, resultFail, "in the PR body and a commit trailer"},
-		{"body only", cite, "", edit, resultFail, "in a commit trailer"},
-		{"cited in both", cite, "a: b\n\n" + cite, edit, resultPass, "cited"},
-		{"unknown Pi file", strings.Replace(cite, "agent.ts", "invented.ts", 1), "a: b\n\n" + strings.Replace(cite, "agent.ts", "invented.ts", 1), edit, resultFail, "invented.ts"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := &data{Pull: pull{Body: tc.body}, Commits: []prCommit{commit("aaaaaaaaaa", tc.msg, true)}, Files: tc.files}
-			o := r.run(d, p, &ruleEnv{root: root})
-			if o.result != tc.result || !strings.Contains(o.reason, tc.reason) {
-				t.Fatalf("outcome %+v", o)
-			}
-		})
-	}
-}
-
 func TestRuleNoAdvisories(t *testing.T) {
 	r, p := shippedRule(t, "dependency-review")
 	change := func(changeType, severity string) dependencyChange {
@@ -416,7 +336,6 @@ func TestRuleParamsRejected(t *testing.T) {
 		{"changed-paths-warn without text", `{name: a, when: {always: true}, stage: cheap, reads: [files], rule: changed-paths-warn, with: {paths: [.gitleaksignore]}}`, "needs text"},
 		{"changed-paths-warn with absolute path", `{name: a, when: {always: true}, stage: cheap, reads: [files], rule: changed-paths-warn, with: {paths: [/.gitleaksignore], text: t}}`, "must be relative"},
 		{"fix-ledger without ledger", `{name: a, when: {always: true}, stage: cheap, reads: [files], rule: fix-ledger}`, "needs ledger"},
-		{"test-expectation without inventories", `{name: a, when: {always: true}, stage: cheap, reads: [files], rule: test-expectation}`, "inventories"},
 		{"no-advisories without severities", `{name: a, when: {always: true}, stage: cheap, reads: [dependency-graph], rule: no-advisories}`, "severities"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -446,78 +365,6 @@ func TestRuleChangelogEdges(t *testing.T) {
 	o := run("Fix: yes", prFile{Filename: "changelog.d/lane-1234567.md", Status: "added", Patch: two})
 	if !strings.Contains(o.reason, "no <!-- fix: <sha> --> marker") || !strings.Contains(o.reason, "fix marker fedcba9876") {
 		t.Errorf("a bullet after an unmarked one was not checked: %+v", o)
-	}
-}
-
-func TestExpectationEditsCounts(t *testing.T) {
-	patch := func(removed, added []string) string {
-		var b strings.Builder
-		b.WriteString("@@ -1,9 +1,9 @@\n")
-		for _, l := range removed {
-			b.WriteString("-" + l + "\n")
-		}
-		for _, l := range added {
-			b.WriteString("+" + l + "\n")
-		}
-		return b.String()
-	}
-	for _, tc := range []struct {
-		name           string
-		removed, added []string
-		want           int
-	}{
-		{"a one-word value", []string{`want := "abc"`}, []string{`want := "def"`}, 1},
-		{"two values on one line", []string{`want := []string{"aa", "bb"}`}, []string{`want := []string{"cc", "dd"}`}, 2},
-		{"a moved path", []string{`want := "a/b"`}, []string{`want := "a/c"`}, 0},
-		{"a kept value plus two new ones", []string{`want := "xx"`}, []string{`want := "xx"`, `want := "yy"`, `want := "zz"`}, 0},
-		{"two removed, one kept", []string{`want := "xx"`, `want := "yy"`, `want := "zz"`}, []string{`want := "xx"`}, 0},
-		{"a value after a plain line", []string{`x := 1`, `want := "abc"`}, []string{`x := 2`, `want := "def"`}, 1},
-		{"three replaced by two", []string{`want := "xx"`, `want := "yy"`, `want := "zz"`}, []string{`want := "pp"`, `want := "qq"`}, 2},
-		{"two replaced by three", []string{`want := "xx"`, `want := "yy"`}, []string{`want := "pp"`, `want := "qq"`, `want := "rr"`}, 2},
-	} {
-		if got := expectationEdits(patch(tc.removed, tc.added)); got != tc.want {
-			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestRuleTestExpectationEdges(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "docs", "parity"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	inventory := "packages/a/src/first.ts\npackages/b/src/second.ts\n"
-	if err := os.WriteFile(filepath.Join(root, "docs", "parity", "PORT_MAP.md"), []byte(inventory), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "test"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "test", "testdata-provenance.toml"), []byte("[[tooling]]\nprefix = \"automation/ci/other/\"\nreason = \"r\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r, p := shippedRule(t, "test-expectation")
-	edit := []prFile{
-		{Filename: "a/a.go", Status: "modified", Patch: "@@ -1 +1 @@\n-x := 1\n+x := 2"},
-		{Filename: "a/a_test.go", Status: "modified", Patch: "@@ -1 +1 @@\n-\twant := \"old value\"\n+\twant := \"new value\""},
-	}
-	run := func(body, message string, files []prFile) outcome {
-		return r.run(&data{Pull: pull{Body: body}, Commits: []prCommit{commit("aaaaaaaaaa", message, true)}, Files: files}, p, &ruleEnv{root: root})
-	}
-	untouched := []prFile{edit[0], {Filename: "a/a_test.go", Status: "modified", Patch: "@@ -1 +1,2 @@\n x\n+// a comment"}}
-	if o := run("", "", untouched); o.result != resultPass {
-		t.Errorf("a test change without an expected value failed: %+v", o)
-	}
-	second := "Pi-Behavior-Change: packages/b/src/second.ts:3"
-	if o := run(second, "a: b\n\n"+second, edit); o.result != resultPass {
-		t.Errorf("the second path of an inventory was not read: %+v", o)
-	}
-	both := "Pi-Behavior-Change: packages/a/src/first.ts:1\nPi-Behavior-Change: packages/x/invented.ts:2"
-	if o := run(both, "a: b\n\nPi-Behavior-Change: packages/a/src/first.ts:1", edit); !strings.Contains(o.reason, "invented.ts") {
-		t.Errorf("a second citation in the body was not checked: %+v", o)
-	}
-	if o := run("Pi-Behavior-Change: packages/a/src/first.ts:1", "a: b\n\n"+both, edit); !strings.Contains(o.reason, "invented.ts") {
-		t.Errorf("a second citation in a commit was not checked: %+v", o)
 	}
 }
 

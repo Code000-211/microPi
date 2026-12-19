@@ -11,8 +11,6 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
-
-	"github.com/MichaelKinsy/PiG/chord"
 )
 
 var uncaughtGoroutineHandler atomic.Pointer[func(value any, stack []byte)]
@@ -20,13 +18,8 @@ var uncaughtGoroutineHandler atomic.Pointer[func(value any, stack []byte)]
 // SetUncaughtGoroutineHandler installs the handler that RecoverUncaught calls and returns a function that removes it.
 func SetUncaughtGoroutineHandler(handler func(value any, stack []byte)) (restore func()) {
 	uncaughtGoroutineHandler.Store(&handler)
-	previous := chord.SetUncaughtErrorReporter(func(err error) {
-		//portlint:allow golifetime the handler ends the process, as the rethrow of an unhandled failure reaches uncaughtException; nothing outlives it
-		go handler(err, nil)
-	})
 	return func() {
 		uncaughtGoroutineHandler.CompareAndSwap(&handler, nil)
-		chord.SetUncaughtErrorReporter(previous)
 	}
 }
 

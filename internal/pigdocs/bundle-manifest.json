@@ -141,13 +141,9 @@
         "The curated Piglet that ships in `piglets/standard/`. You select it.",
         "[Piglets](/docs/latest/piglets)"
       ],
-      "Pig Porter": [
-        "A maintainer workbench in `piglets/porter/`. You do not need it to use PiG.",
-        "[Pig Porter README](https://github.com/MichaelKinsy/PiG/blob/main/piglets/porter/README.md)"
-      ],
       "Divergence": [
         "The \"Differs from Pi\" boxes and the numbered D entries.",
-        "[Divergences](https://github.com/MichaelKinsy/PiG/blob/main/docs/parity/DIVERGENCES.md)"
+        ""
       ],
       "Evidence": [
         "The quality and release records of the repository. A user does not need it.",

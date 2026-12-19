@@ -180,7 +180,7 @@ func TestRustPackedCellWarmEntryDoesNotWaitForSDKStageLock(t *testing.T) {
 	cacheRoot := filepath.Join(configRoot, "cache")
 	hash := rustPackedCellHash(cacheRoot, "packed-rust", normalized, sdkRoot)
 	artifact := publishTestCellEntry(t, filepath.Join(cacheRoot, "cells", "rust", hash), packedRunnerName(runtime.GOOS, "rust"))
-	if entry, valid, err := CurrentRustPackedCellEntry(cacheRoot, "packed-rust", extensions); err != nil || !valid || entry != filepath.Dir(artifact) {
+	if entry, valid, err := CurrentRustPackedCellEntry(t.Context(), cacheRoot, "packed-rust", extensions); err != nil || !valid || entry != filepath.Dir(artifact) {
 		t.Fatalf("current Rust cell = %q, %t, %v; want published %s", entry, valid, err, artifact)
 	}
 	if resolved, err := findRustSDKRoot(normalized); err != nil || resolved != sdkRoot {

@@ -1006,11 +1006,13 @@ func (m *Manager) DescribeRunningJobsWithLiveness(running []Job, now time.Time) 
 		if j.PID > 0 {
 			if cur, ok := SampleProcessTree(j.PID); ok {
 				m.mu.Lock()
-				if m.lastActivity == nil {
-					m.lastActivity = make(map[string]ActivitySample)
-				}
 				prev, hasPrev := m.lastActivity[j.ID]
-				m.lastActivity[j.ID] = cur
+				if _, ok := m.specs[j.ID]; ok {
+					if m.lastActivity == nil {
+						m.lastActivity = make(map[string]ActivitySample)
+					}
+					m.lastActivity[j.ID] = cur
+				}
 				m.mu.Unlock()
 				if hasPrev {
 					liveness = ", " + FormatActivityDelta(prev, cur)
@@ -1063,14 +1065,16 @@ func (r *JobReporter) report() {
 		r.mu.Unlock()
 		return
 	}
+	// Hold wg across claim+send so Dispose waits instead of letting report claim and drop jobs.
+	r.wg.Add(1)
 	r.mu.Unlock()
+	defer r.wg.Done()
 
 	ended, hadWaiters := r.mgr.takeUnreportedIfNoWaiters(ReportedMessage)
 	if hadWaiters {
 		r.schedule()
 	}
 	if len(ended) > 0 && r.send != nil {
-		// The send is counted under mu, after disposed is checked again: Dispose waits for it, and a reporter disposed meanwhile sends nothing.
 		r.mu.Lock()
 		if r.disposed {
 			r.mu.Unlock()

@@ -162,6 +162,7 @@ func Factory() extension.ExtensionFactory {
 
 		// Register workflow tools. Mode-specific tools default to inactive and are enabled while their workflow is active.
 		pi.RegisterTool(askQuestionTool(pi))
+		pi.RegisterTool(updateStepsTool(pi))
 		pi.RegisterTool(planUpdateTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))
 		pi.RegisterTool(goalCompleteTool(pi))

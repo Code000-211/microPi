@@ -313,12 +313,19 @@ type SwarmSnapshot struct {
 	BoardNotes        []BoardNote         `json:"boardNotes,omitempty"`
 }
 
+// StepSnapshot is one item in a session's live ordered step checklist (update_steps).
+type StepSnapshot struct {
+	Title  string `json:"title"`
+	Status string `json:"status"` // "pending" | "in_progress" | "done" | "skipped" | "failed"
+}
+
 // WorkflowSnapshot aggregates the live state of all built-in microPi workflows for a session.
 type WorkflowSnapshot struct {
 	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork" | "swarm"
 	DeepReasoning bool              `json:"deepReasoning"`
 	DeepPhase     string            `json:"deepPhase,omitempty"`
 	GrillTopic    string            `json:"grillTopic,omitempty"`
+	Steps         []StepSnapshot    `json:"steps,omitempty"`
 	Plan          *PlanSnapshot     `json:"plan,omitempty"`
 	Goal          *GoalSnapshot     `json:"goal,omitempty"`
 	Teamwork      *TeamworkSnapshot `json:"teamwork,omitempty"`

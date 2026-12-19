@@ -39,6 +39,8 @@ type SettingsConfig struct {
 	TerminalTheme           tui.TerminalTheme
 	AvailableThemes         []string
 	HideThinkingBlock       bool
+	CollapseToolCalls       bool
+	CollapseThinking        bool
 	MermaidRenderingMode    MermaidRenderingMode
 	ShowCacheMissNotices    bool
 	CollapseChangelog       bool
@@ -87,6 +89,8 @@ type SettingsCallbacks struct {
 	OnThemeChange                      func(theme string)
 	OnThemePreview                     func(theme string)
 	OnHideThinkingBlockChange          func(hidden bool)
+	OnCollapseToolCallsChange          func(collapsed bool)
+	OnCollapseThinkingChange           func(collapsed bool)
 	OnMermaidRenderingModeChange       func(mode MermaidRenderingMode)
 	OnShowCacheMissNoticesChange       func(shown bool)
 	OnCollapseChangelogChange          func(collapsed bool)
@@ -562,6 +566,8 @@ func NewSettingsSelectorComponent(config SettingsConfig, callbacks SettingsCallb
 		cycle("http-idle-timeout", "HTTP idle timeout", "Maximum idle gap while waiting for HTTP headers or body chunks. Disable for local models that pause longer than five minutes.", formatHTTPIdleTimeoutMs(config.HttpIdleTimeoutMs), timeoutLabels...),
 		cycle("cache-warming-mode", "Cache warming", "off; streaming while the agent runs; idle also between runs while continuation stays profitable", string(config.CacheWarmingMode), cacheWarmingModes...),
 		toggle("hide-thinking", "Hide thinking", "Hide thinking blocks in assistant responses", config.HideThinkingBlock),
+		toggle("collapse-tool-calls", "Collapse tool calls", "Group tool calls per turn into a collapsible Working/Worked block (Ctrl+O)", config.CollapseToolCalls),
+		toggle("collapse-thinking", "Collapse thinking", "Fold thinking blocks into the Working/Worked block when Collapse tool calls is enabled", config.CollapseThinking),
 		cycle("mermaid-rendering", "Mermaid diagrams", "Render Mermaid code blocks as Unicode diagrams", string(config.MermaidRenderingMode), string(MermaidRenderingOff), string(MermaidRenderingFinal), string(MermaidRenderingStreaming)),
 		toggle("cache-miss-notices", "Cache miss notices", "Show transcript notices for cache costs and provider recovery diagnostics", config.ShowCacheMissNotices),
 		toggle("collapse-changelog", "Collapse changelog", "Show condensed changelog after updates", config.CollapseChangelog),
@@ -704,6 +710,14 @@ func (s *SettingsSelectorComponent) dispatch(callbacks SettingsCallbacks, id, ne
 	case "hide-thinking":
 		if callbacks.OnHideThinkingBlockChange != nil {
 			callbacks.OnHideThinkingBlockChange(newValue == "true")
+		}
+	case "collapse-tool-calls":
+		if callbacks.OnCollapseToolCallsChange != nil {
+			callbacks.OnCollapseToolCallsChange(newValue == "true")
+		}
+	case "collapse-thinking":
+		if callbacks.OnCollapseThinkingChange != nil {
+			callbacks.OnCollapseThinkingChange(newValue == "true")
 		}
 	case "mermaid-rendering":
 		if callbacks.OnMermaidRenderingModeChange != nil {

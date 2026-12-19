@@ -287,6 +287,9 @@ func HostApprove(ctx context.Context, cwd, memoryID, supersedesID string) error 
 		return err
 	}
 	_, err = h.Approve(ctx, memory.ActorHuman, memoryID, supersedesID)
+	if err == nil {
+		notifyHostMutation(ctx)
+	}
 	return err
 }
 
@@ -302,6 +305,9 @@ func HostConfirmReviewed(ctx context.Context, cwd, memoryID string) error {
 		return err
 	}
 	_, err = h.ConfirmReviewed(ctx, memory.ActorHuman, memoryID)
+	if err == nil {
+		notifyHostMutation(ctx)
+	}
 	return err
 }
 
@@ -317,6 +323,9 @@ func HostEdit(ctx context.Context, cwd, memoryID, newValue, reason string) error
 		return err
 	}
 	_, err = h.Edit(ctx, memory.ActorHuman, memoryID, newValue, reason)
+	if err == nil {
+		notifyHostMutation(ctx)
+	}
 	return err
 }
 
@@ -331,7 +340,11 @@ func HostReject(ctx context.Context, cwd, memoryID, reason string) error {
 	if err != nil {
 		return err
 	}
-	return h.Reject(ctx, memory.ActorHuman, memoryID, reason)
+	if err := h.Reject(ctx, memory.ActorHuman, memoryID, reason); err != nil {
+		return err
+	}
+	notifyHostMutation(ctx)
+	return nil
 }
 
 // HostRetract retracts a verified memory as ActorHuman and records a rejected-value tombstone.
@@ -345,7 +358,11 @@ func HostRetract(ctx context.Context, cwd, memoryID, reason string) error {
 	if err != nil {
 		return err
 	}
-	return h.Retract(ctx, memory.ActorHuman, memoryID, reason)
+	if err := h.Retract(ctx, memory.ActorHuman, memoryID, reason); err != nil {
+		return err
+	}
+	notifyHostMutation(ctx)
+	return nil
 }
 
 // HostForget permanently deletes a memory as ActorHuman (audit write is precondition).
@@ -359,7 +376,11 @@ func HostForget(ctx context.Context, cwd, memoryID, reason string) error {
 	if err != nil {
 		return err
 	}
-	return h.ForgetMemory(ctx, memory.ActorHuman, memoryID, reason)
+	if err := h.ForgetMemory(ctx, memory.ActorHuman, memoryID, reason); err != nil {
+		return err
+	}
+	notifyHostMutation(ctx)
+	return nil
 }
 
 // HostAddHuman adds a verified persistent memory authored by a human to an explicit target ("project" or "system").

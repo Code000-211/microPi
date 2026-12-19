@@ -291,7 +291,7 @@ func registerDeepCommand(pi extension.API) {
 				if ui != nil {
 					ui.Notify("Running Deep Reasoning turn.", "info")
 				}
-				pi.SendUserMessage(trimmed, nil)
+				pi.SendUserMessage(trimmed, &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			}
 		},

@@ -738,7 +738,7 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		}
 		c.startSwarm(objective)
 		if c.pi != nil {
-			c.pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", objective), nil)
+			c.pi.SendUserMessage(fmt.Sprintf("Start /swarm for: %s", objective), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
 	case "swarm_retry_failed":
 		unitID := ""

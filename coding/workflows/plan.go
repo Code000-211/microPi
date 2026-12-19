@@ -80,7 +80,7 @@ func (c *Controller) refinePlan(feedback string) {
 	c.notify()
 
 	if feedback != "" && c.pi != nil {
-		c.pi.SendUserMessage("Refine the current plan based on this feedback and update it with plan_update:\n"+feedback, nil)
+		c.pi.SendUserMessage("Refine the current plan based on this feedback and update it with plan_update:\n"+feedback, &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 	}
 }
 
@@ -116,7 +116,7 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		}
 		c.startGoalWithCriteria(obj, criteria, nil)
 		if c.pi != nil {
-			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan autonomously under /goal mode. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), nil)
+			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan autonomously under /goal mode. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
 		return nil
 
@@ -140,7 +140,7 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		}
 		c.startSwarm(obj)
 		if c.pi != nil {
-			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan in parallel under /swarm mode using swarm_dispatch, then synthesize with swarm_collect. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), nil)
+			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan in parallel under /swarm mode using swarm_dispatch, then synthesize with swarm_collect. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
 		return nil
 
@@ -152,7 +152,7 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		c.syncActiveWorkflowTools()
 		c.notify()
 		if c.pi != nil {
-			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the steps in order and mark each completed step via plan_update(completed_steps: [...]).\nPlan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), nil)
+			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the steps in order and mark each completed step via plan_update(completed_steps: [...]).\nPlan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
 		return nil
 	}
@@ -492,7 +492,7 @@ func registerPlanCommand(pi extension.API) {
 				ui.Notify("Entered /plan mode (strict read-only).", "info")
 			}
 			if trimmed != "" {
-				pi.SendUserMessage(fmt.Sprintf("Create a thorough implementation plan for: %s\n\nExplore the codebase read-only first, clarify ambiguities via ask_question if needed, then persist your plan using plan_update.", trimmed), nil)
+				pi.SendUserMessage(fmt.Sprintf("Create a thorough implementation plan for: %s\n\nExplore the codebase read-only first, clarify ambiguities via ask_question if needed, then persist your plan using plan_update.", trimmed), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 			}
 			return nil
 		},

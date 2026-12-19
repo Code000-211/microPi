@@ -1038,7 +1038,7 @@ func registerTeamworkCommand(pi extension.API) {
 			if skipInterview {
 				skipNote = " ([skip-interview] active: do not ask clarifying questions)"
 			}
-			pi.SendUserMessage(fmt.Sprintf("Teamwork started for objective: %s%s\nOrchestrator %s has been launched on the Hub with the shared task board. Acknowledge to the user concisely and await Orchestrator reports over the Hub.", trimmed, skipNote, orchID), nil)
+			pi.SendUserMessage(fmt.Sprintf("Teamwork started for objective: %s%s\nOrchestrator %s has been launched on the Hub with the shared task board. Acknowledge to the user concisely and await Orchestrator reports over the Hub.", trimmed, skipNote, orchID), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 			return nil
 		},
 	})

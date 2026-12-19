@@ -763,7 +763,7 @@ func registerGoalCommand(pi extension.API) {
 			if ui != nil {
 				ui.Notify("Started autonomous /goal loop.", "info")
 			}
-			pi.SendUserMessage(fmt.Sprintf("Autonomous /goal started.\nObjective: %s\n\nFirst define concrete acceptance criteria and verification commands via goal_update, then work until everything is verified and call goal_complete.", trimmed), nil)
+			pi.SendUserMessage(fmt.Sprintf("Autonomous /goal started.\nObjective: %s\n\nFirst define concrete acceptance criteria and verification commands via goal_update, then work until everything is verified and call goal_complete.", trimmed), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 			return nil
 		},
 	})

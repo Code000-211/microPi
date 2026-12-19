@@ -34,7 +34,7 @@ var settingsDefaults = struct {
 	compactionEnabled: true, compactionReserveTokens: 16384, compactionKeepRecentTokens: 20000,
 	branchSummaryReserveTokens: 16384,
 	retryEnabled:               true, retryMaxRetries: 3, retryBaseDelayMs: 2000, retryMaxAgentDelayMs: ai.DefaultMaxAgentRetryDelayMs, retryProviderMaxRetryDelayMs: 60000,
-	defaultProjectTrust: "ask", enableInstallTelemetry: true, enableSkillCommands: true,
+	defaultProjectTrust: "ask", enableInstallTelemetry: false, enableSkillCommands: true,
 	terminalShowImages: true, terminalImageWidthCells: 60,
 	imagesAutoResize:   true,
 	doubleEscapeAction: "tree", treeFilterMode: "default",

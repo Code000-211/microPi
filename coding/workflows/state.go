@@ -525,6 +525,7 @@ func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 		}
 		snap.Swarm = &coding.SwarmSnapshot{
 			Active:            b.Active,
+			Paused:            b.Paused,
 			OriginalObjective: b.OriginalObjective,
 			Objective:         b.Objective,
 			MaxConcurrent:     b.MaxConcurrent,
@@ -700,6 +701,14 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		c.stopGoal("Stopped by user")
 	case "teamwork_stop":
 		c.stopTeamwork("Stopped by user")
+	case "teamwork_pause":
+		if err := c.pauseTeamwork("Paused by user"); err != nil {
+			return c.Snapshot(), err
+		}
+	case "teamwork_resume":
+		if err := c.resumeTeamwork(ctx); err != nil {
+			return c.Snapshot(), err
+		}
 	case "teamwork_nudge":
 		msg := ""
 		if payload != nil {
@@ -750,6 +759,14 @@ func (c *Controller) Action(ctx context.Context, action string, payload map[stri
 		c.retrySwarmUnits(unitID)
 	case "swarm_stop":
 		c.stopSwarm("Stopped by user")
+	case "swarm_pause":
+		if err := c.pauseSwarm("Paused by user"); err != nil {
+			return c.Snapshot(), err
+		}
+	case "swarm_resume":
+		if err := c.resumeSwarm(); err != nil {
+			return c.Snapshot(), err
+		}
 	case "grill_stop":
 		c.stopGrill()
 	default:

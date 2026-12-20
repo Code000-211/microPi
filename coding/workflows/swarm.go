@@ -55,6 +55,7 @@ type SwarmUnit struct {
 // SwarmBoard is the persisted JSON state of a /swarm session.
 type SwarmBoard struct {
 	Active            bool               `json:"active"`
+	Paused            bool               `json:"paused,omitempty"`
 	OriginalObjective string             `json:"originalObjective,omitempty"`
 	Objective         string             `json:"objective"`
 	MaxConcurrent     int                `json:"maxConcurrent"`
@@ -294,6 +295,7 @@ func (c *Controller) stopSwarm(reason string) {
 			}
 		}
 		c.swarm.board.Active = false
+		c.swarm.board.Paused = false
 		c.persistSwarmLocked()
 	}
 	if c.activeMode == "swarm" {
@@ -315,6 +317,122 @@ func (c *Controller) stopSwarm(reason string) {
 	if ui != nil && reason != "" {
 		ui.Notify("Swarm stopped: "+reason, "info")
 	}
+}
+
+// pauseSwarm suspends an active /swarm run without losing its unit board, completed results,
+// shared board notes, or worker worktrees. Running units are reset to "pending" and their
+// workers are terminated cleanly so no scheduler ticks or LLM turns run while paused.
+// µPi: pause/resume support for /swarm.
+func (c *Controller) pauseSwarm(reason string) error {
+	c.mu.Lock()
+	if c.swarm == nil || !c.swarm.board.Active {
+		c.mu.Unlock()
+		return errors.New("no active /swarm run to pause")
+	}
+	c.mu.Unlock()
+
+	c.stopSwarmScheduler()
+
+	var runningWorkers []string
+	c.mu.Lock()
+	if c.swarm != nil {
+		for i := range c.swarm.board.Units {
+			if c.swarm.board.Units[i].Status == "running" {
+				if c.swarm.board.Units[i].WorkerID != "" {
+					runningWorkers = append(runningWorkers, c.swarm.board.Units[i].WorkerID)
+				}
+				c.swarm.board.Units[i].Status = "pending"
+				c.swarm.board.Units[i].WorkerID = ""
+				c.swarm.board.Units[i].StartedAt = nil
+			}
+		}
+		c.swarm.board.Active = false
+		c.swarm.board.Paused = true
+		c.persistSwarmLocked()
+	}
+	if c.activeMode == "swarm" {
+		c.activeMode = ""
+	}
+	ui := c.lastUI
+	c.mu.Unlock()
+
+	if c.sess != nil {
+		if mgr := subagents.ForSession(c.sess); mgr != nil {
+			for _, id := range runningWorkers {
+				mgr.KillPreservingWorktrees(id)
+			}
+		}
+	}
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if ui != nil {
+		msg := "Swarm paused. Board, completed units, notes, and worktrees preserved. Run /swarm resume to continue."
+		if reason != "" {
+			msg = "Swarm paused (" + reason + "). Board, completed units, notes, and worktrees preserved. Run /swarm resume to continue."
+		}
+		ui.Notify(msg, "info")
+	}
+	return nil
+}
+
+// resumeSwarm resumes a paused or previously persisted /swarm board, resetting any stale running
+// units to pending and restarting the scheduler if pending units exist.
+// µPi: pause/resume support for /swarm.
+func (c *Controller) resumeSwarm() error {
+	c.mu.Lock()
+	if c.swarm == nil {
+		c.mu.Unlock()
+		return errors.New("no paused or saved /swarm board to resume")
+	}
+	if c.swarm.board.Active {
+		c.mu.Unlock()
+		return errors.New("swarm is already active")
+	}
+	objective := strings.TrimSpace(c.swarm.board.OriginalObjective)
+	if objective == "" {
+		objective = strings.TrimSpace(c.swarm.board.Objective)
+	}
+	if objective == "" {
+		c.mu.Unlock()
+		return errors.New("no paused or saved /swarm objective to resume")
+	}
+	pending, running, done, failed := countSwarmUnits(c.swarm.board.Units)
+	if len(c.swarm.board.Units) > 0 && pending == 0 && running == 0 && failed == 0 && done == len(c.swarm.board.Units) && strings.TrimSpace(c.swarm.board.SynthesisPath) != "" {
+		c.mu.Unlock()
+		return errors.New("swarm already completed and synthesized; start a new run with /swarm <objective>")
+	}
+	c.mu.Unlock()
+
+	c.deactivateOtherModes("swarm")
+	c.stopSwarmScheduler()
+
+	hasPending := false
+	c.mu.Lock()
+	c.activeMode = "swarm"
+	c.swarm.board.Active = true
+	c.swarm.board.Paused = false
+	for i := range c.swarm.board.Units {
+		if c.swarm.board.Units[i].Status == "running" {
+			c.swarm.board.Units[i].Status = "pending"
+			c.swarm.board.Units[i].WorkerID = ""
+			c.swarm.board.Units[i].StartedAt = nil
+		}
+		if c.swarm.board.Units[i].Status == "pending" {
+			hasPending = true
+		}
+	}
+	c.swarm.settleNudges = 0
+	c.swarm.notified = false
+	c.swarm.nextRetryAt = make(map[string]time.Time)
+	c.persistSwarmLocked()
+	c.mu.Unlock()
+
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if hasPending {
+		c.ensureSwarmSchedulerRunning()
+	}
+	return nil
 }
 
 func (c *Controller) ensureSwarmSchedulerRunning() context.Context {
@@ -982,20 +1100,58 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 
 func registerSwarmCommand(pi extension.API) {
 	pi.RegisterCommand("swarm", extension.CommandOptions{
-		Description: "Start a flat high-parallelism Fan-Out/Fan-In swarm (/swarm <objective> | status | stop | retry-failed)",
+		Description: "Start a flat high-parallelism Fan-Out/Fan-In swarm (/swarm <objective> | status | pause | resume | stop | retry-failed)",
 		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
 				return err
 			}
-			ctrl.uiContext(ctx)
+			ui := ctrl.uiContext(ctx)
 			trimmed := strings.TrimSpace(args)
 			lower := strings.ToLower(trimmed)
 
 			switch {
 			case lower == "stop" || lower == "off":
 				ctrl.stopSwarm("Stopped by user")
+				return nil
+			case lower == "pause":
+				if err := ctrl.pauseSwarm("Paused by user"); err != nil && ui != nil {
+					ui.Notify("Cannot pause /swarm: "+err.Error(), "warning")
+				}
+				return nil
+			case lower == "resume":
+				if err := ctrl.resumeSwarm(); err != nil {
+					if ui != nil {
+						ui.Notify("Cannot resume /swarm: "+err.Error(), "error")
+					}
+					return nil
+				}
+				snap := ctrl.Snapshot()
+				p, r, d, f := 0, 0, 0, 0
+				obj := ""
+				if snap.Swarm != nil {
+					obj = snap.Swarm.OriginalObjective
+					if obj == "" {
+						obj = snap.Swarm.Objective
+					}
+					for _, u := range snap.Swarm.Units {
+						switch u.Status {
+						case "pending":
+							p++
+						case "running":
+							r++
+						case "done":
+							d++
+						case "failed":
+							f++
+						}
+					}
+				}
+				if ui != nil {
+					ui.Notify(fmt.Sprintf("Resumed /swarm (%s): pending=%d, running=%d, done=%d, failed=%d.", obj, p, r, d, f), "info")
+				}
+				pi.SendUserMessage(fmt.Sprintf("Swarm resumed for objective: %s (pending=%d, running=%d, done=%d, failed=%d). The scheduler will dispatch pending units automatically; if 0 units are queued or all units are done, enqueue remaining units or run swarm_synthesize.", obj, p, r, d, f), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 				return nil
 			case lower == "status" || trimmed == "":
 				ctrl.mu.Lock()
@@ -1006,6 +1162,10 @@ func registerSwarmCommand(pi extension.API) {
 				case ctrl.swarm.board.Active:
 					p, r, d, f := countSwarmUnits(ctrl.swarm.board.Units)
 					msg = fmt.Sprintf("Swarm active (%s): %d units (pending=%d, running=%d, done=%d, failed=%d)",
+						ctrl.swarm.board.Objective, len(ctrl.swarm.board.Units), p, r, d, f)
+				case ctrl.swarm.board.Paused:
+					p, r, d, f := countSwarmUnits(ctrl.swarm.board.Units)
+					msg = fmt.Sprintf("Swarm paused (%s): %d units (pending=%d, running=%d, done=%d, failed=%d). Run /swarm resume to continue.",
 						ctrl.swarm.board.Objective, len(ctrl.swarm.board.Units), p, r, d, f)
 				default:
 					p, r, d, f := countSwarmUnits(ctrl.swarm.board.Units)
@@ -1089,6 +1249,7 @@ func (c *Controller) retrySwarmUnits(unitID string) int {
 		if requeued > 0 {
 			if !c.swarm.board.Active || c.activeMode != "swarm" {
 				c.swarm.board.Active = true
+				c.swarm.board.Paused = false
 				c.activeMode = "swarm"
 				reactivated = true
 			}

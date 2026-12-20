@@ -1107,6 +1107,21 @@ func (m *Manager) Kill(id string) bool {
 	return m.hub.Kill(id)
 }
 
+// KillPreservingWorktrees terminates subagent id and all of its descendants while marking
+// their git worktrees preserved so a paused workflow can inspect or resume them later.
+// µPi: backs /teamwork pause.
+func (m *Manager) KillPreservingWorktrees(id string) bool {
+	if m == nil || m.hub == nil {
+		return false
+	}
+	for _, cid := range m.collectDescendants(id) {
+		m.PreserveWorktree(cid, true)
+		m.hub.Kill(cid)
+	}
+	m.PreserveWorktree(id, true)
+	return m.hub.Kill(id)
+}
+
 // KillAll terminates every active subagent managed by this Manager.
 func (m *Manager) KillAll() {
 	if m == nil || m.hub == nil {

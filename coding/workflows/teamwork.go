@@ -601,6 +601,7 @@ func (c *Controller) stopTeamwork(reason string) {
 	if c.teamwork != nil {
 		orchID = c.teamwork.snap.OrchestratorID
 		c.teamwork.snap.Active = false
+		c.teamwork.snap.Paused = false
 		c.persistTeamworkLocked()
 	}
 	if c.activeMode == "teamwork" {
@@ -619,6 +620,181 @@ func (c *Controller) stopTeamwork(reason string) {
 	if ui != nil && reason != "" {
 		ui.Notify("Teamwork stopped: "+reason, "info")
 	}
+}
+
+// pauseTeamwork suspends an active /teamwork session without losing its task board, gate ledger,
+// shared board notes, or worker git worktrees. While paused, no watchdog ticks or LLM turns run,
+// so the user can restart their inference backend, switch models, or restart upi and later run
+// /teamwork resume.
+// µPi: pause/resume support for /teamwork.
+func (c *Controller) pauseTeamwork(reason string) error {
+	c.mu.Lock()
+	if c.teamwork == nil || !c.teamwork.snap.Active {
+		c.mu.Unlock()
+		return errors.New("no active /teamwork session to pause")
+	}
+	c.mu.Unlock()
+
+	c.stopTeamworkWatchdog()
+
+	var orchID string
+	c.mu.Lock()
+	if c.teamwork != nil {
+		orchID = c.teamwork.snap.OrchestratorID
+		c.teamwork.snap.Active = false
+		c.teamwork.snap.Paused = true
+		c.teamwork.snap.OrchestratorID = ""
+		for i := range c.teamwork.snap.Tasks {
+			if c.teamwork.snap.Tasks[i].Status == "in_progress" {
+				c.teamwork.snap.Tasks[i].Status = "pending"
+				c.teamwork.snap.Tasks[i].Assignee = ""
+			}
+		}
+		c.persistTeamworkLocked()
+	}
+	if c.activeMode == "teamwork" {
+		c.activeMode = ""
+	}
+	ui := c.lastUI
+	c.mu.Unlock()
+
+	if orchID != "" && c.sess != nil {
+		if mgr := subagents.ForSession(c.sess); mgr != nil {
+			mgr.KillPreservingWorktrees(orchID)
+		}
+	}
+	c.syncActiveWorkflowTools()
+	c.notify()
+	if ui != nil {
+		msg := "Teamwork paused. Board, gates, notes, and worktrees preserved. Run /teamwork resume to continue."
+		if reason != "" {
+			msg = "Teamwork paused (" + reason + "). Board, gates, notes, and worktrees preserved. Run /teamwork resume to continue."
+		}
+		ui.Notify(msg, "info")
+	}
+	return nil
+}
+
+// resumeTeamwork resumes a paused or previously persisted /teamwork session by launching a fresh
+// Orchestrator seeded with the saved objective, task board, gate ledger, and shared board notes.
+// Works both in-session after /teamwork pause and after a cold restart/reload from team-board.json.
+// µPi: pause/resume support for /teamwork.
+func (c *Controller) resumeTeamwork(ctx context.Context) error {
+	if c.sess == nil {
+		return errors.New("teamwork requires an active session")
+	}
+	mgr := subagents.ForSession(c.sess)
+	if mgr == nil {
+		return errors.New("subagent hub is unavailable")
+	}
+
+	c.mu.Lock()
+	if c.teamwork == nil {
+		c.mu.Unlock()
+		return errors.New("no paused or saved /teamwork board to resume")
+	}
+	if c.teamwork.snap.Active {
+		c.mu.Unlock()
+		return errors.New("teamwork is already active")
+	}
+	if c.teamwork.victoryConfirmed {
+		c.mu.Unlock()
+		return errors.New("teamwork already concluded (victory confirmed); start a new run with /teamwork <objective>")
+	}
+	objective := strings.TrimSpace(c.teamwork.snap.OriginalObjective)
+	if objective == "" {
+		objective = strings.TrimSpace(c.teamwork.snap.Objective)
+	}
+	if objective == "" {
+		c.mu.Unlock()
+		return errors.New("no paused or saved /teamwork objective to resume")
+	}
+	c.mu.Unlock()
+
+	c.deactivateOtherModes("teamwork")
+	c.stopTeamworkWatchdog()
+	cfg := c.config().Teamwork
+
+	c.mu.Lock()
+	c.activeMode = "teamwork"
+	c.teamwork.snap.Active = true
+	c.teamwork.snap.Paused = false
+	c.teamwork.snap.Restarts = 0
+	c.teamwork.snap.OrchestratorID = ""
+	if c.teamwork.snap.HeartbeatSec <= 0 {
+		c.teamwork.snap.HeartbeatSec = cfg.HeartbeatSec
+	}
+	if c.teamwork.snap.StallSec <= 0 {
+		c.teamwork.snap.StallSec = cfg.StallSec
+	}
+	for i := range c.teamwork.snap.Tasks {
+		if c.teamwork.snap.Tasks[i].Status == "in_progress" {
+			c.teamwork.snap.Tasks[i].Status = "pending"
+			c.teamwork.snap.Tasks[i].Assignee = ""
+		}
+	}
+	c.teamwork.settleNudges = 0
+	c.teamwork.idleNudgedAt = time.Time{}
+	c.teamwork.lastProgress = time.Now()
+	c.persistTeamworkLocked()
+	boardPath := c.teamwork.snap.ArtifactPath
+	runDir := c.teamworkRunDir()
+	tasks := append([]coding.TeamTaskSnapshot(nil), c.teamwork.snap.Tasks...)
+	boardNotes := append([]coding.BoardNote(nil), c.teamwork.snap.BoardNotes...)
+	gates := c.teamwork.gates
+	c.mu.Unlock()
+	c.syncActiveWorkflowTools()
+
+	orchPrompt := buildTeamworkResumePrompt(objective, boardPath, runDir, tasks, boardNotes, gates, cfg)
+	res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
+		TypeName: "orchestrator",
+		Role:     "Team Orchestrator",
+		Prompt:   orchPrompt,
+	})
+	if err != nil {
+		c.mu.Lock()
+		if c.teamwork != nil {
+			c.teamwork.snap.Active = false
+			c.teamwork.snap.Paused = true
+			c.persistTeamworkLocked()
+		}
+		if c.activeMode == "teamwork" {
+			c.activeMode = ""
+		}
+		c.mu.Unlock()
+		c.syncActiveWorkflowTools()
+		c.notify()
+		return err
+	}
+
+	now := time.Now()
+	c.mu.Lock()
+	if c.teamwork != nil {
+		c.teamwork.snap.OrchestratorID = res.ID
+		c.teamwork.snap.LastHeartbeat = &now
+		c.teamwork.lastProgress = now
+		c.persistTeamworkLocked()
+	}
+	c.mu.Unlock()
+	c.notify()
+
+	c.startTeamworkWatchdog()
+	return nil
+}
+
+func buildTeamworkResumePrompt(objective, boardPath, runDir string, tasks []coding.TeamTaskSnapshot, boardNotes []coding.BoardNote, gates *TeamworkGateLedger, cfg TeamworkConfig) string {
+	var b strings.Builder
+	b.WriteString(buildOrchestratorPrompt(objective, boardPath, runDir, "", tasks, cfg, true))
+	b.WriteString("\n\nResumed session notes:\n- This /teamwork session was paused and resumed (possibly after a backend restart, model switch, or cold reload).\n- Do NOT redo tasks already marked \"done\" unless verification shows a regression. Inspect any preserved worktree branches or existing files on disk before dispatching workers.")
+	if notesCtx := formatBoardNotesContext(boardNotes, 15); notesCtx != "" {
+		b.WriteString("\n\nRecent Shared Board Notes:\n")
+		b.WriteString(notesCtx)
+	}
+	if gates != nil && len(gates.Verdicts) > 0 {
+		b.WriteString("\n\nRecorded Gate Verdicts:\n")
+		b.WriteString(renderGateStatusMarkdown(gates))
+	}
+	return b.String()
 }
 
 func formatTeamTasks(tasks []coding.TeamTaskSnapshot) string {
@@ -981,7 +1157,7 @@ func (c *Controller) updateTaskStatus(taskID, status, notes string) {
 
 func registerTeamworkCommand(pi extension.API) {
 	pi.RegisterCommand("teamwork", extension.CommandOptions{
-		Description: "3-tier multi-agent team orchestration: Sentinel -> Orchestrator -> Workers (/teamwork [objective|status|stop])",
+		Description: "3-tier multi-agent team orchestration: Sentinel -> Orchestrator -> Workers (/teamwork [objective|status|pause|resume|stop])",
 		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)
@@ -999,11 +1175,51 @@ func registerTeamworkCommand(pi extension.API) {
 			case "stop", "off", "exit", "cancel":
 				ctrl.stopTeamwork("Stopped by user")
 				return nil
+			case "pause":
+				if err := ctrl.pauseTeamwork("Paused by user"); err != nil && ui != nil {
+					ui.Notify("Cannot pause /teamwork: "+err.Error(), "warning")
+				}
+				return nil
+			case "resume":
+				if err := ctrl.resumeTeamwork(ctx); err != nil {
+					if ui != nil {
+						ui.Notify("Cannot resume /teamwork: "+err.Error(), "error")
+					}
+					return nil
+				}
+				snap := ctrl.Snapshot()
+				orchID := ""
+				obj := ""
+				if snap.Teamwork != nil {
+					orchID = snap.Teamwork.OrchestratorID
+					obj = snap.Teamwork.OriginalObjective
+					if obj == "" {
+						obj = snap.Teamwork.Objective
+					}
+				}
+				if ui != nil {
+					ui.Notify(fmt.Sprintf("Resumed /teamwork (Sentinel -> Orchestrator %s).", orchID), "info")
+				}
+				pi.SendUserMessage(fmt.Sprintf("Teamwork resumed for objective: %s\nFresh Orchestrator %s has been launched on the Hub with the saved task board, gate ledger, and shared board notes. Acknowledge concisely and await Orchestrator reports over the Hub.", obj, orchID), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
+				return nil
 			case "status", "":
 				snap := ctrl.Snapshot()
 				if snap.Teamwork == nil || !snap.Teamwork.Active {
+					if snap.Teamwork != nil && snap.Teamwork.Paused {
+						doneCount := 0
+						for _, t := range snap.Teamwork.Tasks {
+							if t.Status == "done" {
+								doneCount++
+							}
+						}
+						if ui != nil {
+							ui.Notify(fmt.Sprintf("Teamwork paused (tasks=%d, done=%d). Run /teamwork resume to continue.",
+								len(snap.Teamwork.Tasks), doneCount), "info")
+						}
+						return nil
+					}
 					if ui != nil {
-						ui.Notify("No active /teamwork team. Usage: /teamwork <objective>", "info")
+						ui.Notify("No active /teamwork team. Usage: /teamwork <objective|pause|resume|stop>", "info")
 					}
 					return nil
 				}

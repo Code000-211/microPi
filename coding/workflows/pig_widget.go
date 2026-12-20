@@ -264,8 +264,15 @@ func (c *Controller) recordPigDelta(numBytes int) {
 	}
 }
 
+func (c *Controller) showNyanCatEnabled() bool {
+	if c.sess == nil || c.sess.Services() == nil || c.sess.Services().SettingsManager() == nil {
+		return true
+	}
+	return c.sess.Services().SettingsManager().GetShowNyanCat()
+}
+
 func (c *Controller) startPigWidget(ctx context.Context) {
-	if pigWidgetDisabled() || !c.hasUI(ctx) {
+	if pigWidgetDisabled() || !c.showNyanCatEnabled() || !c.hasUI(ctx) {
 		return
 	}
 	ui := c.uiContext(ctx)

@@ -61,3 +61,28 @@ func TestNyanWidgetFramesSpeedAndDisableEnv(t *testing.T) {
 		t.Fatal("expected pigWidgetDisabled()=true when MICROPI_PIG=off")
 	}
 }
+
+// µPi: guards showNyanCat setting opt-out: defaults to true, and setting showNyanCat=false disables the Nyan Cat widget.
+func TestNyanWidgetSettingOptOut(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, nil)
+
+	sm := sess.Services().SettingsManager()
+	if !sm.GetShowNyanCat() || !ctrl.showNyanCatEnabled() {
+		t.Fatal("expected showNyanCat to default to true")
+	}
+	if err := sm.SetShowNyanCat(false); err != nil {
+		t.Fatalf("SetShowNyanCat(false): %v", err)
+	}
+	if sm.GetShowNyanCat() || ctrl.showNyanCatEnabled() {
+		t.Fatal("expected showNyanCat=false to disable Nyan Cat widget")
+	}
+	if err := sm.SetShowNyanCat(true); err != nil {
+		t.Fatalf("SetShowNyanCat(true): %v", err)
+	}
+	if !sm.GetShowNyanCat() || !ctrl.showNyanCatEnabled() {
+		t.Fatal("expected showNyanCat=true to re-enable Nyan Cat widget")
+	}
+}

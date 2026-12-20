@@ -707,6 +707,7 @@ func settingsConfig(sc *SlashContext) (SettingsConfig, error) {
 		ChecksEnabled:              sm.GetChecksEnabled(),
 		CollapseToolCalls:          sm.GetCollapseToolCalls(),
 		CollapseThinking:           sm.GetCollapseThinking(),
+		ShowNyanCat:                sm.GetShowNyanCat(),
 	}, nil
 }
 
@@ -835,6 +836,9 @@ func settingsHandlerTUI(sc *SlashContext, config SettingsConfig) error {
 			},
 			OnCollapseThinkingChange: func(collapsed bool) {
 				applied("collapse-thinking", boolSettingValue(collapsed), sm.SetCollapseThinking(collapsed))
+			},
+			OnShowNyanCatChange: func(shown bool) {
+				applied("show-nyan-cat", boolSettingValue(shown), sm.SetShowNyanCat(shown))
 			},
 			OnMermaidRenderingModeChange: func(mode MermaidRenderingMode) {
 				applied("mermaid-rendering", string(mode), sm.SetMermaidRenderingMode(mode))

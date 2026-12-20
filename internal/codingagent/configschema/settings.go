@@ -16,7 +16,7 @@ var settingsDefaults = struct {
 	hideThinkingBlock, showCacheMissNotices, quietStartup                                 bool
 	defaultProjectTrust                                                                   string
 	collapseChangelog, enableInstallTelemetry, enableAnalytics, enableSkillCommands       bool
-	collapseToolCalls, collapseThinking                                                   bool
+	collapseToolCalls, collapseThinking, showNyanCat                                      bool
 	terminalShowImages                                                                    bool
 	terminalImageWidthCells                                                               int
 	terminalClearOnShrink, terminalShowTerminalProgress                                   bool
@@ -36,6 +36,7 @@ var settingsDefaults = struct {
 	branchSummaryReserveTokens: 16384,
 	retryEnabled:               true, retryMaxRetries: 3, retryBaseDelayMs: 2000, retryMaxAgentDelayMs: ai.DefaultMaxAgentRetryDelayMs, retryProviderMaxRetryDelayMs: 60000,
 	defaultProjectTrust: "ask", enableInstallTelemetry: false, enableSkillCommands: true,
+	showNyanCat:        true,
 	terminalShowImages: true, terminalImageWidthCells: 60,
 	imagesAutoResize:   true,
 	doubleEscapeAction: "tree", treeFilterMode: "default",
@@ -155,6 +156,7 @@ func settingsSchema() *Schema {
 		Optional("collapseChangelog", Boolean(D("Show the condensed changelog after update; use /changelog for the full changelog."), Default(d.collapseChangelog))),
 		Optional("collapseToolCalls", Boolean(D("Group tool calls in a turn into a single collapsible Working/Worked block (toggle with Ctrl+O)."), Default(d.collapseToolCalls))),
 		Optional("collapseThinking", Boolean(D("When collapseToolCalls is enabled, also fold thinking blocks into the collapsible Working/Worked block."), Default(d.collapseThinking))),
+		Optional("showNyanCat", Boolean(D("Show the animated Nyan Cat tok/s widget while the agent is working."), Default(d.showNyanCat))),
 		Optional("enableInstallTelemetry", Boolean(D("Send an anonymous version and update ping after changelog-detected updates."), Default(d.enableInstallTelemetry))),
 		Optional("enableAnalytics", Boolean(D("Opt in to analytics data sharing."), Default(d.enableAnalytics))),
 		Optional("trackingId", String(D("Analytics tracking identifier, generated when analytics is enabled."))),

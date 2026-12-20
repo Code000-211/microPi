@@ -347,6 +347,7 @@ type settingsWire struct {
 	DeviceID                    string                  `json:"deviceId,omitempty"`
 	Codemode                    *CodemodeSettings       `json:"codemode,omitempty"`
 	MaskSecretInput             *bool                   `json:"maskSecretInput,omitempty"`
+	ShowNyanCat                 *bool                   `json:"showNyanCat,omitempty"`
 	ExtensionsAutoUpgrade       *bool                   `json:"extensionsAutoUpgrade,omitempty"`
 	ExtensionsTypescriptRuntime *string                 `json:"extensionsTypescriptRuntime,omitempty"`
 	Theme                       *string                 `json:"theme,omitempty"`
@@ -648,6 +649,8 @@ type Settings struct {
 
 	// MaskSecretInput controls configurable login-input privacy. Nil means true; false restores Pi's plain-text prompts.
 	MaskSecretInput *bool `json:"maskSecretInput,omitempty"`
+	// µPi: ShowNyanCat controls the animated Nyan Cat tok/s widget while working. Nil means true.
+	ShowNyanCat *bool `json:"showNyanCat,omitempty"`
 
 	// ExtensionsAutoUpgrade runs the Go extension upgrade rules without asking when an extension fails to build for an older SDK, and after `pig update`. Global setting only; nil means false.
 	// pig additive (D109): Pi loads extension source in process and has no SDK to drift from. Pi's `extensions` setting is an array, so the key cannot nest under it.
@@ -1060,6 +1063,7 @@ func cloneSettings(s Settings) Settings {
 		DeviceID:                       s.DeviceID,
 		Codemode:                       cloneCodemodeSettings(s.Codemode),
 		MaskSecretInput:                cloneBoolPtr(s.MaskSecretInput),
+		ShowNyanCat:                    cloneBoolPtr(s.ShowNyanCat),
 		ExtensionsAutoUpgrade:          cloneBoolPtr(s.ExtensionsAutoUpgrade),
 		ExtensionsTypescriptRuntime:    cloneStringPtr(s.ExtensionsTypescriptRuntime),
 		CollapseChangelog:              s.CollapseChangelog,
@@ -1130,6 +1134,7 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		DeviceID:                    s.DeviceID,
 		Codemode:                    s.Codemode,
 		MaskSecretInput:             s.MaskSecretInput,
+		ShowNyanCat:                 s.ShowNyanCat,
 		ExtensionsAutoUpgrade:       s.ExtensionsAutoUpgrade,
 		ExtensionsTypescriptRuntime: s.ExtensionsTypescriptRuntime,
 		Theme:                       s.themeSetting(),
@@ -1306,6 +1311,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	s.DeviceID = w.DeviceID
 	s.Codemode = w.Codemode
 	s.MaskSecretInput = w.MaskSecretInput
+	s.ShowNyanCat = w.ShowNyanCat
 	s.ExtensionsAutoUpgrade = w.ExtensionsAutoUpgrade
 	s.ExtensionsTypescriptRuntime = w.ExtensionsTypescriptRuntime
 	s.Theme = ""
@@ -1597,6 +1603,12 @@ func (s Settings) GetCommandPrefix() string      { return s.CommandPrefix }
 func (s Settings) GetMaskSecretInput() bool {
 	// pig divergence (D80): the user can restore Pi's plain-text input behavior with false.
 	return s.MaskSecretInput == nil || *s.MaskSecretInput
+}
+
+// GetShowNyanCat returns whether the animated Nyan Cat tok/s widget is shown while working (default true).
+// µPi: user-configurable opt-out for the Nyan Cat widget.
+func (s Settings) GetShowNyanCat() bool {
+	return s.ShowNyanCat == nil || *s.ShowNyanCat
 }
 
 // GetShowImages returns whether inline images should be rendered. Default true.
@@ -3623,6 +3635,18 @@ func (sm *SettingsManager) SetMaskSecretInput(enabled bool) error {
 	return sm.UpdateGlobal(func(s *Settings) { s.MaskSecretInput = &enabled })
 }
 
+// GetShowNyanCat returns whether the animated Nyan Cat tok/s widget is shown while working (default true).
+// µPi: user-configurable opt-out for the Nyan Cat widget.
+func (sm *SettingsManager) GetShowNyanCat() bool {
+	return readMerged(sm, func(s *Settings) bool { return s.GetShowNyanCat() })
+}
+
+// SetShowNyanCat sets whether the animated Nyan Cat tok/s widget is shown while working.
+// µPi: user-configurable opt-out for the Nyan Cat widget.
+func (sm *SettingsManager) SetShowNyanCat(shown bool) error {
+	return sm.UpdateGlobal(func(s *Settings) { s.ShowNyanCat = &shown })
+}
+
 // SetDoubleEscapeAction sets the double-escape action.
 func (sm *SettingsManager) SetDoubleEscapeAction(action string) error {
 	return sm.UpdateGlobal(func(s *Settings) { s.DoubleEscapeAction = action })
@@ -4465,6 +4489,9 @@ func mergeSettings(global, project Settings) Settings {
 	}
 	if project.MaskSecretInput != nil {
 		m.MaskSecretInput = cloneBoolPtr(project.MaskSecretInput)
+	}
+	if project.ShowNyanCat != nil {
+		m.ShowNyanCat = cloneBoolPtr(project.ShowNyanCat)
 	}
 	if project.FullscreenWheelScrollLines != nil {
 		m.FullscreenWheelScrollLines = slices.Clone(project.FullscreenWheelScrollLines)

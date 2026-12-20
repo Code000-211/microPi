@@ -41,6 +41,7 @@ type SettingsConfig struct {
 	HideThinkingBlock       bool
 	CollapseToolCalls       bool
 	CollapseThinking        bool
+	ShowNyanCat             bool
 	MermaidRenderingMode    MermaidRenderingMode
 	ShowCacheMissNotices    bool
 	CollapseChangelog       bool
@@ -91,6 +92,7 @@ type SettingsCallbacks struct {
 	OnHideThinkingBlockChange          func(hidden bool)
 	OnCollapseToolCallsChange          func(collapsed bool)
 	OnCollapseThinkingChange           func(collapsed bool)
+	OnShowNyanCatChange                func(shown bool)
 	OnMermaidRenderingModeChange       func(mode MermaidRenderingMode)
 	OnShowCacheMissNoticesChange       func(shown bool)
 	OnCollapseChangelogChange          func(collapsed bool)
@@ -568,6 +570,7 @@ func NewSettingsSelectorComponent(config SettingsConfig, callbacks SettingsCallb
 		toggle("hide-thinking", "Hide thinking", "Hide thinking blocks in assistant responses", config.HideThinkingBlock),
 		toggle("collapse-tool-calls", "Collapse tool calls", "Group tool calls per turn into a collapsible Working/Worked block (Ctrl+O)", config.CollapseToolCalls),
 		toggle("collapse-thinking", "Collapse thinking", "Fold thinking blocks into the Working/Worked block when Collapse tool calls is enabled", config.CollapseThinking),
+		toggle("show-nyan-cat", "Nyan Cat", "Show animated Nyan Cat tok/s widget while working", config.ShowNyanCat),
 		cycle("mermaid-rendering", "Mermaid diagrams", "Render Mermaid code blocks as Unicode diagrams", string(config.MermaidRenderingMode), string(MermaidRenderingOff), string(MermaidRenderingFinal), string(MermaidRenderingStreaming)),
 		toggle("cache-miss-notices", "Cache miss notices", "Show transcript notices for cache costs and provider recovery diagnostics", config.ShowCacheMissNotices),
 		toggle("collapse-changelog", "Collapse changelog", "Show condensed changelog after updates", config.CollapseChangelog),
@@ -718,6 +721,10 @@ func (s *SettingsSelectorComponent) dispatch(callbacks SettingsCallbacks, id, ne
 	case "collapse-thinking":
 		if callbacks.OnCollapseThinkingChange != nil {
 			callbacks.OnCollapseThinkingChange(newValue == "true")
+		}
+	case "show-nyan-cat":
+		if callbacks.OnShowNyanCatChange != nil {
+			callbacks.OnShowNyanCatChange(newValue == "true")
 		}
 	case "mermaid-rendering":
 		if callbacks.OnMermaidRenderingModeChange != nil {

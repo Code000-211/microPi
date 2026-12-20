@@ -280,10 +280,25 @@
       "description": "Show the condensed changelog after update; use /changelog for the full changelog.",
       "default": false
     },
+    "collapseToolCalls": {
+      "type": "boolean",
+      "description": "Group tool calls in a turn into a single collapsible Working/Worked block (toggle with Ctrl+O).",
+      "default": false
+    },
+    "collapseThinking": {
+      "type": "boolean",
+      "description": "When collapseToolCalls is enabled, also fold thinking blocks into the collapsible Working/Worked block.",
+      "default": false
+    },
+    "showNyanCat": {
+      "type": "boolean",
+      "description": "Show the animated Nyan Cat tok/s widget while the agent is working.",
+      "default": true
+    },
     "enableInstallTelemetry": {
       "type": "boolean",
       "description": "Send an anonymous version and update ping after changelog-detected updates.",
-      "default": true
+      "default": false
     },
     "enableAnalytics": {
       "type": "boolean",

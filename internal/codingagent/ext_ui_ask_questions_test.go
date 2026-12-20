@@ -337,3 +337,52 @@ func TestAskQuestionsAppTogglesInWriteIn(t *testing.T) {
 		t.Fatalf("printable remap outside write-in toggled %d times, want 1", tools)
 	}
 }
+
+// TestAskQuestionsNamedPrintableRemapInWriteIn guards that bindings to named
+// input keys that produce text stay with the editor in write-in mode instead
+// of firing an app action.
+func TestAskQuestionsNamedPrintableRemapInWriteIn(t *testing.T) {
+	restoreStartupTheme(t)
+	restoreTUIKeybindings(t)
+	NewKeybindingsManagerFromBindings(map[string][]KeyID{
+		"app.tools.expand":    {tui.Key.Space},
+		"app.thinking.toggle": {tui.Key.Tab},
+	}, "")
+
+	inc := func(p *int) func() { return func() { (*p)++ } }
+	tools, thinking := 0, 0
+	comp := NewAskQuestionsComponent(extension.AskQuestionsRequest{
+		Questions: []extension.AskQuestionItem{{
+			ID:           "q1",
+			Question:     "Pick",
+			AllowWriteIn: true,
+			Options:      []extension.AskQuestionOption{{Label: "A"}},
+		}},
+	}, AskQuestionsComponentOptions{
+		OnToggleToolsExpanded: inc(&tools),
+		OnToggleThinking:      inc(&thinking),
+	})
+
+	askQuestionsEnterWriteIn(comp)
+	comp.HandleInput(" ")
+	if tools != 0 || thinking != 0 {
+		t.Fatalf("space in write-in toggled tools=%d thinking=%d; want 0, 0", tools, thinking)
+	}
+	comp.HandleInput("\t")
+	if tools != 0 || thinking != 0 {
+		t.Fatalf("tab in write-in toggled tools=%d thinking=%d; want 0, 0", tools, thinking)
+	}
+	comp.HandleInput("\x1b") // leave write-in mode
+	if comp.editingWrite {
+		t.Fatal("Escape did not leave write-in mode")
+	}
+	if comp.writeIns[0] != " " {
+		t.Fatalf("space did not stay answer text: %q", comp.writeIns[0])
+	}
+
+	comp.HandleInput(" ")
+	comp.HandleInput("\t")
+	if tools != 1 || thinking != 1 {
+		t.Fatalf("named remaps outside write-in = tools %d, thinking %d; want 1, 1", tools, thinking)
+	}
+}

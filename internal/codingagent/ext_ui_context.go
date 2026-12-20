@@ -340,15 +340,8 @@ func (u *ExtUIContext) runDialog(
 		// (interactive-mode.ts pushExtensionDialog). A remote custom component that had focus stops reading the terminal until
 		// focus returns to it.
 		dialog = &extensionDialog{component: component, dispose: countdown.dispose, blocked: &blocked}
-		// Components whose wrapped row count can change (the AskQuestions
-		// write-in viewport) tell the host so the chat cap stays in sync.
-		lastLines := u.m.extensionDialogLines(component)
-		syncDialogLayout := func() bool {
-			return u.m.syncExtensionDialogLayout(component, &lastLines)
-		}
 		dialog.handle = func(data string) {
 			handle(data)
-			syncDialogLayout()
 			finish()
 		}
 		u.m.pushExtensionDialog(dialog)
@@ -358,11 +351,7 @@ func (u *ExtUIContext) runDialog(
 			// before any frame shows a zero countdown.
 			countdown.start(countdown.timeout, func(second func()) {
 				_ = u.m.postToMain(ctx, second)
-			}, func() {
-				if !syncDialogLayout() {
-					u.m.requestRender()
-				}
-			}, finish)
+			}, func() { u.m.requestRender() }, finish)
 			context.AfterFunc(ctx, countdown.dispose)
 		}
 		u.m.tuiInst.Render()
@@ -397,25 +386,6 @@ func (u *ExtUIContext) runDialog(
 		})
 		return "", ctx.Err()
 	}
-}
-
-// syncExtensionDialogLayout recomputes the chat cap when a component's
-// wrapped row count changes. previous is updated in place so callers can reuse
-// the same closure across input and countdown ticks.
-func (m *InteractiveMode) syncExtensionDialogLayout(component tui.Component, previous *int) bool {
-	aware, ok := component.(interface{ RenderLineCount(int) int })
-	if !ok || previous == nil {
-		return false
-	}
-	lines := aware.RenderLineCount(m.tuiInst.Width())
-	if lines == *previous {
-		return false
-	}
-	*previous = lines
-	if m.shownExtensionDialog() != nil {
-		m.showTopExtensionDialog()
-	}
-	return true
 }
 
 // ─── Interactive dialogs ─────────────────────────────────────────────────────

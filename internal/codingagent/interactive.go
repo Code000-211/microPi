@@ -2032,7 +2032,6 @@ func (m *InteractiveMode) Init(ctx context.Context) (err error) {
 	// extension-dialog chat cap is derived from terminal height, so it must be
 	// recomputed on resize even with no subprocess extensions loaded.
 	m.tuiInst.SetOnHeightChange(m.onTerminalHeightChange)
-	m.tuiInst.SetOnWidthChange(m.onTerminalWidthChange)
 
 	abortCtx, abortFn := context.WithCancel(ctx)
 	m.abortCtx = abortCtx

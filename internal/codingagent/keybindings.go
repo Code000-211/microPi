@@ -613,12 +613,16 @@ func (km *KeybindingsManager) Matches(input, action string) bool {
 	return false
 }
 
-// isGenericPrintableKeyID reports whether keyID is a single printable char
-// (e.g. x, the job hub's stop key), alt+<single printable char> (e.g. alt+v)
-// or shift+<letter> (e.g. shift+l, the uppercase letter in legacy mode,
-// keys.ts:1184), the forms upstream decodes generically. Named keys such as
-// alt+enter or shift+tab have a multi-rune suffix and are excluded.
+// isGenericPrintableKeyID reports whether keyID denotes input that belongs to
+// the focused editor rather than an app action: a single printable char (e.g.
+// x, the job hub's stop key), alt+<single printable char> (e.g. alt+v),
+// shift+<letter> (e.g. shift+l, the uppercase letter in legacy mode,
+// keys.ts:1184), or a named input key that inserts/edits text (space, tab,
+// shift+space). Named non-text keys such as alt+enter or shift+tab are excluded.
 func isGenericPrintableKeyID(keyID string) bool {
+	if keyID == tui.Key.Space || keyID == tui.Key.Tab || keyID == tui.Key.Shift(tui.Key.Space) {
+		return true
+	}
 	if len([]rune(keyID)) == 1 {
 		return true
 	}

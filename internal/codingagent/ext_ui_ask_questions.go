@@ -511,12 +511,6 @@ func (c *AskQuestionsComponent) Render(width int) []string {
 	return lines
 }
 
-// RenderLineCount lets the dialog host recompute its chat cap when wrapping
-// changes the number of rows occupied by this dialog.
-func (c *AskQuestionsComponent) RenderLineCount(width int) int {
-	return len(c.Render(width))
-}
-
 var _ extension.AskQuestionsUIContext = (*ExtUIContext)(nil)
 
 // AskQuestions presents a structured multi-choice/multi-select/write-in dialog in the TUI editor slot.

@@ -332,7 +332,10 @@ func (m *InteractiveMode) attachSubprocess() {
 		uiCtx.interactiveMode = m
 		host.SetWidthFunc(func() int { return m.tuiInst.Width() })
 		host.SetHeightFunc(func() int { return m.tuiInst.Height() })
-		m.tuiInst.SetOnWidthChange(m.onTerminalWidthChange)
+		m.tuiInst.SetOnWidthChange(func(width int) {
+			host.NotifyWidth(width)
+			m.viewClientResized()
+		})
 		if w := m.tuiInst.Width(); w > 0 {
 			host.NotifyWidth(w)
 		}

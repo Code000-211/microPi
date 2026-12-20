@@ -128,14 +128,16 @@ type subagentInstance struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu         sync.Mutex
-	running    bool
-	closed     bool
-	killed     bool
-	transcript []jobs.TranscriptEntry
-	lastOutput string
-	lastErr    string
-	turnWaiter chan struct{}
+	mu               sync.Mutex
+	running          bool
+	closed           bool
+	killed           bool
+	inFlightTools    int  // µPi: #96 active tool executions; 0 means safe to interrupt model generation
+	steerInterrupted bool // µPi: #96 true when deliver() aborted active generation to steer immediately
+	transcript       []jobs.TranscriptEntry
+	lastOutput       string
+	lastErr          string
+	turnWaiter       chan struct{}
 }
 
 var (
@@ -1249,6 +1251,9 @@ func (inst *subagentInstance) liveOutput() string {
 func (inst *subagentInstance) onAgentEvent(ev agent.AgentEvent) {
 	switch e := ev.(type) {
 	case agent.ToolExecutionStartEvent:
+		inst.mu.Lock()
+		inst.inFlightTools++
+		inst.mu.Unlock()
 		detail := "tool: " + e.ToolName
 		inst.handle.Update(func(j *jobs.Job) { j.StateDetail = detail })
 		argsText := ""
@@ -1261,6 +1266,11 @@ func (inst *subagentInstance) onAgentEvent(ev agent.AgentEvent) {
 			Text:     fmt.Sprintf("%s %s", e.ToolName, argsText),
 		})
 	case agent.ToolExecutionEndEvent:
+		inst.mu.Lock()
+		if inst.inFlightTools > 0 {
+			inst.inFlightTools--
+		}
+		inst.mu.Unlock()
 		if e.IsError {
 			inst.appendTranscript(jobs.TranscriptEntry{
 				Role:     "tool",
@@ -1296,11 +1306,29 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 		return fmt.Errorf("subagent %s is closed", inst.id)
 	}
 	isRunning := inst.running
+	inFlightTools := inst.inFlightTools
 	sess := inst.sess
 	if isRunning && sess != nil && sess.IsStreaming() {
-		inst.mu.Unlock()
-		sess.QueueSteer(formatted, nil)
-		return nil
+		if inFlightTools > 0 {
+			// µPi: #96 a tool (e.g. edit/write/bash) is actively executing; queue the steer so
+			// in-flight writes finish cleanly and agent_loop picks up the steer right after.
+			inst.mu.Unlock()
+			sess.QueueSteer(formatted, nil)
+			return nil
+		}
+		// µPi: #96 active model generation with 0 in-flight tools: enqueue on inbox and abort
+		// the current stream so runPrompt immediately pivots to the steering message without
+		// waiting for the stalled generation to finish or emit a tool call.
+		select {
+		case inst.inbox <- msg:
+			inst.steerInterrupted = true
+			inst.mu.Unlock()
+			sess.RequestAbort()
+			return nil
+		default:
+			inst.mu.Unlock()
+			return fmt.Errorf("subagent %s inbox is full", inst.id)
+		}
 	}
 	select {
 	case inst.inbox <- msg:
@@ -1443,27 +1471,59 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 	runPrompt := func(promptText string, notifyOnFinish bool) {
 		inst.mu.Lock()
 		inst.running = true
+		inst.inFlightTools = 0
+		inst.steerInterrupted = false
 		inst.mu.Unlock()
 		inst.handle.Update(func(j *jobs.Job) {
 			j.Status = jobs.StatusRunning
 			j.StateDetail = "thinking"
 		})
-		inst.appendTranscript(jobs.TranscriptEntry{Role: "user", Text: promptText})
 
-		prevCount := 0
-		if inst.sess != nil {
-			prevCount = len(inst.sess.Messages())
-		}
-		_, sendErr := inst.sess.Send(ctx, promptText)
+		currentPrompt := promptText
+		var prevCount int
+		var sendErr error
+		for {
+			inst.appendTranscript(jobs.TranscriptEntry{Role: "user", Text: currentPrompt})
 
-		// Drain any steering message that raced into the session's pending queue right as Send exited.
-		for ctx.Err() == nil && inst.sess != nil && inst.sess.HasPendingMessages() {
-			if _, err := inst.sess.Agent().ContinueMessages(ctx); err != nil {
-				if sendErr == nil {
-					sendErr = err
-				}
-				break
+			prevCount = 0
+			if inst.sess != nil {
+				prevCount = len(inst.sess.Messages())
 			}
+			_, sendErr = inst.sess.Send(ctx, currentPrompt)
+
+			// µPi: #96 if deliver() intentionally aborted an active model-generation stream
+			// to deliver a steering message, pivot immediately to the queued steering message
+			// without reporting a spurious abort error or flickering idle.
+			inst.mu.Lock()
+			wasSteerInterrupted := inst.steerInterrupted
+			inst.steerInterrupted = false
+			inst.inFlightTools = 0
+			inst.mu.Unlock()
+
+			if wasSteerInterrupted && ctx.Err() == nil {
+				select {
+				case nextMsg := <-inst.inbox:
+					currentPrompt = hubMessageText(nextMsg)
+					sendErr = nil
+					inst.handle.Update(func(j *jobs.Job) {
+						j.Status = jobs.StatusRunning
+						j.StateDetail = "steered"
+					})
+					continue
+				default:
+				}
+			}
+
+			// Drain any steering message that raced into the session's pending queue right as Send exited.
+			for ctx.Err() == nil && inst.sess != nil && inst.sess.HasPendingMessages() {
+				if _, err := inst.sess.Agent().ContinueMessages(ctx); err != nil {
+					if sendErr == nil {
+						sendErr = err
+					}
+					break
+				}
+			}
+			break
 		}
 
 		reply, turnErr := extractTurnOutcome(inst.sess, prevCount, sendErr)

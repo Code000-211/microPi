@@ -360,6 +360,12 @@ func (t *TuiAltScreen) handleMouseEvent(raw sgrMouseEvent) {
 	if t.handleSearchMouseEvent(raw) {
 		return
 	}
+	// µPi: prioritize Ctrl+Click on OSC 8 or plain URLs ahead of widget click handlers so links
+	// inside clickable cards/tool outputs still open in the browser under terminal mouse capture.
+	if t.hasCtrlClickLink(raw) || (raw.release && t.hasActiveLinkPress()) {
+		t.handleSelectionPointer(raw)
+		return
+	}
 	overlay := t.dispatchMouseToOverlay(event)
 	if !overlay.hit {
 		if t.handleScrollToEndIndicatorMouseEvent(raw) || t.handleScrollbarPointer(raw) {

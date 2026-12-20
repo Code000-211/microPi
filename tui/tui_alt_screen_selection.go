@@ -452,14 +452,41 @@ func (t *TuiAltScreen) handleSelectionPress(event sgrMouseEvent, eff *mouseEffec
 	t.pressedURL = ""
 	t.pressedURLSet = false
 	if snapped == nil {
-		columns, rows := t.size()
-		line := ""
-		if row := max(0, min(rows-1, event.y)); row < len(t.previousScreen) {
-			line = t.previousScreen[row]
-		}
-		t.pressedURL, t.pressedURLSet = widthx.GetOsc8LinkAtColumn(line, max(0, min(columns-1, event.x)))
+		// µPi: match OSC 8 links on any click, and fall back to plain http(s):// URLs on Ctrl+Click.
+		t.pressedURL, t.pressedURLSet = t.linkAtScreenLocked(event.x, event.y, event.button&16 != 0)
 	}
 	eff.render = true
+}
+
+func (t *TuiAltScreen) linkAtScreenLocked(x, y int, matchPlainURL bool) (string, bool) {
+	columns, rows := t.size()
+	if rows <= 0 || columns <= 0 {
+		return "", false
+	}
+	row := max(0, min(rows-1, y))
+	if row >= len(t.previousScreen) {
+		return "", false
+	}
+	return widthx.GetLinkAtColumn(t.previousScreen[row], max(0, min(columns-1, x)), matchPlainURL)
+}
+
+func (t *TuiAltScreen) hasCtrlClickLink(raw sgrMouseEvent) bool {
+	if raw.release || raw.button&32 != 0 || raw.button&16 == 0 || raw.button&3 != 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.openURL == nil {
+		return false
+	}
+	_, ok := t.linkAtScreenLocked(raw.x, raw.y, true)
+	return ok
+}
+
+func (t *TuiAltScreen) hasActiveLinkPress() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.selectionPressActive && t.pressedURLSet
 }
 
 // handleSelectionMouseEvent runs the primary-button selection state machine.

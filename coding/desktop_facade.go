@@ -267,6 +267,7 @@ type TeamTaskSnapshot struct {
 // TeamworkSnapshot is the serializable state of /teamwork for desktop observability.
 type TeamworkSnapshot struct {
 	Active            bool               `json:"active"`
+	Paused            bool               `json:"paused,omitempty"`
 	OriginalObjective string             `json:"originalObjective,omitempty"`
 	Objective         string             `json:"objective,omitempty"`
 	OrchestratorID    string             `json:"orchestratorId,omitempty"`
@@ -302,6 +303,7 @@ type SwarmUnitSnapshot struct {
 // µPi: exposed in WorkflowSnapshot for live Swarm UI panels.
 type SwarmSnapshot struct {
 	Active            bool                `json:"active"`
+	Paused            bool                `json:"paused,omitempty"`
 	OriginalObjective string              `json:"originalObjective,omitempty"`
 	Objective         string              `json:"objective,omitempty"`
 	MaxConcurrent     int                 `json:"maxConcurrent,omitempty"`

@@ -118,7 +118,7 @@ func rootSendMessageTool() extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "send_message",
 		Label:         "send_message",
-		Description:   "Send a message to a running or idle subagent (by hub ID, e.g. sub1) or back to the root parent ('root') through the unified hub mailbox. Running recipients receive it as a steer; idle recipients wake up automatically.",
+		Description:   "Send a message to a running or idle subagent (by hub ID, e.g. sub1) or back to the root parent ('root') through the unified hub mailbox. Running recipients in active model generation are interrupted immediately to process the steer; recipients mid-tool-call receive it right after the active tool completes; idle recipients wake up automatically.",
 		PromptSnippet: "Send an asynchronous hub message to a subagent ID or 'root'.",
 		Parameters: json.RawMessage(`{
 			"type": "object",

@@ -126,6 +126,12 @@ func ExtensionHostSessionActions(current func() *Session, stage func() *Extensio
 			sess := current()
 			return sess != nil && sess.HasPendingMessages()
 		},
+		HostSession: func() any {
+			if sess := current(); sess != nil {
+				return sess
+			}
+			return nil
+		},
 	}
 	return actions, contextActions
 }
@@ -218,6 +224,9 @@ func BindSessionExtensionActions(runner *inproc.Runner, bridge *subprocess.UIBri
 		contextActions.GetScopedModels = sessionContext.GetScopedModels
 		contextActions.GetContextUsage = sessionContext.GetContextUsage
 		contextActions.GetSystemPromptOptions = sessionContext.GetSystemPromptOptions
+		if contextActions.HostSession == nil {
+			contextActions.HostSession = sessionContext.HostSession
+		}
 		runner.BindCore(actions, contextActions, nil)
 	}
 	if bridge == nil {

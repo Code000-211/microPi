@@ -3,20 +3,23 @@ package memory
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// recallFenceOpen and recallFenceClose delimit recalled memory in prompts so the model treats
-// recalled text as untrusted data rather than instructions.
-const (
-	recallFenceOpen  = "<recalled_memory"
-	recallFenceClose = "</recalled_memory>"
-)
+// recallFenceRe matches opening or closing recalled_memory fence tags case-insensitively,
+// including optional whitespace or attributes that HTML/XML parsers accept.
+var recallFenceRe = regexp.MustCompile(`(?i)<\s*/?\s*recalled_memory\b[^>]*>?`)
+
+const maxHashFileBytes = 16 * 1024 * 1024
 
 // confusableMap folds common Cyrillic, Greek, and typographic homoglyphs to their ASCII skeletons
 // so unicode look-alike keys or values cannot bypass rejected-value tombstone checks.
@@ -93,16 +96,30 @@ func resolveProjectRoot(cwd string) string {
 // ContainsSelfScaffolding reports whether text includes memory recall fences or scaffolding
 // that must never be captured back into the store as evidence.
 func ContainsSelfScaffolding(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, recallFenceOpen) || strings.Contains(lower, recallFenceClose)
+	return recallFenceRe.MatchString(text)
 }
 
-// HashFile computes the SHA-256 hex digest of a file for non-destructive staleness checks.
+// HashFile computes the SHA-256 hex digest of a regular file (capped at maxHashFileBytes)
+// for non-destructive staleness checks.
 func HashFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	if !info.Mode().IsRegular() {
+		return "", errors.New("memory: refusing to hash non-regular file")
+	}
+	if info.Size() > maxHashFileBytes {
+		return "", fmt.Errorf("memory: file exceeds %d byte hash limit", maxHashFileBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, maxHashFileBytes+1)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

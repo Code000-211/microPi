@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
@@ -19,7 +20,7 @@ import (
 // ExtensionName is the built-in extension identifier (`builtin:fastxiv`).
 const ExtensionName = "fastxiv"
 
-var fastxivToolNames = []string{"arxiv_search", "arxiv_paper", "arxiv_related"}
+var fastxivToolNames = []string{"arxiv_search", "arxiv_paper", "arxiv_related", "arxiv_fetch"}
 
 // InlineExtension returns the named inline extension descriptor for micropiext.
 func InlineExtension() extension.InlineExtension {
@@ -38,6 +39,7 @@ type controller struct {
 	harvesting   bool
 	fetchingCite bool
 	atomAPIURL   string
+	arxivBaseURL string
 	httpClient   *http.Client
 }
 
@@ -107,9 +109,10 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(makeSearchTool(ctrl))
 		pi.RegisterTool(makePaperTool(ctrl))
 		pi.RegisterTool(makeRelatedTool(ctrl))
+		pi.RegisterTool(makeFetchTool(ctrl))
 
 		pi.RegisterCommand("fastxiv", extension.CommandOptions{
-			Description: "Local arXiv search: status | enable | disable | categories [tags] | harvest | citations | index",
+			Description: "Local arXiv search: status | enable | disable | categories [tags] | harvest | citations | index | pull <id> [pdf|source] [dir]",
 			Group:       "Research",
 			Handler: func(ctx context.Context, args string) error {
 				return handleFastXiVCommand(ctx, ctrl, syncTools, args)
@@ -470,7 +473,38 @@ func handleFastXiVCommand(ctx context.Context, ctrl *controller, syncTools func(
 		notifyCommand(ctx, msg, "info")
 		return nil
 
+	case "pull", "fetch":
+		fields := rest
+		if len(fields) == 0 {
+			return fmt.Errorf("usage: /fastxiv pull <arxiv-id> [pdf|source] [destDir]")
+		}
+		id := fields[0]
+		fmtName := "pdf"
+		dest := ""
+		if len(fields) >= 2 {
+			fmtName = fields[1]
+		}
+		if len(fields) >= 3 {
+			dest = fields[2]
+		}
+		s := LoadSettings()
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			res, err := FetchPaper(bgCtx, ctrl.httpClient, ctrl.arxivBaseURL, s.DataDir, id, fmtName, dest)
+			if err != nil {
+				notifyCommand(ctx, fmt.Sprintf("FastXiV pull failed for %s: %v", id, err), "error")
+				return
+			}
+			label := "downloaded"
+			if res.Cached {
+				label = "cached"
+			}
+			notifyCommand(ctx, fmt.Sprintf("FastXiV %s %s (%s, %d bytes): %s", label, res.ID, res.Format, res.Bytes, res.Path), "info")
+		}()
+		return nil
+
 	default:
-		return fmt.Errorf("unknown /fastxiv subcommand %q (use: status, enable, disable, categories, harvest, citations, index)", sub)
+		return fmt.Errorf("unknown /fastxiv subcommand %q (use: status, enable, disable, categories, harvest, citations, index, pull)", sub)
 	}
 }

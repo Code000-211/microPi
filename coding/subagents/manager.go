@@ -1129,7 +1129,12 @@ func (m *Manager) KillAll() {
 	if m == nil || m.hub == nil {
 		return
 	}
-	for _, sub := range m.hub.ActiveSubagents() {
+	active := m.hub.ActiveSubagents()
+	if len(active) == 0 {
+		return
+	}
+	for _, sub := range active {
+		fmt.Fprintf(os.Stderr, "[subagents] killing %s (origin=session_dispose)\n", sub.ID)
 		m.hub.Kill(sub.ID)
 	}
 }

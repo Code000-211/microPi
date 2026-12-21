@@ -211,10 +211,18 @@ func (c *Controller) loadArtifacts() {
 					synthMD = strings.TrimSpace(string(data))
 				}
 			}
+			reconciled := reconcileInterruptedSwarmUnits(
+				&sb,
+				time.Now().UTC(),
+				"interrupted: listener terminated or restarted before unit completed",
+			)
 			c.swarm = &swarmState{
 				board:             sb,
 				synthesisMarkdown: synthMD,
 				nextRetryAt:       make(map[string]time.Time),
+			}
+			if reconciled {
+				c.persistSwarmLocked()
 			}
 		}
 	}
@@ -794,6 +802,14 @@ func (c *Controller) Dispose() {
 		swarmStop = c.swarm.schedStop
 		swarmDone = c.swarm.schedDone
 		c.swarm.schedStop = nil
+		c.swarm.board.Active = false
+		if reconcileInterruptedSwarmUnits(
+			&c.swarm.board,
+			time.Now().UTC(),
+			"interrupted: session disposed before unit completed",
+		) || swarmStop != nil {
+			c.persistSwarmLocked()
+		}
 	}
 	pigStop = c.pigStop
 	pigDone = c.pigDone
@@ -874,4 +890,23 @@ func controllerFromCtx(ctx context.Context, pi extension.API) (*Controller, erro
 		return nil, errors.New("workflows require an active coding.Session")
 	}
 	return forSession(sess, pi), nil
+}
+
+// reconcileInterruptedSwarmUnits marks any units left in "running" state as failed
+// so orphaned swarm boards never report dead workers as running forever.
+func reconcileInterruptedSwarmUnits(sb *SwarmBoard, now time.Time, reason string) bool {
+	if sb == nil {
+		return false
+	}
+	changed := false
+	for i := range sb.Units {
+		if sb.Units[i].Status == "running" {
+			sb.Units[i].Status = "failed"
+			sb.Units[i].Error = reason
+			ts := now
+			sb.Units[i].CompletedAt = &ts
+			changed = true
+		}
+	}
+	return changed
 }

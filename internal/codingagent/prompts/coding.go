@@ -237,6 +237,8 @@ func guidelinesFor(tools []string, toolGuidelines map[string][]string, promptGui
 	add(automaticMessagesRule)
 	// µPi: keep reasoning short and write replies directly instead of drafting in thinking.
 	add(conciseReasoningRule)
+	// µPi: protect unfamiliar files/changes from accidental deletion or overwrite.
+	add("Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them")
 	add("Be concise in your responses")
 	add("Show file paths clearly when working with files")
 	return out

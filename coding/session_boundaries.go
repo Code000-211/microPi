@@ -80,6 +80,7 @@ func (s *Session) handleAgentEvent(ctx context.Context, event agent.AgentEvent) 
 		if event.Message.User != nil {
 			s.overflowRecoveryAttempted.Store(false)
 			s.cutOffResponses.reset()
+			s.mediaLimits.resetRetries()
 			if update, removed := s.consumeQueuedMessage(event.Message); removed {
 				s.notifyAgentEventListeners(update)
 				s.publishQueueEvent(update)

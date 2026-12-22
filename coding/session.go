@@ -193,6 +193,8 @@ type Session struct {
 	closeResourcesOnce  sync.Once
 	// cutOffResponses answers responses that did nothing: cut off at the output limit, or stopped with thinking only (session_cut_off.go).
 	cutOffResponses cutOffResponses
+	// µPi: mediaLimits tracks learned per-session and per-route image count/byte caps after 400/413 rejections (session_media_limit.go).
+	mediaLimits mediaLimitState
 	// maxTokens is the opt-in session token budget (0 = unlimited/disabled).
 	maxTokens atomic.Int64
 	meterMu   sync.Mutex
@@ -747,18 +749,24 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 				}
 			}
 			// µPi: Item 9a — quarter-block hysteresis image eviction enforcing model.InputLimits
-			// capped to the working-set image budget (using limitsModel for virtual routing).
+			// capped to the working-set image budget (using limitsModel for virtual routing) and any
+			// learned tighter media limits from prior 400/413 rejections.
 			if sess != nil {
+				var limitsModel *ai.Model
 				var inputLimits *ai.ModelInputLimits
 				if m := sess.limitsModel(); m != nil {
+					limitsModel = m
 					inputLimits = m.InputLimits
 				}
-				messages = compaction.EvictImagesBlockCutLLM(messages, compaction.EffectiveImageLimits(inputLimits))
+				messages = compaction.EvictImagesBlockCutLLM(messages, sess.mediaLimits.effectiveLimits(limitsModel, inputLimits))
 			}
-			if !blocksImages || !svcs.SettingsManager().GetBlockImages() {
-				return messages
+			if blocksImages && svcs.SettingsManager().GetBlockImages() {
+				messages = blockImages(messages)
 			}
-			return blockImages(messages)
+			if sess != nil {
+				sess.mediaLimits.recordSent(messages)
+			}
+			return messages
 		}
 	}
 
@@ -3754,7 +3762,7 @@ func (s *Session) sendEvent(ev agent.AgentEvent) bool {
 // _willRetryAfterAgentEnd). It must run before post-run handling commits the
 // next retry attempt.
 func (s *Session) willRetryAfterAgentEnd(message *agent.AssistantMessage) bool {
-	if s.canRecoverUnsupportedThinking(message) {
+	if s.canRecoverUnsupportedThinking(message) || s.canRecoverMediaLimit(message) {
 		return true
 	}
 	if s.services == nil || s.SettingsManager() == nil {
@@ -3910,6 +3918,8 @@ func (s *Session) compact(ctx context.Context, customInstructions string) (*Comp
 		return fail(fmt.Errorf("coding: Compact: persist: %w", err), false)
 	}
 	s.refreshContext()
+	// µPi: clear session-scoped media limits after compaction shrinks history; explicit per-route caps remain cached.
+	s.mediaLimits.clearSessionLimits()
 	// µPi: M3↔M4 — compaction drops older file reads and nested instruction reminders from history.
 	if s.fileTracker != nil {
 		s.fileTracker.InvalidateHistoryResidency()
@@ -4710,6 +4720,8 @@ func (s *Session) runAutoCompaction(ctx context.Context, reason string, willRetr
 
 	s.resetThresholdCompactionFailure()
 	s.refreshContext()
+	// µPi: clear session-scoped media limits after compaction shrinks history; explicit per-route caps remain cached.
+	s.mediaLimits.clearSessionLimits()
 	// µPi: M3↔M4 — auto-compaction drops older file reads and nested instruction reminders from history.
 	if s.fileTracker != nil {
 		s.fileTracker.InvalidateHistoryResidency()

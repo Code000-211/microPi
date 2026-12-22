@@ -30,6 +30,7 @@ func TestBuildDefaultPromptMatchesUpstreamLayout(t *testing.T) {
 		"- " + orderedCallsRule + "\n" + // µPi: microPi's ordered-calls rule.
 		"- " + automaticMessagesRule + "\n" + // µPi: microPi's automatic-messages rule.
 		"- " + conciseReasoningRule + "\n" + // µPi: keep reasoning short.
+		"- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them\n" +
 		"- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\n" + docsSectionAt(docs, "", "") + "\n</docs>\n\n<cwd>\n/work/app\n</cwd>"
 	if got != want {
 		t.Fatalf("prompt mismatch\n--- got ---\n%s\n--- want ---\n%s", got, want)

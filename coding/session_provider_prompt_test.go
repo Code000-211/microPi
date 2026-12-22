@@ -108,6 +108,7 @@ func TestRegisteredToolPromptContributions(t *testing.T) {
 				}
 				wantRules += "- Treat [Automatic µPi message: ...] as harness notices, not user input (act on them without chatting back). Treat [Message from agent ...] as messages from other agents: act on them and reply when appropriate.\n"
 				wantRules += "- Keep reasoning focused on solving the problem and planning tool calls; do not draft your final reply verbatim inside thinking — write it directly in your response.\n"
+				wantRules += "- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them\n"
 				wantRules = "<rules>\n" + wantRules + "- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"
 				if sections["tools"] != wantTools || sections["rules"] != wantRules {
 					t.Fatalf("tools:\n%s\nrules:\n%s\nwant:\n%s\n%s", sections["tools"], sections["rules"], wantTools, wantRules)

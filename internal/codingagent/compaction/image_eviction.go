@@ -223,15 +223,30 @@ func estimateLLMMessageNonImageBytes(msg ai.Message) int {
 	return 64
 }
 
-// EvictImagesBlockCutLLM evicts oldest images in quarter-block steps from provider-level LLM messages
-// when image count or estimated request bytes exceed limits. Never mutates input slices or messages.
-// Returns messages unchanged when disabled or within budget.
-func EvictImagesBlockCutLLM(messages []ai.Message, limits *ai.ModelInputLimits) []ai.Message {
-	if !ImageEvictionEnabled() || len(messages) == 0 {
-		return messages
-	}
-	lim := resolveImageLimits(limits)
+// LLMMediaUsage summarizes image count, image payload bytes, and non-image bytes
+// in a provider-level LLM message slice using the same accounting as eviction.
+type LLMMediaUsage struct {
+	ImageCount int
+	ImageBytes int
+	BaseBytes  int
+}
 
+// MeasureLLMMedia counts images, image payload bytes, and non-image request bytes
+// across provider-level LLM messages without mutating them.
+func MeasureLLMMedia(messages []ai.Message) LLMMediaUsage {
+	imageSizes, baseBytes := collectLLMMediaSizes(messages)
+	totalImageBytes := 0
+	for _, sz := range imageSizes {
+		totalImageBytes += sz
+	}
+	return LLMMediaUsage{
+		ImageCount: len(imageSizes),
+		ImageBytes: totalImageBytes,
+		BaseBytes:  baseBytes,
+	}
+}
+
+func collectLLMMediaSizes(messages []ai.Message) ([]int, int) {
 	var imageSizes []int
 	baseBytes := 0
 	for _, msg := range messages {
@@ -291,6 +306,18 @@ func EvictImagesBlockCutLLM(messages []ai.Message, limits *ai.ModelInputLimits) 
 			}
 		}
 	}
+	return imageSizes, baseBytes
+}
+
+// EvictImagesBlockCutLLM evicts oldest images in quarter-block steps from provider-level LLM messages
+// when image count or estimated request bytes exceed limits. Never mutates input slices or messages.
+// Returns messages unchanged when disabled or within budget.
+func EvictImagesBlockCutLLM(messages []ai.Message, limits *ai.ModelInputLimits) []ai.Message {
+	if !ImageEvictionEnabled() || len(messages) == 0 {
+		return messages
+	}
+	lim := resolveImageLimits(limits)
+	imageSizes, baseBytes := collectLLMMediaSizes(messages)
 
 	cut := imageBlockCut(imageSizes, baseBytes, lim)
 	if cut <= 0 {

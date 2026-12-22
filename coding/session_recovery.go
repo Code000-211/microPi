@@ -299,6 +299,18 @@ func (s *Session) handlePostAgentRun(ctx context.Context) (bool, error) {
 			return !s.agentRunAborted(ctx), nil
 		}
 	}
+	if s.canRecoverMediaLimit(message) {
+		model := s.modelForMessage(message)
+		if model == nil {
+			model = s.limitsModel()
+		}
+		if s.mediaLimits.learn(message, model) {
+			if err := s.omitRecoveryAttempt(message); err != nil {
+				return false, err
+			}
+			return !s.agentRunAborted(ctx), nil
+		}
+	}
 	if s.isRetryableSessionError(message) {
 		retrying, err := s.prepareRetry(ctx, message)
 		if err != nil {
@@ -484,6 +496,7 @@ func (s *Session) noteAssistantMessageEnd(message *agent.AssistantMessage) assis
 	}
 	if message.StopReason != ai.StopReasonError && !s.isRetryableEmptyResponse(message) {
 		note.retryEnded = s.retryAttempt.Swap(0)
+		s.mediaLimits.resetRetries()
 	}
 	return note
 }

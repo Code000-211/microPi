@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package workflows
 
 import (
@@ -30,10 +32,11 @@ const (
 	nyanGIFEnvVar      = "MICROPI_NYAN_GIF"
 	nyanGIFDefaultName = "nyan.gif"
 
-	nyanGIFTotalLines = 8
-	nyanGIFImageRows  = 6
-	nyanGIFMaxCols    = 36
-	nyanGIFMaxFrames  = 24
+	nyanGIFTotalLines   = 8
+	nyanGIFImageRows    = 6
+	nyanGIFMaxCols      = 36
+	nyanGIFMaxFrames    = 24
+	nyanGIFMaxFileBytes = 10 << 20 // 10 MiB safety cap before decoding frames into RAM
 
 	ansiStarBright = "\x1b[38;5;255m"
 	ansiStarMid    = "\x1b[38;5;252m"
@@ -179,6 +182,9 @@ func loadNyanGIFFrames(path string) ([]nyanGIFFrame, error) {
 	}
 	if info.IsDir() {
 		return nil, fmt.Errorf("nyan gif path %q is a directory", path)
+	}
+	if info.Size() > nyanGIFMaxFileBytes {
+		return nil, fmt.Errorf("nyan gif %q is too large (%d bytes > %d)", path, info.Size(), nyanGIFMaxFileBytes)
 	}
 
 	nyanGIFCacheMu.Lock()

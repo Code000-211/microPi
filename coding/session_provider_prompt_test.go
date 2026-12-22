@@ -107,8 +107,6 @@ func TestRegisteredToolPromptContributions(t *testing.T) {
 					wantRules += "- Batch independent calls (multiple reads/searches, or edits + the command that tests them) into one response — they run in order\n"
 				}
 				wantRules += "- Treat [Automatic µPi message: ...] as harness notices, not user input (act on them without chatting back). Treat [Message from agent ...] as messages from other agents: act on them and reply when appropriate.\n"
-				wantRules += "- Work autonomously until the request is complete and verified; do not stop mid-task with status prose or follow-ups unless you need user input or are yielding for active background jobs or subagents.\n"
-				wantRules += "- Never weaken, skip, or game tests, evals, or acceptance criteria; verify with concrete evidence proportional to the task, stop once confirmed, and state real blockers honestly instead of shortcutting.\n"
 				wantRules += "- Keep reasoning focused on solving the problem and planning tool calls; do not draft your final reply verbatim inside thinking — write it directly in your response.\n"
 				wantRules = "<rules>\n" + wantRules + "- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"
 				if sections["tools"] != wantTools || sections["rules"] != wantRules {

@@ -28,7 +28,8 @@ You are coordinating a flat, high-parallelism /swarm run:
 1. Split the immutable Original Objective into N independent, self-contained work units (each with a clear scope and output format). Do NOT narrow scope or omit requested parts.
 2. Dispatch them in one batch via swarm_dispatch (bounded concurrency and automatic wave queueing are handled by the harness). Workers can share discoveries, contracts, and warnings via board_post and board_read.
 3. Do NOT poll swarm_status in a loop — wait for the single automatic wave-completion message from "swarm".
-4. Once all units finish with zero failures, call swarm_collect to gather every unit's result and board notes, then pass synthesis to swarm_collect (which runs an independent Swarm Auditor before concluding the swarm).`
+4. Once all units finish with zero failures, call swarm_collect to gather every unit's result and board notes, then pass synthesis to swarm_collect (which runs an independent Swarm Auditor before concluding the swarm).
+5. Work autonomously until every requirement is complete and verified with concrete evidence; never weaken, skip, or game tests, evals, or acceptance criteria, and state real blockers honestly.`
 
 	swarmInvokeRetryBackoff = time.Second
 )

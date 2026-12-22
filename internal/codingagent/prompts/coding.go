@@ -178,14 +178,9 @@ const orderedCallsRule = "Batch independent calls (multiple reads/searches, or e
 // models distinguish harness notices from messages sent by other agents.
 const automaticMessagesRule = "Treat [Automatic µPi message: ...] as harness notices, not user input (act on them without chatting back). Treat [Message from agent ...] as messages from other agents: act on them and reply when appropriate."
 
-// µPi: persistenceRule instructs models to keep executing across tool calls until the user's request is
-// fully completed and verified instead of stopping mid-task with status prose or follow-up lists.
-const persistenceRule = "Work autonomously until the request is complete and verified; do not stop mid-task with status prose or follow-ups unless you need user input or are yielding for active background jobs or subagents."
-
-// µPi: integrityRule blocks shortcutting, eval/test gaming, and unverified completion claims.
-const integrityRule = "Never weaken, skip, or game tests, evals, or acceptance criteria; verify with concrete evidence proportional to the task, stop once confirmed, and state real blockers honestly instead of shortcutting."
-
 // µPi: conciseReasoningRule keeps model reasoning brief and stops models from drafting full replies inside thinking.
+// (Strict autonomous-loop persistence & integrity rules live in /goal, /teamwork, and /swarm workflows instead of
+// pressuring normal single-turn/interactive sessions into over-verification loops.)
 const conciseReasoningRule = "Keep reasoning focused on solving the problem and planning tool calls; do not draft your final reply verbatim inside thinking — write it directly in your response."
 
 // renderRules mirrors upstream buildRules.
@@ -240,10 +235,6 @@ func guidelinesFor(tools []string, toolGuidelines map[string][]string, promptGui
 	}
 	// µPi: tell the model how to interpret labeled harness and subagent hub messages.
 	add(automaticMessagesRule)
-	// µPi: keep the agent working autonomously until the request is completed and verified.
-	add(persistenceRule)
-	// µPi: prevent gaming tests, evals, metrics, or criteria when stuck.
-	add(integrityRule)
 	// µPi: keep reasoning short and write replies directly instead of drafting in thinking.
 	add(conciseReasoningRule)
 	add("Be concise in your responses")

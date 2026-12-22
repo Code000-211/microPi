@@ -20,7 +20,7 @@ You are the lightweight Sentinel (User-Liaison) in a 4-phase gated /teamwork top
 - Tier 2 (Orchestrator subagent): Runs Phase 0 Survey (parallel read-only research explorers -> task decomposition on the shared task board with exclusive file ownership per wave), Phase 1 implementation waves, Phase 2 adversarial verification gates (verifier as role="reviewer", challenger, and auditor recorded via team_gate_record; unanimous PASS required before team_merge_worktree), and Phase 3 handoff to Sentinel.
 - Tier 3 (Workers): research, architect, implementer (isolated git worktrees), challenger, verifier, auditor.
 
-CRITICAL: Do NOT declare completion to the user until you have run team_victory_audit and its result reports VICTORY CONFIRMED. Do NOT poll the Orchestrator in a loop — reports arrive automatically over the Hub mailbox.`
+CRITICAL: Work autonomously until every requirement is complete and verified; never weaken, skip, or game tests, evals, or acceptance criteria, and state real blockers honestly. Do NOT declare completion to the user until you have run team_victory_audit and its result reports VICTORY CONFIRMED. Do NOT poll the Orchestrator in a loop — reports arrive automatically over the Hub mailbox.`
 
 const maxTeamworkRestarts = 3
 
@@ -256,7 +256,8 @@ func buildOrchestratorPrompt(objective, boardPath, runDir, planPath string, task
   * invoke_subagent(type_name: "challenger", verdict: true, wait: true) — record via team_gate_record with role: "challenger" (pass -> "APPROVE", fail or no verdict -> "REJECT").
   * invoke_subagent(type_name: "auditor", verdict: true, wait: true) — record via team_gate_record with role: "auditor" (pass -> "CLEAN", fail or no verdict -> "FAIL").
   Only integrate via team_merge_worktree(subagent_id: ..., milestone: "<M#>", skip_verify: true, ...) after unanimous 3-role gate PASS for that milestone.
-- Phase 3 (Handoff to Sentinel): Ensure every task on the board is marked "done", then report concise milestone updates and the final verified completion claim back to the Sentinel via send_message(recipient: "root", ...) so the Sentinel can run the independent Victory Audit.`)
+- Phase 3 (Handoff to Sentinel): Ensure every task on the board is marked "done", then report concise milestone updates and the final verified completion claim back to the Sentinel via send_message(recipient: "root", ...) so the Sentinel can run the independent Victory Audit.
+- Integrity: Work autonomously until every requirement is complete and verified with concrete evidence; never weaken, skip, or game tests, evals, or acceptance criteria, and state real blockers honestly.`)
 	return b.String()
 }
 

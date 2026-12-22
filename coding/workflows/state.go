@@ -61,9 +61,10 @@ type Controller struct {
 }
 
 type goalState struct {
-	snap        coding.GoalSnapshot
-	startedAt   time.Time
-	initialCost float64
+	snap          coding.GoalSnapshot
+	startedAt     time.Time
+	initialCost   float64
+	initialTokens int
 }
 
 type teamworkState struct {

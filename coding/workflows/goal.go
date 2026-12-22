@@ -22,8 +22,11 @@ func (c *Controller) startGoalWithCriteria(objective string, criteria []coding.G
 	c.deactivateOtherModes("goal")
 	cfg := c.config().Goal
 	var baseCost float64
+	var baseTokens int
 	if c.sess != nil {
-		baseCost = c.sess.GetSessionStats().Cost
+		stats := c.sess.GetSessionStats()
+		baseCost = stats.Cost
+		baseTokens = stats.Tokens.Total
 	}
 	now := time.Now()
 	c.mu.Lock()
@@ -38,13 +41,15 @@ func (c *Controller) startGoalWithCriteria(objective string, criteria []coding.G
 			MaxRounds:         cfg.MaxRounds,
 			MaxDurationMin:    cfg.MaxDurationMin,
 			MaxCostUSD:        cfg.MaxCostUSD,
+			MaxTokens:         cfg.MaxTokens,
 			StartedAt:         &now,
 			InitialCostUSD:    baseCost,
 			VerifyCommands:    verifyCmds,
 			Criteria:          criteria,
 		},
-		startedAt:   now,
-		initialCost: baseCost,
+		startedAt:     now,
+		initialCost:   baseCost,
+		initialTokens: baseTokens,
 	}
 	c.persistGoalLocked()
 	c.mu.Unlock()
@@ -218,6 +223,24 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 			return extension.AgentBeforeSettleEventResult{}, false
 		}
 	}
+	if g.MaxTokens > 0 && c.sess != nil {
+		spentTokens := c.sess.GetSessionStats().Tokens.Total - c.goal.initialTokens
+		if spentTokens >= g.MaxTokens {
+			reason := fmt.Sprintf("reached max token budget (%d / %d tokens)", spentTokens, g.MaxTokens)
+			g.Active = false
+			g.VerifierSummary = reason
+			c.activeMode = ""
+			c.persistGoalLocked()
+			ui := c.lastUI
+			c.mu.Unlock()
+			c.syncActiveWorkflowTools()
+			c.notify()
+			if ui != nil {
+				ui.Notify("Goal paused: "+reason, "warning")
+			}
+			return extension.AgentBeforeSettleEventResult{}, false
+		}
+	}
 
 	g.Round++
 	snapCopy := *g
@@ -321,8 +344,11 @@ func goalUpdateTool(pi extension.API) extension.ToolDefinition {
 				cfg := ctrl.config().Goal
 				now := time.Now()
 				var baseCost float64
+				var baseTokens int
 				if ctrl.sess != nil {
-					baseCost = ctrl.sess.GetSessionStats().Cost
+					stats := ctrl.sess.GetSessionStats()
+					baseCost = stats.Cost
+					baseTokens = stats.Tokens.Total
 				}
 				ctrl.goal = &goalState{
 					snap: coding.GoalSnapshot{
@@ -331,11 +357,13 @@ func goalUpdateTool(pi extension.API) extension.ToolDefinition {
 						MaxRounds:      cfg.MaxRounds,
 						MaxDurationMin: cfg.MaxDurationMin,
 						MaxCostUSD:     cfg.MaxCostUSD,
+						MaxTokens:      cfg.MaxTokens,
 						StartedAt:      &now,
 						InitialCostUSD: baseCost,
 					},
-					startedAt:   now,
-					initialCost: baseCost,
+					startedAt:     now,
+					initialCost:   baseCost,
+					initialTokens: baseTokens,
 				}
 				ctrl.activeMode = "goal"
 				autoInit = true

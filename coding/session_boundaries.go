@@ -39,6 +39,9 @@ func (s *Session) installAgentBoundaryHooks() {
 		if decision != nil && decision.Action == agent.AgentTurnEnd {
 			return decision, nil
 		}
+		if s.tokenBudgetStopped() {
+			return &agent.AgentTurnDecision{Action: agent.AgentTurnEnd}, nil
+		}
 		// µPi: before the other reasons to go on: a run that goes on anyway (a queued job report, an extension) still needs the notice and
 		// the lower thinking level, or the next response thinks to the limit again (agent-session.ts _installAgentBoundaryHooks).
 		var maxTokens int
@@ -127,6 +130,7 @@ func (s *Session) dispatchTurnEndBoundary(ctx context.Context, event agent.TurnE
 			s.lastActivityOutcome = extension.AgentActivityAborted
 		}
 	}
+	budgetStopped := s.onTurnEndMeter(event)
 	runner := s.currentRunner()
 	if runner == nil || !runner.HasHandlers(icodingagent.EventTurnEnd) {
 		return false, nil
@@ -171,7 +175,7 @@ func (s *Session) dispatchTurnEndBoundary(ctx context.Context, event agent.TurnE
 	if err := s.commitBoundaryDrafts(result.Entries); err != nil {
 		return false, err
 	}
-	if !result.Continue {
+	if !result.Continue || budgetStopped {
 		return false, nil
 	}
 	// upstream: agent-session.ts _dispatchTurnEndBoundary builds the final context only when a handler asked to continue. The check reuses the last preview's projection while the session is as that preview found it.

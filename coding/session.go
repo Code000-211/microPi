@@ -193,6 +193,10 @@ type Session struct {
 	closeResourcesOnce  sync.Once
 	// cutOffResponses answers responses that did nothing: cut off at the output limit, or stopped with thinking only (session_cut_off.go).
 	cutOffResponses cutOffResponses
+	// maxTokens is the opt-in session token budget (0 = unlimited/disabled).
+	maxTokens atomic.Int64
+	meterMu   sync.Mutex
+	meter     sessionMeterState
 	// extensionsBound is set by BindExtensions, with any bindings: a reload restarts the extensions only for a host that bound them (agent-session.ts _extensionsBound).
 	extensionsBound           atomic.Bool
 	extensionBindingsMu       sync.Mutex
@@ -479,6 +483,9 @@ type SessionOptions struct {
 	// NoSession disables session persistence while keeping the session id usable
 	// for provider cache affinity.
 	NoSession bool
+
+	// MaxTokens is an opt-in session token budget cap (0 = disabled/unlimited).
+	MaxTokens int
 
 	// EventBufferSize controls the buffer for Session.Events(). Zero
 	// → 64 (a sensible default that won't block typical UI consumers
@@ -1048,6 +1055,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	}
 	sess.inner.Store(inner)
 	sess.noSession.Store(opts.NoSession)
+	sess.SetMaxTokens(opts.MaxTokens)
 	sess.resourceLoader.Store(resourceLoader)
 	sess.SetScopedModels(opts.ScopedModels)
 	var initialToolNames []string

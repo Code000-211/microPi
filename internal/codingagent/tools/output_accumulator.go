@@ -124,11 +124,11 @@ func newOutputAccumulator(maxLines, maxBytes int, tempFilePrefix string) *Output
 }
 
 // µPi: what the model gets of a shell command's output: its first lines (the first error) and its end (the summary),
-// with a 25/75 head/tail byte split (8 KiB head within 32 KiB total) and per-line shaping above 2,000 runes.
+// with a 25/75 head/tail byte split (4 KiB head within 16 KiB total) and per-line shaping above 2,000 runes.
 const (
-	shellMaxBytes     = 32 * 1024
+	shellMaxBytes     = 16 * 1024
 	shellHeadLines    = 40
-	shellHeadBytes    = 8 * 1024
+	shellHeadBytes    = 4 * 1024
 	shellMaxLineChars = 2000
 )
 

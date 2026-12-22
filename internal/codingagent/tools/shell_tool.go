@@ -932,6 +932,9 @@ func formatShellOutput(snapshot OutputSnapshot, lastLineBytes int, emptyText str
 	if snapshot.clean && snapshot.FullOutputSHA256 != "" && os.Getenv("MICROPI_TRUNCATE_SHA256") != "0" {
 		shaPrefix = "(full sha256: " + snapshot.FullOutputSHA256[:min(16, len(snapshot.FullOutputSHA256))] + ")\n"
 	}
+	if snapshot.clean {
+		shaPrefix += "Tip: narrow noisy commands (rg/head/tail) or read the saved file selectively.\n"
+	}
 	// µPi: the kept head is named before the tail (microPi bash.ts CallOutput.format).
 	startLine := tr.TotalLines - (tr.OutputLines - snapshot.HeadLines) + 1
 	endLine := tr.TotalLines

@@ -114,7 +114,7 @@ func (t *ReadTool) schema(borrow bool) ai.ToolSchema {
 		"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},
 		"offset":{"type":"number","description":"Line number to start reading from (1-indexed)"},
 		"limit":{"type":"number","description":"Maximum number of lines to read"},
-		"question":{"type":"string","description":"Optional question for an isolated single-turn vision check of an image file. Returns only the text answer so repeated screenshot/render checks do not inflate the main context or prompt cache. Omit to attach the image directly."}
+		"question":{"type":"string","description":"Optional question for an isolated single-turn vision check of an image file (returns only text — 0 image tokens in main context). Prefer this for repeated screenshot/render checks, and batch multiple read calls in one response when inspecting several images/files. Omit to attach the image directly."}
 	}}`, borrow)
 }
 

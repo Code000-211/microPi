@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
 )
 
@@ -75,8 +76,8 @@ type Options struct {
 	Project string
 }
 
-// µPi: slimmed preamble so the model identifies cleanly as µPi rather than pi/PiG.
-const preamble = "You are an expert coding assistant operating inside µPi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files."
+// µPi: slimmed preamble with exact version so the model identifies cleanly as µPi without wasting turns discovering its version.
+var preamble = "You are an expert coding assistant operating inside µPi " + pigversion.MicroPiVersion + ", a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files."
 
 type section struct{ name, content string }
 
@@ -170,9 +171,8 @@ func BuildSystemPromptSections(o Options) ai.OrderedSections {
 // PigExamplesLocation is PiG's examples directory. pig additive (D22): PiG's examples are published in its repository, not materialized beside the documentation bundle.
 const PigExamplesLocation = "https://github.com/MichaelKinsy/PiG/tree/main/examples"
 
-// orderedCallsRule is microPi's rule (buildRules), there when tools are: a response's calls run in order when one of
-// them changes files or runs a command, so an edit and the command that tests it can come in one response.
-const orderedCallsRule = "Put calls that need no answer in between into one response: they run in order, so all edits for a fix and the command that tests them go together"
+// orderedCallsRule is microPi's rule (buildRules), there when tools are: independent calls (reads, searches, or edits + test command) go together in one response.
+const orderedCallsRule = "Batch independent calls (multiple reads/searches, or edits + the command that tests them) into one response — they run in order"
 
 // µPi: automaticMessagesRule reinforces the headers added in agent/messages.go and coding/subagents/manager.go so
 // models distinguish harness notices from messages sent by other agents.

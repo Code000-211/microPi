@@ -104,7 +104,7 @@ func TestRegisteredToolPromptContributions(t *testing.T) {
 				wantTools = "<tools>\n" + wantTools + "\n\nAdditional tools may be available.\n</tools>"
 				// µPi: microPi's ordered-calls rule (when tools are active) and automatic-messages rule.
 				if len(session.ActiveToolNames()) > 0 {
-					wantRules += "- Put calls that need no answer in between into one response: they run in order, so all edits for a fix and the command that tests them go together\n"
+					wantRules += "- Batch independent calls (multiple reads/searches, or edits + the command that tests them) into one response — they run in order\n"
 				}
 				wantRules += "- Treat [Automatic µPi message: ...] as harness notices, not user input (act on them without chatting back). Treat [Message from agent ...] as messages from other agents: act on them and reply when appropriate.\n"
 				wantRules += "- Work autonomously until the request is complete and verified; do not stop mid-task with status prose or follow-ups unless you need user input or are yielding for active background jobs or subagents.\n"

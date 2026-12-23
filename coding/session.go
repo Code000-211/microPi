@@ -1334,6 +1334,9 @@ func (s *Session) SendContentWithPreflight(ctx context.Context, content []ai.Use
 // prepareContentRun is _startRun up to agent.prompt for a user prompt: it marks the Session busy, runs _prepareRun (the compaction check,
 // before_agent_start and image normalization), appends the messages held meanwhile, calls preflight and claims the Agent.
 func (s *Session) prepareContentRun(ctx context.Context, content []ai.UserContentBlock, preflight func()) (*PreparedPromptRun, error) {
+	if s.tokenBudgetStopped() {
+		return nil, s.tokenBudgetExceededError()
+	}
 	if s.IsStreaming() {
 		return nil, errAgentAlreadyProcessing
 	}
@@ -1815,6 +1818,10 @@ func (s *Session) ReplaceInner(sess *icodingagent.Session) {
 	s.AbortCompaction()
 	s.AbortBranchSummary()
 	s.resetThresholdCompactionFailure()
+	s.meterMu.Lock()
+	s.meter = sessionMeterState{}
+	s.meterMu.Unlock()
+	s.mediaLimits.resetSession()
 	s.installCacheWarmer(sess, nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3261,7 +3268,27 @@ func (s *Session) inspectImageSidecall(ctx context.Context, _ string, img ai.Ima
 			},
 		},
 	})
-	stream, err := streamFn(ctx, model, req, ai.StreamOptions{MaxTokens: 512})
+	maxTokens := 2048
+	if model.Capabilities.MaxOutputTokens > 0 {
+		maxTokens = min(maxTokens, model.Capabilities.MaxOutputTokens)
+	}
+	opts := ai.StreamOptions{MaxTokens: maxTokens}
+	effectiveModel := model
+	if model.ProviderMeta.Reasoning || model.Capabilities.MaxThinking != "" {
+		effectiveModel = s.cutOffResponses.applyLearnedThinking(model)
+		lowest := ai.ClampThinkingLevel(effectiveModel, ai.ThinkingOff)
+		opts.Thinking = lowest.ReasoningOption()
+		opts.IsReasoning = true
+		if lowest == ai.ThinkingOff {
+			switch effectiveModel.ProviderMeta.API {
+			case ai.APIGoogleGenerativeAI, ai.APIGoogleVertex:
+				opts.GoogleThinking = &ai.GoogleThinkingOptions{Enabled: false}
+			default:
+				opts.ThinkingEnabled = new(false)
+			}
+		}
+	}
+	stream, err := streamFn(ctx, effectiveModel, req, opts)
 	if err != nil {
 		return "", err
 	}
@@ -3762,8 +3789,16 @@ func (s *Session) sendEvent(ev agent.AgentEvent) bool {
 // _willRetryAfterAgentEnd). It must run before post-run handling commits the
 // next retry attempt.
 func (s *Session) willRetryAfterAgentEnd(message *agent.AssistantMessage) bool {
+	if s.tokenBudgetStopped() {
+		return false
+	}
 	if s.canRecoverUnsupportedThinking(message) || s.canRecoverMediaLimit(message) {
 		return true
+	}
+	if message != nil && message.StopReason == ai.StopReasonError {
+		if len(parseSupportedThinkingLevelWire(message.ErrorMessage)) > 0 || parseMediaLimitMessage(message).kind != mediaLimitNone {
+			return false
+		}
 	}
 	if s.services == nil || s.SettingsManager() == nil {
 		return false
@@ -4340,6 +4375,9 @@ func (s *Session) checkCompaction(ctx context.Context, assistantMsg *agent.Assis
 
 // checkCompactionDecision resolves recovery and threshold policy before delegating the admitted operation.
 func (s *Session) checkCompactionDecision(ctx context.Context, assistantMsg *agent.AssistantMessage, skipAbortedCheck bool, compact func(context.Context, string, bool) (bool, error)) (bool, error) {
+	if s.tokenBudgetStopped() {
+		return false, nil
+	}
 	model := s.Model()
 	settings, err := s.compactionSettings()
 	if err != nil {
@@ -4464,9 +4502,9 @@ func (s *Session) latchThresholdCompactionFailure() {
 }
 
 func (s *Session) resetThresholdCompactionFailure() {
+	s.thresholdCompactionFailed.Store(false)
 	s.thresholdCompactionCooldown.Store(0)
 	s.thresholdCompactionCooldownOn.Store(false)
-	s.thresholdCompactionFailed.Store(false)
 }
 
 // thresholdCompactionSuppressed reports whether automatic threshold compaction is in cooldown after
@@ -4508,7 +4546,7 @@ func (s *Session) OnCompactionSettingsChanged() {
 // (session_before_compact). It reports whether the compaction is to wait: a summary is being made, and the context is below where it
 // stops. µPi (agent-session.ts _compactAhead).
 func (s *Session) compactAhead(contextTokens, contextWindow int, settings compaction.CompactionSettings) bool {
-	if !compaction.AheadEnabled() || !settings.Enabled || s.thresholdCompactionFailed.Load() {
+	if !compaction.AheadEnabled() || !settings.Enabled || s.thresholdCompactionFailed.Load() || s.tokenBudgetStopped() {
 		return false
 	}
 	model := s.Model()

@@ -675,7 +675,7 @@ func resolveMaxTokens(flags Args) (int, *codingagent.AgentSessionRuntimeDiagnost
 	limit, err := coding.ParseTokenBudget(raw)
 	if err != nil {
 		return 0, &codingagent.AgentSessionRuntimeDiagnostic{
-			Type:    "warning",
+			Type:    "error",
 			Message: fmt.Sprintf("Invalid MICROPI_MAX_TOKENS value %q: %v. Expected non-negative integer or k/m suffix (e.g. 4M, 500k, 4_000_000; 0 disables).", raw, err),
 		}
 	}

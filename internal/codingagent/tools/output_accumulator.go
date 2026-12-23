@@ -637,7 +637,7 @@ func (a *OutputAccumulator) Snapshot(persistIfTruncated bool) OutputSnapshot {
 		}
 		text = append(append([]byte(nil), text...), open...)
 	}
-	tr := truncationResult(truncate.TruncateTailBytes(text, max(1, a.maxBytes-len(head)), max(1, a.maxLines-headLines)), a.maxBytes, a.maxLines)
+	tr := truncationResult(truncate.TruncateTailBytes(text, int(tailBudgetMin1(uint64(max(a.maxBytes, 0)), uint64(len(head)))), max(1, a.maxLines-headLines)), a.maxBytes, a.maxLines)
 	useHead := false
 	omitted := 0
 	if head != "" {
@@ -785,10 +785,15 @@ var newline = []byte{'\n'}
 
 func (a *OutputAccumulator) trimTail() {
 	buffer := a.tail
-	if len(buffer) <= a.maxRollingBytes {
+	var capBytes uint64
+	if a.maxRollingBytes > 0 {
+		capBytes = uint64(a.maxRollingBytes)
+	}
+	drop := int(boundedDropBytes(uint64(len(buffer)), capBytes))
+	if drop == 0 {
 		return
 	}
-	start := len(buffer) - a.maxRollingBytes
+	start := drop
 	for start < len(buffer) && buffer[start]&0xc0 == 0x80 {
 		start++
 	}

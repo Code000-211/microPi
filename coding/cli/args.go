@@ -301,11 +301,11 @@ func parseArgs(args []string) Args {
 			flags.Remote = strings.TrimPrefix(arg, "--remote=")
 		case arg == "--max-tokens":
 			if i+1 >= len(args) {
-				flags.Diagnostics = append(flags.Diagnostics, argDiagnostic{Type: "warning", Message: "--max-tokens requires a value (e.g. 4000000, 4M, 500k; 0 disables)"})
+				flags.Diagnostics = append(flags.Diagnostics, argDiagnostic{Type: "error", Message: "--max-tokens requires a value (e.g. 4000000, 4M, 500k; 0 disables)"})
 			} else {
 				i++
 				if limit, err := coding.ParseTokenBudget(args[i]); err != nil {
-					flags.Diagnostics = append(flags.Diagnostics, argDiagnostic{Type: "warning", Message: fmt.Sprintf("Invalid --max-tokens value %q: %v. Expected non-negative integer or k/m suffix (e.g. 4M, 500k, 4_000_000; 0 disables).", args[i], err)})
+					flags.Diagnostics = append(flags.Diagnostics, argDiagnostic{Type: "error", Message: fmt.Sprintf("Invalid --max-tokens value %q: %v. Expected non-negative integer or k/m suffix (e.g. 4M, 500k, 4_000_000; 0 disables).", args[i], err)})
 				} else {
 					flags.MaxTokens = limit
 					flags.maxTokensSet = true
@@ -314,7 +314,7 @@ func parseArgs(args []string) Args {
 		case strings.HasPrefix(arg, "--max-tokens="):
 			raw := strings.TrimPrefix(arg, "--max-tokens=")
 			if limit, err := coding.ParseTokenBudget(raw); err != nil {
-				flags.Diagnostics = append(flags.Diagnostics, argDiagnostic{Type: "warning", Message: fmt.Sprintf("Invalid --max-tokens value %q: %v. Expected non-negative integer or k/m suffix (e.g. 4M, 500k, 4_000_000; 0 disables).", raw, err)})
+				flags.Diagnostics = append(flags.Diagnostics, argDiagnostic{Type: "error", Message: fmt.Sprintf("Invalid --max-tokens value %q: %v. Expected non-negative integer or k/m suffix (e.g. 4M, 500k, 4_000_000; 0 disables).", raw, err)})
 			} else {
 				flags.MaxTokens = limit
 				flags.maxTokensSet = true

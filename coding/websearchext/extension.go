@@ -59,6 +59,7 @@ const (
 	enrichTimeout        = 1500 * time.Millisecond
 	searchCacheTTL       = 60 * time.Second
 	excerptCacheTTL      = 5 * time.Minute
+	excerptNegCacheTTL   = 60 * time.Second
 	maxSearchCacheItems  = 64
 	maxExcerptCacheItems = 128
 )
@@ -348,7 +349,11 @@ func (c *Client) enrich(parent context.Context, hits []WebHit) {
 			defer wg.Done()
 			text := c.fetchExcerpt(ctx, u)
 			if text != "" {
-				c.putCachedExcerpt(u, text)
+				c.putCachedExcerpt(u, text, excerptCacheTTL)
+			} else if ctx.Err() == nil {
+				// Negatively cache empty/failed responses so repeated calls do not
+				// re-hit failing/403 URLs; skip when cancelled by early completion.
+				c.putCachedExcerpt(u, "", excerptNegCacheTTL)
 			}
 			done <- fetchResult{idx: i, text: text}
 		}(idx, link)
@@ -448,7 +453,7 @@ func (c *Client) getCachedExcerpt(link string) (string, bool) {
 	return entry.text, true
 }
 
-func (c *Client) putCachedExcerpt(link, text string) {
+func (c *Client) putCachedExcerpt(link, text string, ttl time.Duration) {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -462,7 +467,7 @@ func (c *Client) putCachedExcerpt(link, text string) {
 			clear(c.excerptCache)
 		}
 	}
-	c.excerptCache[link] = cachedExcerpt{text: text, expires: now.Add(excerptCacheTTL)}
+	c.excerptCache[link] = cachedExcerpt{text: text, expires: now.Add(ttl)}
 }
 
 func webURL(u *url.URL) bool {

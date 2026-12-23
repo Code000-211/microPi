@@ -3,8 +3,10 @@
 package coding
 
 import (
+	"math"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/MichaelKinsy/PiG/agent"
@@ -95,8 +97,11 @@ var (
 		regexp.MustCompile(`(?i)\b(\d+)\s+images?\s+(?:allowed|max(?:imum)?|limit)\b`),
 	}
 
-	genericTooManyImagesRe = regexp.MustCompile(`(?i)(?:too[_ ]many[_ ]images?|exceed(?:s|ed)?[^.\n]{0,40}\bimage(?:s|\s+limit)\b|image\s+count\s+(?:limit|exceeded)|maximum\s+(?:number\s+of\s+)?images?\s+exceeded)`)
-	payloadTooLargeRe      = regexp.MustCompile(`(?i)(?:\b413\b|payload\s+too\s+large|request\s+entity\s+too\s+large|request\s+too\s+large|body\s+too\s+large)`)
+	explicitTooManyImagesRe = regexp.MustCompile(`(?i)(?:too[_ ]many[_ ]images?|image\s+count\s+(?:limit|exceeded)|maximum\s+(?:number\s+of\s+)?images?\s+exceeded)`)
+	genericExceedsImageRe   = regexp.MustCompile(`(?i)exceed(?:s|ed)?[^.\n]{0,40}\bimage(?:s|\s+limit)\b`)
+	nonCountImageErrorRe    = regexp.MustCompile(`(?i)\b(?:dimensions?|pixels?|resolution|width|height|format|aspect(?:\s+ratio)?|size|bytes?|kib|kb|mib|mb|gib|gb|tib|tb|rate|quota|payload|tokens?)\b`)
+	nonCountUnitSuffixRe    = regexp.MustCompile(`(?i)^(?:\.\d+)?\s*(?:(?:kb|kib|mb|mib|gb|gib|tb|tib|bytes?|px|pixels?)\b|%|x\s*\d+\b)`)
+	payloadTooLargeRe       = regexp.MustCompile(`(?i)(?:^\s*413\b|HTTP(?:/\d\.\d)?\s+413\b|\bstatus(?:\s+code)?\s*[:=]?\s*413\b|\berror\s+413\b|payload\s+too\s+large|content\s+too\s+large|request\s+entity\s+too\s+large|request\s+too\s+large|body\s+too\s+large)`)
 )
 
 // parseMediaLimitError classifies provider image-count and payload-size errors.
@@ -105,15 +110,28 @@ func parseMediaLimitError(errMsg string) mediaLimitError {
 	if errMsg == "" {
 		return mediaLimitError{}
 	}
-	for _, re := range explicitImageCapPatterns {
-		if m := re.FindStringSubmatch(errMsg); len(m) >= 2 {
-			n, err := strconv.Atoi(m[1])
+	for i, re := range explicitImageCapPatterns {
+		if loc := re.FindStringSubmatchIndex(errMsg); len(loc) >= 4 {
+			if (i == 4 || i == 5) && nonCountUnitSuffixRe.MatchString(errMsg[loc[1]:]) {
+				continue
+			}
+			if i == 5 {
+				matched := strings.ToLower(errMsg[loc[0]:loc[1]])
+				isExplicitCount := strings.HasPrefix(matched, "image_count") || strings.HasPrefix(matched, "num_images") || strings.Contains(matched, ">")
+				if !isExplicitCount && nonCountImageErrorRe.MatchString(errMsg) {
+					continue
+				}
+			}
+			n, err := strconv.Atoi(errMsg[loc[2]:loc[3]])
 			if err == nil && n > 0 && n < 1_000_000 {
 				return mediaLimitError{kind: mediaLimitCount, explicit: n}
 			}
 		}
 	}
-	if genericTooManyImagesRe.MatchString(errMsg) {
+	if explicitTooManyImagesRe.MatchString(errMsg) {
+		return mediaLimitError{kind: mediaLimitCount}
+	}
+	if genericExceedsImageRe.MatchString(errMsg) && !nonCountImageErrorRe.MatchString(errMsg) {
 		return mediaLimitError{kind: mediaLimitCount}
 	}
 	if payloadTooLargeRe.MatchString(errMsg) {
@@ -122,40 +140,106 @@ func parseMediaLimitError(errMsg string) mediaLimitError {
 	return mediaLimitError{}
 }
 
+// parseMediaLimitMessage classifies provider image-count and payload-size rejections,
+// also checking structured HTTP status 413 on FailureResponse when present.
+func parseMediaLimitMessage(message *agent.AssistantMessage) mediaLimitError {
+	if message == nil {
+		return mediaLimitError{}
+	}
+	parsed := parseMediaLimitError(message.ErrorMessage)
+	if parsed.kind == mediaLimitNone && message.FailureResponse != nil && message.FailureResponse.Status == 413 {
+		return mediaLimitError{kind: mediaLimitPayloadBytes}
+	}
+	return parsed
+}
+
+// headroomImageCapU32 applies ~25% KV-cache headroom (floor(cap * 3 / 4), floored at 1)
+// using overflow-free quotient/remainder arithmetic for all uint32 values.
+func headroomImageCapU32(explicitCap uint32) uint32 {
+	q := explicitCap / 4
+	r := explicitCap % 4
+	res := 3*q + (3*r)/4
+	if res < 1 {
+		return 1
+	}
+	return res
+}
+
+// halvedImageTargetU32 halves a sent image count (floored at 1) for non-explicit 400 retries.
+func halvedImageTargetU32(sentImages uint32) uint32 {
+	half := sentImages / 2
+	if half < 1 {
+		return 1
+	}
+	return half
+}
+
+// halvedImageBytesU64 halves a sent image byte budget (floored at floorBytes) for 413 retries.
+func halvedImageBytesU64(sentBytes, floorBytes uint64) uint64 {
+	half := sentBytes / 2
+	if half < floorBytes {
+		return floorBytes
+	}
+	return half
+}
+
+// minPositiveU32 returns the smaller of two positive uint32 limits, treating 0 as unset.
+func minPositiveU32(a, b uint32) uint32 {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	if b < a {
+		return b
+	}
+	return a
+}
+
 // headroomImageCap applies ~25% KV-cache headroom when tightening an explicit
 // image-count cap (floor(cap * 0.75) for cap > 1, floored at 1).
 func headroomImageCap(explicitCap int) int {
 	if explicitCap <= 1 {
 		return 1
 	}
-	return max(1, (explicitCap*3)/4)
+	if int64(explicitCap) > math.MaxUint32 {
+		q := explicitCap / 4
+		r := explicitCap % 4
+		return 3*q + (3*r)/4
+	}
+	return int(headroomImageCapU32(uint32(explicitCap)))
 }
 
 func minPositive(a, b int) int {
-	switch {
-	case a <= 0:
+	if a <= 0 {
 		return b
-	case b <= 0:
-		return a
-	case b < a:
-		return b
-	default:
+	}
+	if b <= 0 {
 		return a
 	}
+	if a <= int(^uint32(0)>>1) && b <= int(^uint32(0)>>1) {
+		return int(minPositiveU32(uint32(a), uint32(b)))
+	}
+	if b < a {
+		return b
+	}
+	return a
 }
 
-func planMediaLimitRecovery(errMsg string, lastSent compaction.LLMMediaUsage, retriesInARow int) (mediaLimitPlan, bool) {
+func planMediaLimitRecovery(parsed mediaLimitError, lastSent compaction.LLMMediaUsage, retriesInARow int) (mediaLimitPlan, bool) {
 	if !compaction.ImageEvictionEnabled() || retriesInARow >= maxMediaLimitRetries || lastSent.ImageCount <= 0 {
 		return mediaLimitPlan{}, false
 	}
-	parsed := parseMediaLimitError(errMsg)
 	switch parsed.kind {
 	case mediaLimitCount:
 		target := 0
 		if parsed.explicit > 0 {
 			target = headroomImageCap(parsed.explicit)
+		} else if int64(lastSent.ImageCount) > math.MaxUint32 {
+			target = lastSent.ImageCount / 2
 		} else {
-			target = max(1, lastSent.ImageCount/2)
+			target = int(halvedImageTargetU32(uint32(lastSent.ImageCount)))
 		}
 		if target >= lastSent.ImageCount {
 			return mediaLimitPlan{}, false
@@ -169,7 +253,7 @@ func planMediaLimitRecovery(errMsg string, lastSent compaction.LLMMediaUsage, re
 		if lastSent.ImageBytes <= minLearnedImageBytes {
 			return mediaLimitPlan{}, false
 		}
-		targetImageBytes := max(minLearnedImageBytes, lastSent.ImageBytes/2)
+		targetImageBytes := int(halvedImageBytesU64(uint64(lastSent.ImageBytes), minLearnedImageBytes))
 		if targetImageBytes >= lastSent.ImageBytes {
 			return mediaLimitPlan{}, false
 		}
@@ -197,11 +281,22 @@ func (m *mediaLimitState) resetRetries() {
 	m.mu.Unlock()
 }
 
-// clearSessionLimits clears session-scoped tightened limits after compaction shrinks history.
-// Explicit per-route caps remain cached because provider API ceilings do not change on compaction.
+// clearSessionLimits clears session-scoped byte budgets after compaction shrinks history.
+// Learned image-count caps (both explicit and non-explicit) remain preserved because
+// provider image-count ceilings do not relax on compaction.
 func (m *mediaLimitState) clearSessionLimits() {
 	m.mu.Lock()
+	m.sessionCap.maxRequestBytes = 0
+	m.mu.Unlock()
+}
+
+// resetSession clears session-scoped learned state when ReplaceInner switches
+// to a different session while preserving learned per-route image-count caps.
+func (m *mediaLimitState) resetSession() {
+	m.mu.Lock()
 	m.sessionCap = learnedMediaLimit{}
+	m.lastSent = compaction.LLMMediaUsage{}
+	m.retriesInARow = 0
 	m.mu.Unlock()
 }
 
@@ -241,7 +336,7 @@ func (m *mediaLimitState) willRecover(message *agent.AssistantMessage) bool {
 	lastSent := m.lastSent
 	retries := m.retriesInARow
 	m.mu.RUnlock()
-	_, ok := planMediaLimitRecovery(message.ErrorMessage, lastSent, retries)
+	_, ok := planMediaLimitRecovery(parseMediaLimitMessage(message), lastSent, retries)
 	return ok
 }
 
@@ -252,23 +347,25 @@ func (m *mediaLimitState) learn(message *agent.AssistantMessage, model *ai.Model
 		return false
 	}
 	key := modelMediaLimitKey(model)
+	parsed := parseMediaLimitMessage(message)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	plan, ok := planMediaLimitRecovery(message.ErrorMessage, m.lastSent, m.retriesInARow)
+	plan, ok := planMediaLimitRecovery(parsed, m.lastSent, m.retriesInARow)
 	if !ok {
 		return false
 	}
 	m.retriesInARow++
 	if plan.maxImages > 0 {
-		m.sessionCap.maxImages = minPositive(m.sessionCap.maxImages, plan.maxImages)
-		if plan.explicit && model != nil {
+		if model != nil {
 			if m.routeCaps == nil {
 				m.routeCaps = make(map[mediaLimitRouteKey]learnedMediaLimit)
 			}
 			rc := m.routeCaps[key]
 			rc.maxImages = minPositive(rc.maxImages, plan.maxImages)
 			m.routeCaps[key] = rc
+		} else {
+			m.sessionCap.maxImages = minPositive(m.sessionCap.maxImages, plan.maxImages)
 		}
 	}
 	if plan.maxRequestBytes > 0 {

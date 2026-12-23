@@ -40,6 +40,25 @@ func workingSetMaxImages() int {
 	return DefaultMaxWorkingSetImages
 }
 
+// quarterBlockSizeU64 returns the quarter-block hysteresis step size (floor(limit/4), floored at 1)
+// without narrowing 64-bit limits to uint32.
+func quarterBlockSizeU64(limit uint64) uint64 {
+	q := limit / 4
+	if q == 0 {
+		return 1
+	}
+	return q
+}
+
+// capWorkingSetImages caps an API image ceiling (0 = unset) to the working-set budget,
+// preserving lower explicit API limits unchanged.
+func capWorkingSetImages(apiMax, workingSetCap uint64) uint64 {
+	if apiMax == 0 || apiMax > workingSetCap {
+		return workingSetCap
+	}
+	return apiMax
+}
+
 // EffectiveImageLimits returns a copy of limits with Images.MaxPerRequest capped to the practical
 // working-set budget (default 8, or MICROPI_MAX_REQUEST_IMAGES) when the API limit is absent or
 // higher. Explicit lower API limits are preserved unchanged. Never mutates limits.
@@ -54,8 +73,12 @@ func EffectiveImageLimits(limits *ai.ModelInputLimits) *ai.ModelInputLimits {
 	out := limits.Clone()
 	if out.Images == nil {
 		out.Images = &ai.ModelImageInputLimits{MaxPerRequest: capImages}
-	} else if out.Images.MaxPerRequest <= 0 || out.Images.MaxPerRequest > capImages {
-		out.Images.MaxPerRequest = capImages
+	} else {
+		apiMax := uint64(0)
+		if out.Images.MaxPerRequest > 0 {
+			apiMax = uint64(out.Images.MaxPerRequest)
+		}
+		out.Images.MaxPerRequest = int(capWorkingSetImages(apiMax, uint64(capImages)))
 	}
 	return out
 }
@@ -112,8 +135,8 @@ func imageBlockCut(imageSizes []int, baseRequestBytes int, lim resolvedImageLimi
 		return n
 	}
 
-	blockImages := max(1, lim.maxImages/4)
-	blockBytes := max(1, lim.maxRequestBytes/4)
+	blockImages := int(quarterBlockSizeU64(uint64(max(0, lim.maxImages))))
+	blockBytes := int(quarterBlockSizeU64(uint64(max(0, lim.maxRequestBytes))))
 
 	// Walk anchored quarter-blocks from index 0 and stop at the end of the block containing minimal-1.
 	// Never advance past the start of the newest block unless minimal already reached it.

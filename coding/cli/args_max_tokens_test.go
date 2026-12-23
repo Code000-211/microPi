@@ -4,8 +4,12 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
 )
 
 func TestParseArgsMaxTokens(t *testing.T) {
@@ -13,7 +17,7 @@ func TestParseArgsMaxTokens(t *testing.T) {
 		args    []string
 		want    int
 		wantSet bool
-		wantWrn bool
+		wantErr bool
 	}{
 		{[]string{}, 0, false, false},
 		{[]string{"--max-tokens", "4000000"}, 4_000_000, true, false},
@@ -31,14 +35,14 @@ func TestParseArgsMaxTokens(t *testing.T) {
 		if flags.MaxTokens != tc.want || flags.maxTokensSet != tc.wantSet {
 			t.Errorf("%v: got (MaxTokens=%d, set=%v), want (%d, %v)", tc.args, flags.MaxTokens, flags.maxTokensSet, tc.want, tc.wantSet)
 		}
-		hasWarn := false
+		hasErr := false
 		for _, d := range flags.Diagnostics {
-			if d.Type == "warning" && strings.Contains(d.Message, "--max-tokens") {
-				hasWarn = true
+			if d.Type == "error" && strings.Contains(d.Message, "--max-tokens") {
+				hasErr = true
 			}
 		}
-		if hasWarn != tc.wantWrn {
-			t.Errorf("%v: hasWarn=%v, want %v (diagnostics=%+v)", tc.args, hasWarn, tc.wantWrn, flags.Diagnostics)
+		if hasErr != tc.wantErr {
+			t.Errorf("%v: hasErr=%v, want %v (diagnostics=%+v)", tc.args, hasErr, tc.wantErr, flags.Diagnostics)
 		}
 	}
 }
@@ -58,8 +62,8 @@ func TestMaxTokensEnvFallback(t *testing.T) {
 
 	t.Setenv("MICROPI_MAX_TOKENS", "invalid")
 	got, diag = resolveMaxTokens(parseArgs(nil))
-	if got != 0 || diag == nil || diag.Type != "warning" {
-		t.Fatalf("invalid env: got (%d, %+v), want (0, warning)", got, diag)
+	if got != 0 || diag == nil || diag.Type != "error" {
+		t.Fatalf("invalid env: got (%d, %+v), want (0, error)", got, diag)
 	}
 }
 
@@ -71,5 +75,47 @@ func TestMaxTokensHelpText(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("help text missing %q", want)
 		}
+	}
+}
+
+func TestPrintModeMaxTokensBudgetStop(t *testing.T) {
+	for _, mode := range []string{"text", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			provider := ai.NewFauxProvider(ai.FauxConfig{})
+			provider.SetResponses([]ai.FauxResponseStep{
+				ai.FauxFactoryStep(func(_ ai.TranscriptContext, _ ai.StreamOptions, _ *ai.FauxProviderState, _ *ai.Model) (ai.AssistantMessage, error) {
+					return ai.AssistantMessage{
+						Content:    []ai.AssistantContentBlock{ai.TextContent{Text: "partial budget answer"}},
+						Provider:   provider.ID(),
+						Model:      "faux-1",
+						StopReason: ai.StopReasonStop,
+						Usage:      ai.Usage{Input: 700, Output: 500, TotalTokens: 1200},
+						Timestamp:  time.Now().UnixMilli(),
+					}, nil
+				}),
+			})
+			host := printModeTestHost(t, provider)
+			// FauxProvider computes simulated usage (~326 totalTokens here), so cap below that to trigger hard stop.
+			host.Session.MaxTokens = 100
+			result := runPrintModeForTest(t, host, printModeOptions{
+				Mode:           mode,
+				InitialMessage: "do work",
+			})
+			if !errors.Is(result.err, errPrintModeHandled) {
+				t.Fatalf("err = %v, want errPrintModeHandled (stdout=%q, stderr=%q)", result.err, result.stdout, result.stderr)
+			}
+			if mode == "text" {
+				if result.stdout != "partial budget answer\n" {
+					t.Fatalf("stdout = %q, want %q", result.stdout, "partial budget answer\n")
+				}
+				if !strings.Contains(result.stderr, "Token budget reached") {
+					t.Fatalf("stderr = %q, want token-budget notice", result.stderr)
+				}
+			} else {
+				if !strings.Contains(result.stdout, `"token-budget"`) {
+					t.Fatalf("json stdout missing token-budget custom event: %s", result.stdout)
+				}
+			}
+		})
 	}
 }

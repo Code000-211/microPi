@@ -94,6 +94,126 @@ func TestMediaLimitParseExplicitCapsAndRejections(t *testing.T) {
 			err:  "maximum allowed images: 0",
 			want: mediaLimitError{},
 		},
+		{
+			name: "bare 413 without HTTP context ignored",
+			err:  "failed at line 413 while decoding json",
+			want: mediaLimitError{},
+		},
+		{
+			name: "HTTP 413 status matched",
+			err:  "HTTP/1.1 413 from gateway",
+			want: mediaLimitError{kind: mediaLimitPayloadBytes},
+		},
+		{
+			name: "status code 413 matched",
+			err:  "request failed with status code: 413",
+			want: mediaLimitError{kind: mediaLimitPayloadBytes},
+		},
+		{
+			name: "error 413 matched",
+			err:  "upstream error 413",
+			want: mediaLimitError{kind: mediaLimitPayloadBytes},
+		},
+		{
+			name: "image dimension error excluded",
+			err:  "exceeds maximum image dimension",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image pixel error excluded",
+			err:  "exceeded image pixel limit",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image resolution error excluded",
+			err:  "exceeds image resolution",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image width height format aspect excluded",
+			err:  "exceeds maximum image width/height/format/aspect ratio",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds size MB excluded",
+			err:  "HTTP 400: image exceeds 5 MB",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds size KB compact excluded",
+			err:  "image exceeds 512KB",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds size GB excluded",
+			err:  "image exceeds 1 GB",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds bytes excluded",
+			err:  "image exceeds 1048576 bytes",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds px excluded",
+			err:  "image exceeds 4096 px",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds pixels excluded",
+			err:  "image exceeds 4096 pixels",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds dimensions WxH excluded",
+			err:  "image exceeds 1024x768",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds percent excluded",
+			err:  "image exceeds 100%",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image exceeds with non-count keyword excluded",
+			err:  "image exceeds 2 due to unsupported format",
+			want: mediaLimitError{},
+		},
+		{
+			name: "image_count exceeds despite non-count keyword elsewhere",
+			err:  "400: image_count exceeds 4. Reduce image size or count.",
+			want: mediaLimitError{kind: mediaLimitCount, explicit: 4},
+		},
+		{
+			name: "num_images greater-or-equal despite non-count keyword elsewhere",
+			err:  "400: NUM_IMAGES >= 8 (reduce payload size)",
+			want: mediaLimitError{kind: mediaLimitCount, explicit: 8},
+		},
+		{
+			name: "exceeded maximum image size MB excluded",
+			err:  "exceeded maximum image size of 5 MB",
+			want: mediaLimitError{},
+		},
+		{
+			name: "exceeded rate limit for image generation excluded",
+			err:  "exceeded rate limit for image generation",
+			want: mediaLimitError{},
+		},
+		{
+			name: "exceeded image quota excluded",
+			err:  "exceeded quota for image requests",
+			want: mediaLimitError{},
+		},
+		{
+			name: "exceeded image token limit excluded",
+			err:  "exceeded maximum image tokens limit",
+			want: mediaLimitError{},
+		},
+		{
+			name: "exceeded image payload size with 413 classified as payloadBytes",
+			err:  "HTTP 413: exceeded maximum image payload size of 20 MiB",
+			want: mediaLimitError{kind: mediaLimitPayloadBytes},
+		},
 	}
 
 	for _, tc := range cases {
@@ -102,6 +222,16 @@ func TestMediaLimitParseExplicitCapsAndRejections(t *testing.T) {
 				t.Fatalf("parseMediaLimitError(%q) = %+v, want %+v", tc.err, got, tc.want)
 			}
 		})
+	}
+
+	// Structured FailureResponse.Status == 413 is recognized even with vague error text.
+	frMsg := &agent.AssistantMessage{
+		StopReason:      ai.StopReasonError,
+		ErrorMessage:    "request rejected by proxy",
+		FailureResponse: &ai.FailureResponse{Status: 413},
+	}
+	if got := parseMediaLimitMessage(frMsg); got != (mediaLimitError{kind: mediaLimitPayloadBytes}) {
+		t.Fatalf("parseMediaLimitMessage(FailureResponse 413) = %+v, want payloadBytes", got)
 	}
 }
 
@@ -118,6 +248,22 @@ func TestMediaLimitHeadroomAndFallbackHalving(t *testing.T) {
 	} {
 		if got := headroomImageCap(capVal); got != want {
 			t.Fatalf("headroomImageCap(%d) = %d, want %d", capVal, got, want)
+		}
+	}
+
+	// Values above math.MaxUint32 must not narrow to 0 on 64-bit platforms.
+	if int64(^uint(0)>>1) > int64(^uint32(0)) {
+		bigCap := int(uint64(1) << 32)
+		if got, want := headroomImageCap(bigCap), int((uint64(3) << 30)); got != want {
+			t.Fatalf("headroomImageCap(%d) = %d, want %d", bigCap, got, want)
+		}
+		plan, ok := planMediaLimitRecovery(
+			mediaLimitError{kind: mediaLimitCount},
+			compaction.LLMMediaUsage{ImageCount: bigCap},
+			0,
+		)
+		if !ok || plan.maxImages != bigCap/2 {
+			t.Fatalf("planMediaLimitRecovery(bigCap) = %+v, %v; want maxImages=%d, true", plan, ok, bigCap/2)
 		}
 	}
 
@@ -140,11 +286,11 @@ func TestMediaLimitHeadroomAndFallbackHalving(t *testing.T) {
 	if eff.Images == nil || eff.Images.MaxPerRequest != 3 {
 		t.Fatalf("effective max images after fallback halving = %+v, want 3", eff.Images)
 	}
-	// Non-explicit halving is session-scoped only: clearing session limits restores default.
+	// Learned image-count caps (including non-explicit halving) survive clearSessionLimits().
 	state.clearSessionLimits()
 	effAfterClear := state.effectiveLimits(model, nil)
-	if effAfterClear.Images.MaxPerRequest != compaction.DefaultMaxWorkingSetImages {
-		t.Fatalf("after clearSessionLimits, max images = %d, want %d", effAfterClear.Images.MaxPerRequest, compaction.DefaultMaxWorkingSetImages)
+	if effAfterClear.Images.MaxPerRequest != 3 {
+		t.Fatalf("after clearSessionLimits, max images = %d, want 3 (preserved across compaction)", effAfterClear.Images.MaxPerRequest)
 	}
 }
 
@@ -199,6 +345,41 @@ func TestMediaLimitPayloadByteBudgetHalvingAndRouteIsolation(t *testing.T) {
 	effB := state.effectiveLimits(modelB, modelB.InputLimits)
 	if effB.Images.MaxPerRequest != compaction.DefaultMaxWorkingSetImages {
 		t.Fatalf("expected route cap not to leak to different baseURL, got %d", effB.Images.MaxPerRequest)
+	}
+}
+
+func TestMediaLimitResetSessionPreservesRouteCaps(t *testing.T) {
+	var state mediaLimitState
+	model := &ai.Model{
+		ID:           "vision-1",
+		ProviderMeta: ai.ProviderMetadata{ProviderID: "prov", BaseURL: "https://a.example/v1"},
+		InputLimits:  &ai.ModelInputLimits{MaxRequestBytes: 30 * 1024 * 1024, Images: &ai.ModelImageInputLimits{MaxPerRequest: 12}},
+	}
+	state.lastSent = compaction.LLMMediaUsage{ImageCount: 6, ImageBytes: 400_000, BaseBytes: 5_000}
+	if !state.learn(&agent.AssistantMessage{StopReason: ai.StopReasonError, ErrorMessage: "400 maximum allowed images: 4"}, model) {
+		t.Fatal("expected route cap learning to succeed")
+	}
+	if !state.learn(&agent.AssistantMessage{StopReason: ai.StopReasonError, ErrorMessage: "413 payload too large"}, model) {
+		t.Fatal("expected byte budget learning to succeed")
+	}
+	state.sessionCap.maxImages = 2
+	state.resetSession()
+
+	if state.sessionCap != (learnedMediaLimit{}) {
+		t.Fatalf("sessionCap not cleared: %+v", state.sessionCap)
+	}
+	if state.lastSent != (compaction.LLMMediaUsage{}) {
+		t.Fatalf("lastSent not cleared: %+v", state.lastSent)
+	}
+	if state.retriesInARow != 0 {
+		t.Fatalf("retriesInARow = %d, want 0", state.retriesInARow)
+	}
+	eff := state.effectiveLimits(model, model.InputLimits)
+	if eff.Images.MaxPerRequest != 3 {
+		t.Fatalf("route cap lost on resetSession: got %d, want 3", eff.Images.MaxPerRequest)
+	}
+	if eff.MaxRequestBytes != 30*1024*1024 {
+		t.Fatalf("session byte cap not cleared on resetSession: got %d", eff.MaxRequestBytes)
 	}
 }
 
@@ -410,6 +591,38 @@ func TestSessionMediaLimitBoundedTermination(t *testing.T) {
 		// 4 -> 2 -> 1 -> stop (cannot halve 1 below 1).
 		if len(counts) != 3 || counts[0] != 4 || counts[1] != 2 || counts[2] != 1 {
 			t.Fatalf("unexpected counts = %v, want [4 2 1]", counts)
+		}
+	})
+
+	t.Run("declined dedicated recovery does not fall through to generic retry", func(t *testing.T) {
+		h := newRecoveryHarness(t, harnessOptions{settings: `{"retry":{"enabled":true,"maxRetries":3}}`})
+		// 413 with 0 images: media-limit matches but cannot shrink; must NOT fall through to retry.
+		msg := &agent.AssistantMessage{
+			StopReason:      ai.StopReasonError,
+			ErrorMessage:    "HTTP/1.1 413 payload too large",
+			FailureResponse: &ai.FailureResponse{Status: 413},
+		}
+		if h.session.willRetryAfterAgentEnd(msg) {
+			t.Fatal("willRetryAfterAgentEnd must not fall through to retry after media-limit matched")
+		}
+		h.session.lastAssistantMessage = msg
+		cont, err := h.session.handlePostAgentRun(context.Background())
+		if err != nil || cont {
+			t.Fatalf("handlePostAgentRun fell through on declined media-limit: cont=%v err=%v", cont, err)
+		}
+		// unsupported_value with retries exhausted: must NOT fall through to retry.
+		h.session.cutOffResponses.unsupportedInARow.Store(2)
+		thinkMsg := &agent.AssistantMessage{
+			StopReason:   ai.StopReasonError,
+			ErrorMessage: "400 unsupported_value: reasoning_effort. Supported values are: 'low', 'high'",
+		}
+		if h.session.willRetryAfterAgentEnd(thinkMsg) {
+			t.Fatal("willRetryAfterAgentEnd must not fall through to retry after unsupported-thinking matched")
+		}
+		h.session.lastAssistantMessage = thinkMsg
+		cont, err = h.session.handlePostAgentRun(context.Background())
+		if err != nil || cont {
+			t.Fatalf("handlePostAgentRun fell through on declined unsupported-thinking: cont=%v err=%v", cont, err)
 		}
 	})
 }

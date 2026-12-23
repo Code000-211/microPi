@@ -24,12 +24,53 @@ const (
 	tokenMeterEarly    = 3
 )
 
-// sessionMeterState tracks one-shot budget warnings and hard-stop emission per Session.
-// Guarded by Session.meterMu.
+// sessionMeterState tracks one-shot budget warnings, hard-stop emission, and tool-batch
+// termination tracking per Session. Guarded by Session.meterMu.
 type sessionMeterState struct {
-	warned80      bool
-	warned90      bool
-	budgetStopped bool
+	warned80           bool
+	warned90           bool
+	budgetStopped      bool
+	turnToolCount      int
+	turnToolTerminated int
+}
+
+// resetTurnToolTermination clears per-turn tool-batch termination counters.
+func (s *Session) resetTurnToolTermination() {
+	if s == nil {
+		return
+	}
+	s.meterMu.Lock()
+	s.meter.turnToolCount = 0
+	s.meter.turnToolTerminated = 0
+	s.meterMu.Unlock()
+}
+
+// recordTurnToolResult records whether one executed tool call requested termination.
+func (s *Session) recordTurnToolResult(terminated bool) {
+	if s == nil {
+		return
+	}
+	s.meterMu.Lock()
+	s.meter.turnToolCount++
+	if terminated {
+		s.meter.turnToolTerminated++
+	}
+	s.meterMu.Unlock()
+}
+
+// takeTurnToolTerminated consumes per-turn tool-batch termination counters and reports
+// whether a non-empty batch had every tool result request termination.
+func (s *Session) takeTurnToolTerminated(expectedCount int) bool {
+	if s == nil {
+		return false
+	}
+	s.meterMu.Lock()
+	count := s.meter.turnToolCount
+	term := s.meter.turnToolTerminated
+	s.meter.turnToolCount = 0
+	s.meter.turnToolTerminated = 0
+	s.meterMu.Unlock()
+	return expectedCount > 0 && count == expectedCount && term == expectedCount
 }
 
 // MaxTokens returns the session's opt-in token budget (0 = unlimited/disabled).
@@ -49,12 +90,19 @@ func (s *Session) SetMaxTokens(limit int) {
 	if limit < 0 {
 		limit = 0
 	}
+	s.meterMu.Lock()
 	prev := int(s.maxTokens.Swap(int64(limit)))
 	if prev != limit {
-		s.meterMu.Lock()
-		s.meter = sessionMeterState{}
-		s.meterMu.Unlock()
+		s.meter.warned80 = false
+		s.meter.warned90 = false
+		s.meter.budgetStopped = false
 	}
+	s.meterMu.Unlock()
+}
+
+// TokenBudgetStopped reports whether the session's opt-in token budget hard stop has fired.
+func (s *Session) TokenBudgetStopped() bool {
+	return s.tokenBudgetStopped()
 }
 
 func (s *Session) tokenBudgetStopped() bool {
@@ -64,6 +112,15 @@ func (s *Session) tokenBudgetStopped() bool {
 	s.meterMu.Lock()
 	defer s.meterMu.Unlock()
 	return s.meter.budgetStopped
+}
+
+func (s *Session) tokenBudgetExceededError() error {
+	cap := s.MaxTokens()
+	stats := s.GetSessionStats()
+	return fmt.Errorf("token budget reached (%s / %s tokens); increase --max-tokens (SetMaxTokens) or start a new session to continue",
+		formatCompactTokens(stats.Tokens.Total),
+		formatCompactTokens(cap),
+	)
 }
 
 // ParseTokenBudget parses an opt-in token budget string such as "4000000", "4M", "4m",
@@ -76,6 +133,9 @@ func ParseTokenBudget(raw string) (int, error) {
 	}
 	if strings.HasPrefix(s, "+") {
 		s = s[1:]
+		if strings.HasPrefix(s, "+") {
+			return 0, fmt.Errorf("invalid token budget %q", raw)
+		}
 	}
 	if strings.HasPrefix(s, "-") {
 		return 0, fmt.Errorf("token budget must be non-negative: %q", raw)
@@ -115,7 +175,7 @@ func ParseTokenBudget(raw string) (int, error) {
 			return 0, fmt.Errorf("invalid token budget %q", raw)
 		}
 		scaled := f * float64(multiplier)
-		if scaled > float64(math.MaxInt) {
+		if scaled >= float64(math.MaxInt) {
 			return 0, fmt.Errorf("token budget overflows int: %q", raw)
 		}
 		return int(math.Round(scaled)), nil
@@ -197,51 +257,94 @@ func newMeterCustomMessage(customType, content string, display bool) agent.Agent
 	}}.WithOrderRecord()
 }
 
+// tokenBudgetExceeded reports whether an opt-in token cap (cap > 0) has been reached.
+func tokenBudgetExceeded(total, cap uint64) bool {
+	return cap > 0 && total >= cap
+}
+
+// tokenBudgetWarnLevel returns the one-shot soft warning tier to emit:
+// 2 for >= 90%, 1 for >= 80%, and 0 when disabled, below threshold, or already warned.
+// Uses overflow-free quotient/remainder arithmetic equivalent to 10*total >= 9*cap
+// and 5*total >= 4*cap over unbounded natural numbers.
+func tokenBudgetWarnLevel(total, cap uint64, warned80, warned90 bool) uint8 {
+	if cap == 0 {
+		return 0
+	}
+	q10 := cap / 10
+	r10 := cap % 10
+	thresh90 := 9*q10 + (9*r10+9)/10
+	if !warned90 && total >= thresh90 {
+		return 2
+	}
+	q5 := cap / 5
+	r5 := cap % 5
+	thresh80 := 4*q5 + (4*r5+4)/5
+	if !warned80 && !warned90 && total >= thresh80 {
+		return 1
+	}
+	return 0
+}
+
 // onTurnEndMeter runs on each completed turn from dispatchTurnEndBoundary (even with no extensions).
-// It enforces the opt-in hard token budget stop (only when maxTokens > 0), emits one-shot soft warnings
-// at 80% and 90% of the budget, and injects the periodic KV-cache-friendly self-meter line on tool turns.
+// It enforces only the opt-in hard token budget stop (when maxTokens > 0).
 // Returns true when the hard budget stop has fired and the run must stop immediately.
+// Soft warnings and periodic self-meter steering run via maybeSteerTokenMeter after FinishTurn
+// confirms the turn is actually continuing.
 func (s *Session) onTurnEndMeter(event agent.TurnEndEvent) bool {
 	if s == nil || event.Message.Assistant == nil {
 		return false
 	}
 	cap := s.MaxTokens()
-	stats := s.GetSessionStats()
-
-	// Hard budget stop (ONLY when opted in with maxTokens > 0).
-	if cap > 0 && stats.Tokens.Total >= cap {
-		s.meterMu.Lock()
-		emitNotice := !s.meter.budgetStopped
-		s.meter.budgetStopped = true
-		s.meterMu.Unlock()
-		if emitNotice {
-			msg := fmt.Sprintf(
-				"Token budget reached (%s / %s tokens; in %s, out %s, cache_read %s, cache_write %s); stopping run.",
-				formatCompactTokens(stats.Tokens.Total),
-				formatCompactTokens(cap),
-				formatCompactTokens(stats.Tokens.Input),
-				formatCompactTokens(stats.Tokens.Output),
-				formatCompactTokens(stats.Tokens.CacheRead),
-				formatCompactTokens(stats.Tokens.CacheWrite),
-			)
-			// Persist and display the notice on TurnEndEvent without triggering another turn.
-			//portlint:allow ctxbackground boundary notice runs without a caller cancellation context
-			_ = s.SendCustomMessage(context.Background(), extension.CustomMessageRef{
-				CustomType: TokenBudgetMessageType,
-				Content:    msg,
-				Display:    true,
-			}, &extension.SendMessageOptions{TriggerTurn: new(false)})
-		}
-		if s.agent != nil {
-			s.agent.Abort()
-		}
-		return true
-	}
-
-	// Soft warnings and periodic self-meter run ONLY on tool-result turns with non-zero usage,
-	// so we never restart a finishing turn and zero-usage mock tests remain untouched.
-	if len(event.ToolResults) == 0 || stats.Tokens.Total <= 0 || s.agent == nil {
+	if cap <= 0 {
 		return false
+	}
+	stats := s.GetSessionStats()
+	if stats.Tokens.Total < 0 || !tokenBudgetExceeded(uint64(stats.Tokens.Total), uint64(cap)) {
+		return false
+	}
+	s.meterMu.Lock()
+	emitNotice := !s.meter.budgetStopped
+	s.meter.budgetStopped = true
+	s.meterMu.Unlock()
+	if emitNotice {
+		msg := fmt.Sprintf(
+			"Token budget reached (%s / %s tokens; in %s, out %s, cache_read %s, cache_write %s); stopping run.",
+			formatCompactTokens(stats.Tokens.Total),
+			formatCompactTokens(cap),
+			formatCompactTokens(stats.Tokens.Input),
+			formatCompactTokens(stats.Tokens.Output),
+			formatCompactTokens(stats.Tokens.CacheRead),
+			formatCompactTokens(stats.Tokens.CacheWrite),
+		)
+		// Persist and display the notice on TurnEndEvent without triggering another turn.
+		//portlint:allow ctxbackground boundary notice runs without a caller cancellation context
+		_ = s.SendCustomMessage(context.Background(), extension.CustomMessageRef{
+			CustomType: TokenBudgetMessageType,
+			Content:    msg,
+			Display:    true,
+		}, &extension.SendMessageOptions{TriggerTurn: new(false)})
+	}
+	if s.agent != nil {
+		s.agent.Abort()
+	}
+	return true
+}
+
+// maybeSteerTokenMeter emits one-shot soft warnings at 80% and 90% of the budget and the periodic
+// KV-cache-friendly self-meter line on continuing tool turns with non-zero usage.
+// Callers must only invoke this when the turn is not ending (no AgentTurnEnd, not terminated,
+// not error/aborted, and tokenBudgetStopped is false).
+func (s *Session) maybeSteerTokenMeter(event agent.TurnEndEvent) {
+	if s == nil || event.Message.Assistant == nil || s.agent == nil {
+		return
+	}
+	if s.tokenBudgetStopped() || len(event.ToolResults) == 0 {
+		return
+	}
+	cap := s.MaxTokens()
+	stats := s.GetSessionStats()
+	if stats.Tokens.Total <= 0 {
+		return
 	}
 
 	warnedThisTurn := false
@@ -249,8 +352,9 @@ func (s *Session) onTurnEndMeter(event agent.TurnEndEvent) bool {
 		pct := float64(stats.Tokens.Total) * 100 / float64(cap)
 		var warningMsg string
 		s.meterMu.Lock()
-		switch {
-		case pct >= 90 && !s.meter.warned90:
+		level := tokenBudgetWarnLevel(uint64(stats.Tokens.Total), uint64(cap), s.meter.warned80, s.meter.warned90)
+		switch level {
+		case 2:
 			s.meter.warned90 = true
 			s.meter.warned80 = true
 			warningMsg = fmt.Sprintf(
@@ -263,7 +367,7 @@ func (s *Session) onTurnEndMeter(event agent.TurnEndEvent) bool {
 				formatCompactTokens(stats.Tokens.CacheRead),
 				formatCompactTokens(stats.Tokens.CacheWrite),
 			)
-		case pct >= 80 && !s.meter.warned80:
+		case 1:
 			s.meter.warned80 = true
 			warningMsg = fmt.Sprintf(
 				"Token budget at %.1f%% (%s / %s tokens; in %s, out %s, cache_read %s, cache_write %s). Stop opening new work and wrap up cleanly.",
@@ -287,5 +391,4 @@ func (s *Session) onTurnEndMeter(event agent.TurnEndEvent) bool {
 		line := formatTokenMeterLine(stats, cap)
 		s.agent.Steer(newMeterCustomMessage(TokenMeterMessageType, line, false))
 	}
-	return false
 }

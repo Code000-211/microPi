@@ -2,8 +2,10 @@ package codingagent
 
 import (
 	"io"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/piglogin"
 	"github.com/MichaelKinsy/PiG/internal/coding/pigversion"
@@ -131,5 +133,218 @@ func TestUpiDeckTopBarAndCollapsibleLiveHUD(t *testing.T) {
 	}
 	if hud.IsExpanded() {
 		t.Fatal("expected HUD to collapse after clicking header")
+	}
+}
+
+func TestJobHubHydraGridAndMessageBoard(t *testing.T) {
+	mgr := jobs.NewManager()
+	_ = mgr.Add(jobs.JobSpec{
+		IDPrefix: "sub", Kind: jobs.KindSubagent, Role: "Architect", Command: "Design API",
+		Output:         func() string { return "[assistant] Drafted token bucket interface.\n" },
+		Deliver: func(jobs.HubMessage) error { return nil },
+	}, time.Time{})
+	_ = mgr.Add(jobs.JobSpec{
+		IDPrefix: "sub", Kind: jobs.KindSubagent, Role: "Coder", Command: "Implement API",
+		Output:         func() string { return "[assistant] Waiting for Architect spec.\n" },
+		Deliver: func(jobs.HubMessage) error { return nil },
+	}, time.Time{})
+	if _, err := mgr.SendMessage("sub1", "sub2", "Token bucket design is ready for review."); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	hub := NewJobHubComponent(mgr, JobHubOptions{Rows: func() int { return 26 }, AutoGrid: true})
+	defer hub.Dispose()
+	if !hub.showGrid {
+		t.Fatal("expected Grid view to auto-enable with 2 active subagents")
+	}
+
+	lines := hub.Render(140)
+	if len(lines) != 26 {
+		t.Fatalf("grid lines = %d, want 26", len(lines))
+	}
+	for i, ln := range lines {
+		if w := widthx.VisibleWidth(ln); w > 140 {
+			t.Fatalf("grid line %d width = %d exceeds 140", i, w)
+		}
+	}
+	plain := stripANSITest(strings.Join(lines, "\n"))
+	for _, want := range []string{"Hub · Grid", "Architect", "Coder", "Message Board", "Token bucket design"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("grid render missing %q:\n%s", want, plain)
+		}
+	}
+
+	// Press 'g' to toggle back to list view
+	hub.HandleInput("g")
+	if hub.showGrid {
+		t.Fatal("expected 'g' to toggle Grid view off")
+	}
+}
+
+func TestUpiContextGaugeNaNSafetyAndHelper(t *testing.T) {
+	// Pure helper bounds
+	if got := contextGaugeFilledU64(0, 8); got != 0 {
+		t.Fatalf("contextGaugeFilledU64(0, 8) = %d, want 0", got)
+	}
+	if got := contextGaugeFilledU64(1, 8); got != 1 {
+		t.Fatalf("contextGaugeFilledU64(1, 8) = %d, want 1", got)
+	}
+	if got := contextGaugeFilledU64(1000, 8); got != 8 {
+		t.Fatalf("contextGaugeFilledU64(1000, 8) = %d, want 8", got)
+	}
+	if got := contextGaugeFilledU64(5000, 2); got != 4 {
+		t.Fatalf("contextGaugeFilledU64(5000, 2) = %d, want 4 (clamped min barWidth=4)", got)
+	}
+
+	// NaN, -Inf, +Inf, negative, >100 must never panic and must produce exact 8-cell gauges
+	for _, tc := range []struct {
+		name      string
+		pct       float64
+		wantFill  int
+		wantEmpty int
+	}{
+		{"NaN", math.NaN(), 0, 8},
+		{"NegInf", math.Inf(-1), 0, 8},
+		{"Neg", -25.0, 0, 8},
+		{"Zero", 0.0, 0, 8},
+		{"TinyPositive", 0.01, 1, 7},
+		{"PosInf", math.Inf(1), 8, 0},
+		{"Over100", 250.0, 8, 0},
+	} {
+		out := stripANSITest(renderContextGauge(tc.pct, 8, tui.TerminalColorModeTrueColor))
+		if gotFill := strings.Count(out, "━"); gotFill != tc.wantFill {
+			t.Fatalf("%s: filled cells = %d, want %d (out=%q)", tc.name, gotFill, tc.wantFill, out)
+		}
+		if gotEmpty := strings.Count(out, "─"); gotEmpty != tc.wantEmpty {
+			t.Fatalf("%s: empty cells = %d, want %d (out=%q)", tc.name, gotEmpty, tc.wantEmpty, out)
+		}
+	}
+}
+
+func TestUpiLiveHUDNarrowWidthBorders(t *testing.T) {
+	mgr := jobs.NewManager()
+	_ = mgr.Add(jobs.JobSpec{
+		IDPrefix: "sub", Kind: jobs.KindSubagent, Role: "Architect-Long-Role-Name", Command: "Design a comprehensive distributed consensus protocol",
+		Deliver: func(jobs.HubMessage) error { return nil },
+	}, time.Time{})
+	_ = mgr.Add(jobs.JobSpec{
+		IDPrefix: "sub", Kind: jobs.KindSubagent, Role: "Coder", Command: "Implement Raft state machine",
+		Deliver: func(jobs.HubMessage) error { return nil },
+	}, time.Time{})
+	_, _ = mgr.SendMessage("sub1", "sub2", "Here is a very long inter-agent message body that must truncate cleanly before the right border")
+
+	m := &InteractiveMode{
+		opts:       InteractiveModeOptions{MicroPiUI: true, BackgroundJobs: mgr},
+		statusLine: NewFooterComponent(nil, "default", nil),
+		tuiInst:    tui.NewWithOutput(io.Discard, 50, 30),
+	}
+	hud := m.upiLiveHUDComponent().(*UpiLiveHUD)
+
+	// width < 4 returns nil gracefully
+	for _, w := range []int{-1, 0, 1, 3} {
+		if lines := hud.Render(w); lines != nil {
+			t.Fatalf("width %d: expected nil lines, got %d", w, len(lines))
+		}
+	}
+
+	// Narrow widths 30 and 50 must preserve all left & right borders and never exceed width
+	for _, w := range []int{30, 50} {
+		lines := hud.Render(w)
+		if len(lines) < 5 {
+			t.Fatalf("width %d: expected >= 5 lines (top, jobs, msg divider, msg, bottom), got %d", w, len(lines))
+		}
+		for i, ln := range lines {
+			if vis := widthx.VisibleWidth(ln); vis > w {
+				t.Fatalf("width %d line %d: visible width %d exceeds %d: %q", w, i, vis, w, stripANSITest(ln))
+			}
+			plain := stripANSITest(ln)
+			switch i {
+			case 0:
+				if !strings.HasPrefix(plain, "╭─") || !strings.HasSuffix(plain, "─╮") {
+					t.Fatalf("width %d top border mangled: %q", w, plain)
+				}
+			case len(lines) - 1:
+				if !strings.HasPrefix(plain, "╰─") || !strings.HasSuffix(plain, "─╯") {
+					t.Fatalf("width %d bottom border mangled: %q", w, plain)
+				}
+			default:
+				isDiv := strings.HasPrefix(plain, "├─ ") && strings.HasSuffix(plain, "┤")
+				isRow := strings.HasPrefix(plain, "│ ") && strings.HasSuffix(plain, " │")
+				if !isDiv && !isRow {
+					t.Fatalf("width %d middle line %d border mangled: %q", w, i, plain)
+				}
+			}
+		}
+	}
+}
+
+func TestUpiNestedModalAbortStack(t *testing.T) {
+	m := &InteractiveMode{
+		opts:     InteractiveModeOptions{MicroPiUI: true},
+		uiTaskCh: make(chan func(), 4),
+		tuiInst:  tui.NewWithOutput(io.Discard, 80, 24),
+	}
+
+	// Push outer and inner modal scopes
+	endOuter := m.beginUpiModalScope()
+	outerCh := m.currentUpiModalAbortCh()
+	if outerCh == nil {
+		t.Fatal("expected non-nil outer abort channel")
+	}
+
+	endInner := m.beginUpiModalScope()
+	innerCh := m.currentUpiModalAbortCh()
+	if innerCh == nil || innerCh == outerCh {
+		t.Fatal("expected distinct inner abort channel")
+	}
+
+	// Request a tab switch while nested modals are open: both channels must close,
+	// and a second re-entrant request must NOT double-close or panic.
+	m.requestUpiDeckTab("jobs")
+	m.requestUpiDeckTab("chat")
+
+	select {
+	case <-innerCh:
+	default:
+		t.Fatal("expected inner abort channel to be closed")
+	}
+	select {
+	case <-outerCh:
+	default:
+		t.Fatal("expected outer abort channel to be closed")
+	}
+	if !m.upiModalUnwinding {
+		t.Fatal("expected upiModalUnwinding to be true while stack is non-empty")
+	}
+
+	// Ending inner modal must NOT trigger pending tab yet
+	endInner()
+	if !m.upiModalUnwinding {
+		t.Fatal("expected upiModalUnwinding to remain true until outer modal ends")
+	}
+	if len(m.uiTaskCh) != 0 {
+		t.Fatalf("expected no scheduled task while outer modal still open, got %d", len(m.uiTaskCh))
+	}
+
+	// Ending outer modal clears unwinding and schedules the latest pending tab ("chat")
+	endOuter()
+	if m.upiModalUnwinding {
+		t.Fatal("expected upiModalUnwinding to be false after stack empties")
+	}
+	if m.upiPendingTab != "" {
+		t.Fatalf("expected upiPendingTab to be cleared, got %q", m.upiPendingTab)
+	}
+	if len(m.uiTaskCh) != 1 {
+		t.Fatalf("expected 1 scheduled deck action after outer modal unwound, got %d", len(m.uiTaskCh))
+	}
+
+	// Verify scheduleUpiDeckAction does NOT run synchronously when uiTaskCh is full
+	fullCh := make(chan func(), 1)
+	fullCh <- func() {}
+	mFull := &InteractiveMode{uiTaskCh: fullCh}
+	ranSync := false
+	mFull.scheduleUpiDeckAction(func() { ranSync = true })
+	if ranSync {
+		t.Fatal("scheduleUpiDeckAction must not fall back to synchronous execution when uiTaskCh != nil")
 	}
 }

@@ -89,6 +89,8 @@ type JobHubOptions struct {
 	// RequestRender asks for a frame. It is called from the manager's goroutines and the refresh timer.
 	RequestRender func()
 	OnClose       func()
+	// AutoGrid starts the hub in the Hydra-style multi-pane Grid + Message Board when >= 2 active subagents exist.
+	AutoGrid bool
 }
 
 type hubRow struct {
@@ -109,6 +111,9 @@ type JobHubComponent struct {
 	// showFeed shows the chronological inter-agent message feed (teamwork/swarm chat) across all agents.
 	showFeed   bool
 	feedScroll int
+	// showGrid shows the Hydra-inspired multi-pane live agent grid + right-hand Message Board.
+	showGrid     bool
+	lastGridCols int
 	// composingMsg activates inline steer/message entry for a selected subagent.
 	composingMsg bool
 	msgTargetID  string
@@ -124,7 +129,22 @@ type JobHubComponent struct {
 
 // NewJobHubComponent builds the hub over mgr. It redraws while jobs run until Dispose.
 func NewJobHubComponent(mgr *jobs.Manager, options JobHubOptions) *JobHubComponent {
+	if mgr == nil {
+		mgr = jobs.NewManager()
+	}
 	h := &JobHubComponent{jobs: mgr, options: options, now: time.Now, stop: make(chan struct{})}
+	// Auto-enable Grid + Message Board in µPi mode when opening the Hub with >= 2 active subagents.
+	if options.AutoGrid {
+		activeAgents := 0
+		for _, j := range mgr.List() {
+			if j.EffectiveKind() == jobs.KindSubagent && !j.Status.IsTerminal() {
+				activeAgents++
+			}
+		}
+		if activeAgents >= 2 {
+			h.showGrid = true
+		}
+	}
 	h.unsubscribe = mgr.Subscribe(func(jobs.Event) { h.requestRender() })
 	go func() {
 		ticker := time.NewTicker(jobHubRefresh)
@@ -283,6 +303,9 @@ func (h *JobHubComponent) HandleInput(data string) {
 		return
 	}
 
+	if h.showOutput && !ok {
+		h.showOutput, h.outputScroll = false, 0
+	}
 	if h.showOutput {
 		page := max(1, h.rows()-5)
 		// µPi: when viewing an active subagent's chat, accept direct chat typing right in the view.
@@ -354,8 +377,20 @@ func (h *JobHubComponent) HandleInput(data string) {
 	h.msgNotice = ""
 	switch {
 	case kb.Matches(data, tui.KBSelectUp) || kb.Matches(data, string(AppJobsUp)):
-		h.selectIndex(list, h.selected-1)
+		step := 1
+		if h.showGrid && h.lastGridCols > 1 {
+			step = h.lastGridCols
+		}
+		h.selectIndex(list, h.selected-step)
 	case kb.Matches(data, tui.KBSelectDown) || kb.Matches(data, string(AppJobsDown)):
+		step := 1
+		if h.showGrid && h.lastGridCols > 1 {
+			step = h.lastGridCols
+		}
+		h.selectIndex(list, h.selected+step)
+	case tui.MatchesKeyID(data, "left") || tui.MatchesKeyID(data, "shift+tab"):
+		h.selectIndex(list, h.selected-1)
+	case tui.MatchesKeyID(data, "right") || tui.MatchesKeyID(data, "tab"):
 		h.selectIndex(list, h.selected+1)
 	case kb.Matches(data, tui.KBSelectConfirm) && ok:
 		h.showOutput, h.outputScroll, h.msgInput = true, 0, ""
@@ -365,6 +400,8 @@ func (h *JobHubComponent) HandleInput(data string) {
 		h.composingMsg = true
 		h.msgTargetID = job.ID
 		h.msgInput = ""
+	case data == "g" || data == "G":
+		h.showGrid = !h.showGrid
 	case data == "f" || data == "F":
 		h.showFeed, h.feedScroll = true, 0
 	default:
@@ -396,6 +433,9 @@ func (h *JobHubComponent) Render(width int) []string {
 	}
 	if ok && h.showOutput {
 		return h.renderOutput(t, job, width, rows)
+	}
+	if h.showGrid {
+		return h.renderGrid(t, list, width, rows)
 	}
 
 	running := 0
@@ -432,8 +472,8 @@ func (h *JobHubComponent) Render(width int) []string {
 	now := h.now()
 	if len(list) == 0 {
 		lines = append(lines,
-			t.Fg("muted", fmt.Sprintf("No background jobs or subagents in this session. A bash command still running after %d minutes,", jobHubBackgroundAfter/time.Minute)),
-			t.Fg("muted", "a command started with background: true, or an invoked subagent shows up here."),
+			jobHubPadded(t.Fg("muted", fmt.Sprintf("No background jobs or subagents in this session. A bash command still running after %d minutes,", jobHubBackgroundAfter/time.Minute)), width),
+			jobHubPadded(t.Fg("muted", "a command started with background: true, or an invoked subagent shows up here."), width),
 		)
 	}
 	// Up to a third of the rows for the list, the rest for the selected job.
@@ -483,67 +523,75 @@ func (h *JobHubComponent) Render(width int) []string {
 	}
 
 	if ok {
-		lines = append(lines, rule)
-		var details []string
-		if job.EffectiveKind() == jobs.KindSubagent {
-			modelPart := ""
-			if job.Model != "" {
-				modelPart = t.Fg("muted", "  model ") + job.Model
-				if job.ThinkingLevel != "" {
-					modelPart += " (" + job.ThinkingLevel + ")"
+		maxBodyLines := rows - 2
+		if len(lines)+2 <= maxBodyLines {
+			lines = append(lines, rule)
+			var details []string
+			if job.EffectiveKind() == jobs.KindSubagent {
+				modelPart := ""
+				if job.Model != "" {
+					modelPart = t.Fg("muted", "  model ") + job.Model
+					if job.ThinkingLevel != "" {
+						modelPart += " (" + job.ThinkingLevel + ")"
+					}
+				}
+				branchPart := ""
+				if job.WorktreeBranch != "" {
+					branchPart = t.Fg("muted", "  worktree ") + job.WorktreeBranch
+				}
+				transcript := job.TranscriptPath
+				if transcript == "" {
+					transcript = "(in memory)"
+				}
+				details = []string{
+					t.Fg("muted", "role") + " " + job.Role + t.Fg("muted", " (") + job.AgentType + t.Fg("muted", ")") + modelPart,
+					t.Fg("muted", "cwd") + " " + job.CWD + branchPart,
+					t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  task ") + oneLineCommand(job.Command),
+					t.Fg("muted", "transcript") + " " + transcript,
+				}
+			} else {
+				pid := ""
+				if job.PID != 0 {
+					pid = t.Fg("muted", "  pid ") + strconv.Itoa(job.PID)
+				}
+				endedStr := ""
+				if job.EndedAt != nil {
+					endedStr = t.Fg("muted", "  ended ") + jobClockTime(*job.EndedAt)
+				}
+				outputFile := job.OutputFile
+				if outputFile == "" {
+					outputFile = "(in memory)"
+				}
+				reported := ""
+				if job.ReportedBy != "" {
+					reported = t.Fg("muted", "  · reported to the agent")
+				}
+				details = []string{
+					t.Fg("muted", "command") + " " + oneLineCommand(job.Command),
+					t.Fg("muted", "cwd") + " " + job.CWD + pid,
+					t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  background since ") + jobClockTime(job.BackgroundedAt) + endedStr,
+					t.Fg("muted", "output") + " " + outputFile + reported,
 				}
 			}
-			branchPart := ""
-			if job.WorktreeBranch != "" {
-				branchPart = t.Fg("muted", "  worktree ") + job.WorktreeBranch
+			for _, line := range details {
+				if len(lines) >= maxBodyLines {
+					break
+				}
+				lines = append(lines, jobHubPadded(line, width))
 			}
-			transcript := job.TranscriptPath
-			if transcript == "" {
-				transcript = "(in memory)"
-			}
-			details = []string{
-				t.Fg("muted", "role") + " " + job.Role + t.Fg("muted", " (") + job.AgentType + t.Fg("muted", ")") + modelPart,
-				t.Fg("muted", "cwd") + " " + job.CWD + branchPart,
-				t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  task ") + oneLineCommand(job.Command),
-				t.Fg("muted", "transcript") + " " + transcript,
-			}
-		} else {
-			pid := ""
-			if job.PID != 0 {
-				pid = t.Fg("muted", "  pid ") + strconv.Itoa(job.PID)
-			}
-			endedStr := ""
-			if job.EndedAt != nil {
-				endedStr = t.Fg("muted", "  ended ") + jobClockTime(*job.EndedAt)
-			}
-			outputFile := job.OutputFile
-			if outputFile == "" {
-				outputFile = "(in memory)"
-			}
-			reported := ""
-			if job.ReportedBy != "" {
-				reported = t.Fg("muted", "  · reported to the agent")
-			}
-			details = []string{
-				t.Fg("muted", "command") + " " + oneLineCommand(job.Command),
-				t.Fg("muted", "cwd") + " " + job.CWD + pid,
-				t.Fg("muted", "started") + " " + jobClockTime(job.StartedAt) + t.Fg("muted", "  background since ") + jobClockTime(job.BackgroundedAt) + endedStr,
-				t.Fg("muted", "output") + " " + outputFile + reported,
-			}
-		}
-		for _, line := range details {
-			lines = append(lines, jobHubPadded(line, width))
-		}
-		lines = append(lines, rule)
-		if room := rows - len(lines) - 2; room > 0 {
-			roleByID := h.roleLookup()
-			output := jobOutputLines(h.jobs.Output(job.ID))
-			shown := output[max(0, len(output)-room):]
-			for _, line := range shown {
-				lines = append(lines, jobHubPadded(colorizeHubOutputLine(t, line, job.ID, roleByID), width))
-			}
-			for i := len(shown); i < room; i++ {
-				lines = append(lines, "")
+			if len(lines)+2 <= maxBodyLines {
+				lines = append(lines, rule)
+				if room := maxBodyLines - len(lines); room > 0 {
+					roleByID := h.roleLookup()
+					output := jobOutputLines(h.jobs.Output(job.ID))
+					shown := output[max(0, len(output)-room):]
+					for _, line := range shown {
+						lines = append(lines, jobHubPadded(colorizeHubOutputLine(t, line, job.ID, roleByID), width))
+					}
+					for i := len(shown); i < room; i++ {
+						lines = append(lines, "")
+					}
+				}
 			}
 		}
 	}
@@ -562,6 +610,7 @@ func (h *JobHubComponent) Render(width int) []string {
 	if ok && !job.Status.IsTerminal() {
 		hints = append(hints, tui.KeyHint(tui.ActionKeyText(string(AppJobsStop)), "stop"))
 	}
+	hints = append(hints, tui.RawKeyHint("g", "grid"))
 	if msgCount := len(h.jobs.Messages("")); msgCount > 0 {
 		hints = append(hints, tui.RawKeyHint("f", fmt.Sprintf("feed (%d)", msgCount)))
 	} else {
@@ -644,19 +693,7 @@ var agentColorPalette = [][3]uint8{
 }
 
 func agentAccentFg(agentID string, mode tui.TerminalColorMode) string {
-	if agentID == "" || agentID == jobs.RootAgentID {
-		return upiAnsiRGB(0xE2, 0xE6, 0xEE, false, mode)
-	}
-	var h uint32
-	for i := range len(agentID) {
-		h = h*31 + uint32(agentID[i])
-	}
-	// If the ID ends with digits (e.g. sub1, sub2, sub3), index directly so
-	// sequential agents always receive distinct consecutive colors.
-	if n, err := strconv.Atoi(strings.TrimLeft(agentID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_")); err == nil && n > 0 {
-		h = uint32(n - 1)
-	}
-	rgb := agentColorPalette[int(h)%len(agentColorPalette)]
+	rgb := agentAccentRGB(agentID)
 	return upiAnsiRGB(rgb[0], rgb[1], rgb[2], false, mode)
 }
 
@@ -685,7 +722,7 @@ func colorizeHubOutputLine(t *tui.Theme, line, ownerID string, roleByID map[stri
 		if label == "" {
 			label = "assistant"
 		}
-		return col + "▎ \x1b[1m" + label + reset + t.Fg("text", rest)
+		return col + "▎ \x1b[1m" + label + reset + t.Fg("text", rest) + reset
 	case strings.HasPrefix(line, "[message] from "):
 		after := strings.TrimPrefix(line, "[message] from ")
 		sender, body, hasColon := strings.Cut(after, ":")
@@ -696,12 +733,12 @@ func colorizeHubOutputLine(t *tui.Theme, line, ownerID string, roleByID map[stri
 			label = senderID
 		}
 		if hasColon {
-			return col + "▎ \x1b[1m✉ " + label + reset + t.Fg("dim", ":") + t.Fg("text", body)
+			return col + "▎ \x1b[1m✉ " + label + reset + t.Fg("dim", ":") + t.Fg("text", body) + reset
 		}
 		return col + "▎ \x1b[1m✉ " + after + reset
 	case strings.HasPrefix(line, "[tool]"):
 		rest := strings.TrimPrefix(line, "[tool]")
-		return t.Fg("accent", "⚙ tool") + t.Fg("muted", rest)
+		return t.Fg("accent", "⚙ tool") + t.Fg("muted", rest) + reset
 	case strings.HasPrefix(line, "[user] [Message from agent "):
 		after := strings.TrimPrefix(line, "[user] [Message from agent ")
 		senderID, _, _ := strings.Cut(after, ",")
@@ -711,12 +748,12 @@ func colorizeHubOutputLine(t *tui.Theme, line, ownerID string, roleByID map[stri
 		if label == "" {
 			label = senderID
 		}
-		return col + "▎ " + t.Fg("dim", "[inbox from "+label+"]")
+		return col + "▎ " + t.Fg("dim", "[inbox from "+label+"]") + reset
 	case strings.HasPrefix(line, "[user]"):
 		rest := strings.TrimPrefix(line, "[user]")
-		return t.Fg("mdLink", "▸ user") + t.Fg("muted", rest)
+		return t.Fg("mdLink", "▸ user") + t.Fg("muted", rest) + reset
 	default:
-		return t.Fg("toolOutput", line)
+		return t.Fg("toolOutput", line) + reset
 	}
 }
 
@@ -738,8 +775,8 @@ func (h *JobHubComponent) renderFeed(t *tui.Theme, width, rows int) []string {
 	var bodyLines []string
 	if len(msgs) == 0 {
 		bodyLines = append(bodyLines,
-			t.Fg("muted", "No inter-agent messages yet."),
-			t.Fg("muted", "When agents talk via /teamwork, /swarm, or send_message, their live conversation appears here."),
+			jobHubPadded(t.Fg("muted", "No inter-agent messages yet."), width),
+			jobHubPadded(t.Fg("muted", "When agents talk via /teamwork, /swarm, or send_message, their live conversation appears here."), width),
 		)
 	} else {
 		wrapW := max(16, width-5)
@@ -929,17 +966,22 @@ func (m *InteractiveMode) showJobHub() {
 	var handle *tui.OverlayHandle
 	var hub *JobHubComponent
 	hubHeight := func() int {
+		h := m.tuiInst.Height()
+		if h <= 0 {
+			h = 24
+		}
 		if m.opts.MicroPiUI {
 			// µPi: full-height Hub so the user can browse agents, read full transcripts,
 			// and chat directly with subagents across the entire terminal.
-			return max(12, m.tuiInst.Height())
+			return h
 		}
 		// Stock drawer takes ~55% of terminal height so root chat stays visible above.
-		return max(10, m.tuiInst.Height()*55/100)
+		return min(h, max(10, h*55/100))
 	}
 	hub = NewJobHubComponent(m.opts.BackgroundJobs, JobHubOptions{
 		Rows:          hubHeight,
 		RequestRender: m.requestRender,
+		AutoGrid:      m.opts.MicroPiUI,
 		OnClose: func() {
 			hub.Dispose()
 			if handle != nil {
@@ -956,7 +998,7 @@ func (m *InteractiveMode) showJobHub() {
 		MaxHeight: &tui.OverlayValue{Value: 55, Percent: true},
 	}
 	if m.opts.MicroPiUI {
-		spec.MaxHeight = &tui.OverlayValue{Value: float64(hubHeight())}
+		spec.MaxHeight = &tui.OverlayValue{Value: 100, Percent: true}
 	}
 	handle = m.tuiInst.ShowOverlay(hub, spec.Options())
 	m.requestRender()

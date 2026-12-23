@@ -54,6 +54,9 @@ func MicroPiHeadLines(mode tui.TerminalColorMode) []string {
 	return halfBlockLines(grid, mode)
 }
 
+// MicroPiTextMarkWidth is the visible cell width of MicroPiTextMark ("µPi").
+const MicroPiTextMarkWidth = 3
+
 // MicroPiTextMark is the compact bold gold "µPi" wordmark for terminals that
 // do not render truecolor half blocks (e.g., Apple Terminal or 256-color fallback).
 func MicroPiTextMark(mode tui.TerminalColorMode) string {

@@ -774,13 +774,13 @@ type InteractiveMode struct {
 	activeSelectorToken   *int
 	activeSelectorDispose func()
 	// jobHub is the job hub while it is shown (interactive-mode.ts jobHub). Owner loop only.
-	jobHub          *JobHubComponent
-	jobHubDock      *JobHubDockComponent
-	upiDeckTopBar   *UpiDeckTopBar
-	upiLiveHUD      *UpiLiveHUD
-	upiPowerlineBar *UpiPowerlineBar
-	upiModalAbortCh chan struct{}
-	upiPendingTab   string
+	jobHub             *JobHubComponent
+	jobHubDock         *JobHubDockComponent
+	upiLiveHUD         *UpiLiveHUD
+	upiPowerlineBar    *UpiPowerlineBar
+	upiModalAbortStack []chan struct{}
+	upiModalUnwinding  bool
+	upiPendingTab      string
 	jobStatusUnsub  func()
 	commandExplorer *CommandExplorerComponent
 	// btwMu guards btwOpening, btwOpenDone, btwStopped, and btwClose for the active /btw side-conversation modal.

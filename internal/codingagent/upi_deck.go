@@ -3,8 +3,8 @@ package codingagent
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,42 +13,6 @@ import (
 	"github.com/MichaelKinsy/PiG/tui"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
 )
-
-type deckTabHit struct {
-	id         string
-	start, end int
-}
-
-// UpiDeckTopBar renders µPi's Obsidian & Gold TUIOS Deck topbar with clickable
-// tabs (1:Chat, 2:Jobs, 3:Activity, 4:Models, 5:Settings) and live workspace/model info.
-type UpiDeckTopBar struct {
-	m *InteractiveMode
-
-	mu   sync.Mutex
-	hits []deckTabHit
-}
-
-func newUpiDeckTopBar(m *InteractiveMode) *UpiDeckTopBar {
-	return &UpiDeckTopBar{m: m}
-}
-
-func (b *UpiDeckTopBar) Invalidate() {}
-
-func (b *UpiDeckTopBar) HandleMouse(event tui.TuiMouseEvent) *tui.TuiMouseDispatchResult {
-	if event.Type != tui.MouseClick || event.Y != 0 {
-		return nil
-	}
-	b.mu.Lock()
-	hits := slices.Clone(b.hits)
-	b.mu.Unlock()
-	for _, h := range hits {
-		if event.X >= h.start && event.X < h.end {
-			b.m.requestUpiDeckTab(h.id)
-			return &tui.TuiMouseDispatchResult{Handled: true}
-		}
-	}
-	return nil
-}
 
 func upiAnsiRGB(r, g, b uint8, bg bool, mode tui.TerminalColorMode) string {
 	c, err := tui.NewRgbColor(float64(r), float64(g), float64(b))
@@ -61,124 +25,13 @@ func upiAnsiRGB(r, g, b uint8, bg bool, mode tui.TerminalColorMode) string {
 	return tui.ForegroundAnsi(c, mode)
 }
 
-func (b *UpiDeckTopBar) Render(width int) []string {
-	if width <= 0 {
-		return nil
-	}
-	theme := tui.ActiveTheme()
-	mode := theme.GetColorMode()
-	reset := "\x1b[0m"
-	barBg := upiAnsiRGB(0x15, 0x18, 0x1F, true, mode)
-	goldBg := upiAnsiRGB(0xF5, 0xBE, 0x19, true, mode)
-	darkFg := upiAnsiRGB(0x0F, 0x11, 0x15, false, mode)
-	activeTabBg := upiAnsiRGB(0x26, 0x38, 0x58, true, mode)
-	tabBg := upiAnsiRGB(0x1C, 0x21, 0x2D, true, mode)
-	goldFg := upiAnsiRGB(0xF5, 0xBE, 0x19, false, mode)
-	goldLightFg := upiAnsiRGB(0xFE, 0xF0, 0x8A, false, mode)
-	textFg := upiAnsiRGB(0xF4, 0xF7, 0xFC, false, mode)
-	mutedFg := upiAnsiRGB(0xB6, 0xC2, 0xD6, false, mode)
-	dimFg := upiAnsiRGB(0x80, 0x8E, 0xA6, false, mode)
-
-	runningJobs, totalJobs := b.m.upiJobCounts()
-	hubLabel := "2:Hub"
-	if runningJobs > 0 {
-		hubLabel = fmt.Sprintf("2:Hub (%d)", runningJobs)
-	} else if totalJobs > 0 {
-		hubLabel = fmt.Sprintf("2:Hub (%d)", totalJobs)
-	}
-
-	jobHubOpen := b.m.jobHub != nil
-
-	type tabDef struct {
-		id     string
-		label  string
-		active bool
-		accent bool
-	}
-	tabs := []tabDef{
-		{id: "chat", label: "1:Chat", active: !jobHubOpen},
-		{id: "jobs", label: hubLabel, active: jobHubOpen, accent: runningJobs > 0},
-		{id: "models", label: "3:Models"},
-		{id: "settings", label: "4:Settings"},
-	}
-
-	var left strings.Builder
-	left.WriteString(barBg)
-	col := 0
-
-	// Brand pill
-	brand := " µPi "
-	left.WriteString(goldBg + darkFg + "\x1b[1m" + brand + reset + barBg + " ")
-	col += widthx.VisibleWidth(brand) + 1
-
-	hits := make([]deckTabHit, 0, len(tabs))
-	for _, tab := range tabs {
-		pillText := " " + tab.label + " "
-		w := widthx.VisibleWidth(pillText)
-		if col+w+1 > width {
-			break
-		}
-		hits = append(hits, deckTabHit{id: tab.id, start: col, end: col + w})
-		switch {
-		case tab.active:
-			left.WriteString(activeTabBg + textFg + "\x1b[1m" + pillText + reset + barBg + " ")
-		case tab.accent:
-			left.WriteString(tabBg + goldLightFg + pillText + reset + barBg + " ")
-		default:
-			left.WriteString(tabBg + mutedFg + pillText + reset + barBg + " ")
-		}
-		col += w + 1
-	}
-
-	b.mu.Lock()
-	b.hits = hits
-	b.mu.Unlock()
-
-	// Right-side workspace + model badge
-	rightText := ""
-	rightPlainW := 0
-	if b.m.statusLine != nil {
-		snap := b.m.statusLine.upiFooterData()
-		dir := filepath.Base(snap.cwd)
-		if dir == "" || dir == "." {
-			dir = "~"
-		}
-		var rbuf strings.Builder
-		rbuf.WriteString(barBg + mutedFg + dir)
-		if snap.gitBranch != "" {
-			rbuf.WriteString(" " + goldLightFg + "(" + snap.gitBranch + ")")
-		}
-		if snap.model != nil && snap.model.ID != "" {
-			rbuf.WriteString(dimFg + " · " + goldFg + "\x1b[1m" + snap.model.ID + reset + barBg)
-		}
-		rbuf.WriteString(" ")
-		rightText = rbuf.String()
-		rightPlainW = widthx.VisibleWidth(rightText)
-	}
-
-	var line strings.Builder
-	line.WriteString(left.String())
-	if rightPlainW > 0 && col+rightPlainW+1 <= width {
-		line.WriteString(barBg)
-		line.WriteString(strings.Repeat(" ", width-col-rightPlainW))
-		line.WriteString(rightText)
-		line.WriteString(reset)
-	} else if col < width {
-		line.WriteString(barBg)
-		line.WriteString(strings.Repeat(" ", width-col))
-		line.WriteString(reset)
-	} else {
-		line.WriteString(reset)
-	}
-	return []string{widthx.TruncateToWidth(line.String(), width, "", false)}
-}
-
-// UpiLiveHUD implements the collapsible C2 + C3 hybrid Live Activity HUD mounted
-// directly above the composer:
-//   - Collapsed (C2 default): 1-line Deep-Navy strip with live agents/jobs, context gauge, and tokens.
-//   - Expanded (C3): Live Activity drawer showing running/recent agents & jobs with elapsed times.
+// UpiLiveHUD implements the collapsible Live Activity drawer mounted directly
+// above the composer:
+//   - Expanded (default): bordered drawer showing running agents/jobs, live
+//     inter-agent message ticker, and embedded context gauge + token summary.
+//   - Collapsed: renders 0 lines above the composer.
 //
-// Toggled via mouse click on the strip/header or Alt+A.
+// Toggled via mouse click on the drawer header (Y==0) or Alt+A.
 type UpiLiveHUD struct {
 	m        *InteractiveMode
 	mu       sync.RWMutex
@@ -223,24 +76,65 @@ func (h *UpiLiveHUD) HandleMouse(event tui.TuiMouseEvent) *tui.TuiMouseDispatchR
 	return nil
 }
 
+// clampGaugeWidthU64 enforces the minimum 4-cell width for context gauges.
+func clampGaugeWidthU64(barWidth uint64) uint64 {
+	if barWidth < 4 {
+		return 4
+	}
+	return barWidth
+}
+
+// contextGaugeFilled8U64 computes filled cells in [0, 8] for the standard 8-cell
+// context gauge from pctTenths (0..1000 = 0.0%..100.0%). Any non-zero percentage
+// illuminates at least 1 cell.
+func contextGaugeFilled8U64(pctTenths uint64) uint64 {
+	if pctTenths == 0 {
+		return 0
+	}
+	if pctTenths >= 1000 {
+		return 8
+	}
+	if (pctTenths*8)/1000 == 0 {
+		return 1
+	}
+	return (pctTenths * 8) / 1000
+}
+
+// contextGaugeFilledU64 computes the number of filled cells in [0, max(4, barWidth)]
+// for a percentage expressed in tenths (0..1000 = 0.0%..100.0%). Any non-zero
+// percentage illuminates at least 1 cell.
+func contextGaugeFilledU64(pctTenths, barWidth uint64) uint64 {
+	w := clampGaugeWidthU64(barWidth)
+	if w == 8 {
+		return contextGaugeFilled8U64(pctTenths)
+	}
+	if pctTenths == 0 {
+		return 0
+	}
+	if pctTenths >= 1000 {
+		return w
+	}
+	if (pctTenths*w)/1000 == 0 {
+		return 1
+	}
+	return (pctTenths * w) / 1000
+}
+
 func renderContextGauge(pct float64, barWidth int, mode tui.TerminalColorMode) string {
 	if barWidth < 4 {
 		barWidth = 4
 	}
 	clamped := pct
-	if clamped < 0 {
+	if math.IsNaN(clamped) || math.IsInf(clamped, -1) || clamped < 0 {
 		clamped = 0
-	}
-	if clamped > 100 {
+	} else if math.IsInf(clamped, 1) || clamped > 100 {
 		clamped = 100
 	}
-	filled := int((clamped / 100.0) * float64(barWidth))
-	if clamped > 0 && filled == 0 {
-		filled = 1
+	pctTenths := uint64(math.Round(clamped * 10.0))
+	if clamped > 0 && pctTenths == 0 {
+		pctTenths = 1
 	}
-	if filled > barWidth {
-		filled = barWidth
-	}
+	filled := int(contextGaugeFilledU64(pctTenths, uint64(barWidth)))
 	fillColor := upiAnsiRGB(0xD4, 0xA9, 0x53, false, mode) // calm brushed gold
 	if clamped >= 85 {
 		fillColor = upiAnsiRGB(0xD9, 0x82, 0x8B, false, mode) // muted coral
@@ -252,7 +146,7 @@ func renderContextGauge(pct float64, barWidth int, mode tui.TerminalColorMode) s
 }
 
 func (h *UpiLiveHUD) Render(width int) []string {
-	if width <= 0 || !h.IsExpanded() {
+	if width < 4 || !h.IsExpanded() {
 		return nil
 	}
 	theme := tui.ActiveTheme()
@@ -329,15 +223,54 @@ func (h *UpiLiveHUD) Render(width int) []string {
 		tele.WriteString(dimFg + "  " + goldFg + thinking)
 	}
 
-	// C3: Expanded Live Activity Drawer above composer (transparent terminal bg, crisp slate/gold border)
+	// Expanded Live Activity Drawer above composer (transparent terminal bg, crisp slate/gold border)
 	lines := make([]string, 0, 8)
-	// Top border with embedded title & collapse hint
-	headerLeft := borderFg + "╭─ " + goldLightFg + "\x1b[1mLive Activity" + reset + borderFg + " "
-	badge := fmt.Sprintf(" %d agents · %d jobs · alt+j hub [▾ alt+a] ", runningAgents, runningJobs)
-	headerRight := dimFg + badge + borderFg + "─╮"
-	fillW := max(0, width-widthx.VisibleWidth(headerLeft)-widthx.VisibleWidth(headerRight))
-	topLine := headerLeft + strings.Repeat("─", fillW) + headerRight + reset
-	lines = append(lines, widthx.TruncateToWidth(topLine, width, "", false))
+	innerBudget := max(0, width-4)
+	boxRow := func(inner string) string {
+		trimmed := widthx.TruncateToWidth(inner, innerBudget, "…", false)
+		pad := max(0, innerBudget-widthx.VisibleWidth(trimmed))
+		return borderFg + "│ " + trimmed + reset + strings.Repeat(" ", pad) + borderFg + " │" + reset
+	}
+	splitRow := func(leftPart, midText, rightPart string) string {
+		leftW := widthx.VisibleWidth(leftPart)
+		rightW := widthx.VisibleWidth(rightPart)
+		if leftW+2+rightW+2 <= innerBudget {
+			avail := innerBudget - leftW - rightW - 4
+			midTrim := widthx.TruncateToWidth(midText, avail, "…", false)
+			pad := max(0, avail-widthx.VisibleWidth(midTrim))
+			return borderFg + "│ " + leftPart + "  " + mutedFg + midTrim + strings.Repeat(" ", pad) + "  " + rightPart + borderFg + " │" + reset
+		}
+		if leftW+1+rightW <= innerBudget {
+			pad := max(1, innerBudget-leftW-rightW)
+			return borderFg + "│ " + leftPart + strings.Repeat(" ", pad) + rightPart + borderFg + " │" + reset
+		}
+		return boxRow(leftPart)
+	}
+
+	// Top border with embedded title & collapse hint (╭─ ... ─╮, overhead = 4)
+	title := " " + goldLightFg + "\x1b[1mLive Activity" + reset + borderFg + " "
+	badge := dimFg + fmt.Sprintf(" %d agents · %d jobs · alt+j hub [▾ alt+a] ", runningAgents, runningJobs)
+	titleW := widthx.VisibleWidth(title)
+	badgeW := widthx.VisibleWidth(badge)
+	var topInner string
+	if titleW+badgeW <= innerBudget {
+		fillW := innerBudget - titleW - badgeW
+		topInner = title + borderFg + strings.Repeat("─", fillW) + badge
+	} else if titleW < innerBudget {
+		rem := innerBudget - titleW
+		if rem >= 6 {
+			truncBadge := widthx.TruncateToWidth(badge, rem, "…", false)
+			pad := max(0, rem-widthx.VisibleWidth(truncBadge))
+			topInner = title + borderFg + strings.Repeat("─", pad) + truncBadge
+		} else {
+			topInner = title + borderFg + strings.Repeat("─", rem)
+		}
+	} else {
+		topInner = widthx.TruncateToWidth(title, innerBudget, "", false)
+		pad := max(0, innerBudget-widthx.VisibleWidth(topInner))
+		topInner += borderFg + strings.Repeat("─", pad)
+	}
+	lines = append(lines, borderFg+"╭─"+topInner+borderFg+"─╮"+reset)
 
 	// Rows: up to 6 active (non-terminal) jobs/agents
 	maxRows := 6
@@ -346,10 +279,7 @@ func (h *UpiLiveHUD) Render(width int) []string {
 		if finishedCount > 0 {
 			msg = fmt.Sprintf("No active agents or jobs (%d in alt+j hub history).", finishedCount)
 		}
-		emptyMsg := borderFg + "│ " + dimFg + msg
-		pad := max(0, width-widthx.VisibleWidth(emptyMsg)-2)
-		row := emptyMsg + strings.Repeat(" ", pad) + borderFg + " │" + reset
-		lines = append(lines, widthx.TruncateToWidth(row, width, "", false))
+		lines = append(lines, boxRow(dimFg+msg))
 	} else {
 		shown := activeJobs
 		if len(shown) > maxRows {
@@ -385,22 +315,19 @@ func (h *UpiLiveHUD) Render(width int) []string {
 				dur = formatJobDuration(j.EndedAt.Sub(j.StartedAt))
 			}
 			agentCol := agentAccentFg(j.ID, mode)
-			prefix := borderFg + "│ " + markCol + st.mark + " " + skyFg + kindTag + " " + agentCol + "\x1b[1m" + label + reset + "  "
-			suffix := "  " + dimFg + dur + " " + borderFg + "│" + reset
-			avail := max(4, width-widthx.VisibleWidth(prefix)-widthx.VisibleWidth(suffix))
-			cmdTrim := widthx.TruncateToWidth(cmd, avail, "…", false)
-			pad := max(0, avail-widthx.VisibleWidth(cmdTrim))
-			row := prefix + mutedFg + cmdTrim + strings.Repeat(" ", pad) + suffix
-			lines = append(lines, widthx.TruncateToWidth(row, width, "", false))
+			leftPart := markCol + st.mark + " " + skyFg + kindTag + " " + agentCol + "\x1b[1m" + label + reset
+			rightPart := dimFg + dur
+			lines = append(lines, splitRow(leftPart, cmd, rightPart))
 		}
 	}
 
 	// Live inter-agent message ticker when agents are actively talking (teamwork / swarm).
 	if len(activeJobs) > 0 && h.m.opts.BackgroundJobs != nil {
 		if msgs := h.m.opts.BackgroundJobs.Messages(""); len(msgs) > 0 {
-			divLeft := borderFg + "├─ " + dimFg + "Messages (" + fmt.Sprintf("%d", len(msgs)) + ", f in alt+j for full feed)" + borderFg + " "
-			divFill := max(0, width-widthx.VisibleWidth(divLeft)-1)
-			lines = append(lines, widthx.TruncateToWidth(divLeft+strings.Repeat("─", divFill)+"┤"+reset, width, "", false))
+			divTitle := dimFg + "Messages (" + fmt.Sprintf("%d", len(msgs)) + ", f in alt+j for full feed)" + borderFg + " "
+			divTrim := widthx.TruncateToWidth(divTitle, innerBudget, "…", false)
+			divFill := max(0, innerBudget-widthx.VisibleWidth(divTrim))
+			lines = append(lines, borderFg+"├─ "+divTrim+borderFg+strings.Repeat("─", divFill)+"┤"+reset)
 			start := max(0, len(msgs)-3)
 			for _, msg := range msgs[start:] {
 				from := roleByID[msg.From]
@@ -415,23 +342,18 @@ func (h *UpiLiveHUD) Render(width int) []string {
 				body := oneLineCommand(msg.Body)
 				fromCol := agentAccentFg(msg.From, mode)
 				toCol := agentAccentFg(msg.To, mode)
-				prefix := borderFg + "│ " + fromCol + "\x1b[1m● " + from + reset + dimFg + " → " + toCol + to + reset + "  "
-				suffix := "  " + dimFg + age + " " + borderFg + "│" + reset
-				avail := max(4, width-widthx.VisibleWidth(prefix)-widthx.VisibleWidth(suffix))
-				bodyTrim := widthx.TruncateToWidth(body, avail, "…", false)
-				pad := max(0, avail-widthx.VisibleWidth(bodyTrim))
-				row := prefix + mutedFg + bodyTrim + strings.Repeat(" ", pad) + suffix
-				lines = append(lines, widthx.TruncateToWidth(row, width, "", false))
+				leftPart := fromCol + "\x1b[1m● " + from + reset + dimFg + " → " + toCol + to + reset
+				rightPart := dimFg + age
+				lines = append(lines, splitRow(leftPart, body, rightPart))
 			}
 		}
 	}
 
-	// Bottom border with embedded context gauge + token summary
-	botLeft := borderFg + "╰─ " + tele.String() + borderFg + " "
-	botRight := "─╯"
-	botFill := max(0, width-widthx.VisibleWidth(botLeft)-widthx.VisibleWidth(botRight))
-	botLine := botLeft + strings.Repeat("─", botFill) + botRight + reset
-	lines = append(lines, widthx.TruncateToWidth(botLine, width, "", false))
+	// Bottom border with embedded context gauge + token summary (╰─ ... ─╯, overhead = 4)
+	botContent := " " + tele.String() + borderFg + " "
+	botTrim := widthx.TruncateToWidth(botContent, innerBudget, "", false)
+	botFill := max(0, innerBudget-widthx.VisibleWidth(botTrim))
+	lines = append(lines, borderFg+"╰─"+botTrim+borderFg+strings.Repeat("─", botFill)+"─╯"+reset)
 	return lines
 }
 
@@ -449,7 +371,7 @@ func (m *InteractiveMode) upiJobCounts() (running, total int) {
 	list := m.opts.BackgroundJobs.List()
 	total = len(list)
 	for _, j := range list {
-		if j.Status == jobs.StatusRunning || j.Status == jobs.StatusIdle || j.Status == jobs.StatusWaitingInput || j.Status == jobs.StatusWaitingMessage {
+		if !j.Status.IsTerminal() {
 			running++
 		}
 	}
@@ -483,32 +405,70 @@ func (m *InteractiveMode) toggleUpiActivityDrawer() {
 	m.requestRender()
 }
 
-// beginUpiModalScope registers an abort channel for the currently running modal
-// selector (Models, Settings, etc.). When the user clicks another Deck tab, the
-// channel is closed so the active modal unwinds cleanly (releasing its input
-// channel and restoring the editor) before the requested tab opens on the owner loop.
-func (m *InteractiveMode) beginUpiModalScope() func() {
-	prev := m.upiModalAbortCh
+var closedUpiModalAbortCh = func() chan struct{} {
 	ch := make(chan struct{})
-	m.upiModalAbortCh = ch
+	close(ch)
+	return ch
+}()
+
+// currentUpiModalAbortCh returns the abort channel for the innermost active
+// modal scope, or a pre-closed channel while unwinding, or nil outside modals.
+func (m *InteractiveMode) currentUpiModalAbortCh() <-chan struct{} {
+	if m.upiModalUnwinding {
+		return closedUpiModalAbortCh
+	}
+	if n := len(m.upiModalAbortStack); n > 0 {
+		return m.upiModalAbortStack[n-1]
+	}
+	return nil
+}
+
+// beginUpiModalScope pushes an abort channel for the currently running modal
+// selector (Models, Settings, etc.). When the user requests another Deck tab,
+// all stacked abort channels are closed so every nested modal unwinds cleanly
+// (releasing its input channel and restoring the editor) before the requested
+// tab opens on the owner loop.
+func (m *InteractiveMode) beginUpiModalScope() func() {
+	ch := make(chan struct{})
+	if m.upiModalUnwinding {
+		close(ch)
+		ch = nil
+	}
+	m.upiModalAbortStack = append(m.upiModalAbortStack, ch)
+	ended := false
 	return func() {
-		m.upiModalAbortCh = prev
-		if prev == nil && m.upiPendingTab != "" {
-			tabID := m.upiPendingTab
-			m.upiPendingTab = ""
-			m.scheduleUpiDeckAction(func() { m.activateUpiDeckTab(tabID) })
+		if ended {
+			return
+		}
+		ended = true
+		if n := len(m.upiModalAbortStack); n > 0 {
+			m.upiModalAbortStack[n-1] = nil
+			m.upiModalAbortStack = m.upiModalAbortStack[:n-1]
+		}
+		if len(m.upiModalAbortStack) == 0 {
+			m.upiModalUnwinding = false
+			if m.upiPendingTab != "" {
+				tabID := m.upiPendingTab
+				m.upiPendingTab = ""
+				m.scheduleUpiDeckAction(func() { m.activateUpiDeckTab(tabID) })
+			}
 		}
 	}
 }
 
-// requestUpiDeckTab switches to tabID. If a modal selector is currently open, it
-// aborts the active modal cleanly and schedules tabID once the modal unwinds.
+// requestUpiDeckTab switches to tabID. If one or more modal selectors are
+// currently open (or unwinding), it aborts the entire modal stack cleanly and
+// schedules tabID once the outermost modal unwinds.
 func (m *InteractiveMode) requestUpiDeckTab(tabID string) {
-	if m.upiModalAbortCh != nil {
+	if len(m.upiModalAbortStack) > 0 || m.upiModalUnwinding {
 		m.upiPendingTab = tabID
-		ch := m.upiModalAbortCh
-		m.upiModalAbortCh = nil
-		close(ch)
+		m.upiModalUnwinding = true
+		for i, ch := range m.upiModalAbortStack {
+			if ch != nil {
+				close(ch)
+				m.upiModalAbortStack[i] = nil
+			}
+		}
 		return
 	}
 	m.scheduleUpiDeckAction(func() { m.activateUpiDeckTab(tabID) })
@@ -521,7 +481,8 @@ func (m *InteractiveMode) scheduleUpiDeckAction(fn func()) {
 	if fn == nil {
 		return
 	}
-	if m.uiTaskCh != nil && m.postUITask(fn) {
+	if m.uiTaskCh != nil {
+		m.postUITask(fn)
 		return
 	}
 	fn()
@@ -567,7 +528,7 @@ func (m *InteractiveMode) activateUpiDeckTab(tabID string) {
 }
 
 // handleUpiDeckKey intercepts µPi Deck shortcuts (Alt+A for Live Activity drawer,
-// Alt+1..Alt+5 for Topbar tabs) before normal editor input when MicroPiUI is active.
+// Alt+1..Alt+4 for Chat/Hub/Models/Settings) before normal editor input when MicroPiUI is active.
 func (m *InteractiveMode) handleUpiDeckKey(data string) bool {
 	if !m.opts.MicroPiUI {
 		return false
@@ -655,7 +616,7 @@ func (p *UpiPowerlineBar) Render(width int) []string {
 	runningAgents, runningJobs := 0, 0
 	if p.m.opts.BackgroundJobs != nil {
 		for _, j := range p.m.opts.BackgroundJobs.List() {
-			if j.Status == jobs.StatusRunning || j.Status == jobs.StatusIdle || j.Status == jobs.StatusWaitingInput || j.Status == jobs.StatusWaitingMessage {
+			if !j.Status.IsTerminal() {
 				if j.Kind == jobs.KindSubagent {
 					runningAgents++
 				} else {

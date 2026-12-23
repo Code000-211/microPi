@@ -163,7 +163,7 @@ func drawBuiltInHeader(in builtInHeaderKey, bindings *tui.TUIKeybindingsManager,
 			return piWordmark(mode) + " " + version + "\n" + hints
 		}
 		if in.microPiUI {
-			return piglogin.MicroPiTextMark(mode) + " " + versionOnly + "\n" + strings.Repeat(" ", 3) + " " + hints
+			return piglogin.MicroPiTextMark(mode) + " " + versionOnly + "\n" + strings.Repeat(" ", piglogin.MicroPiTextMarkWidth) + " " + hints
 		}
 		return piglogin.TextMark(variant, mode) + " " + version + "\n" + strings.Repeat(" ", piglogin.TextMarkWidth) + " " + hints
 	}
@@ -220,6 +220,7 @@ func drawBuiltInHeader(in builtInHeaderKey, bindings *tui.TUIKeybindingsManager,
 			workflowsLine := themeFg(theme.Accent, "/goal") + themeFg(theme.Dim, " · ") +
 				themeFg(theme.Accent, "/teamwork") + themeFg(theme.Dim, " · ") +
 				themeFg(theme.Accent, "/swarm") + themeFg(theme.Dim, " · ") +
+				themeFg(theme.Accent, "/hydra") + themeFg(theme.Dim, " · ") +
 				themeFg(theme.Accent, "/plan") + themeFg(theme.Dim, " · ") +
 				themeFg(theme.Accent, "//") + themeFg(theme.Muted, " all cmds") + themeFg(theme.Dim, " · ") +
 				themeFg(theme.Accent, "alt+a") + themeFg(theme.Muted, " activity")
@@ -242,7 +243,11 @@ func drawBuiltInHeader(in builtInHeaderKey, bindings *tui.TUIKeybindingsManager,
 		// stands in for it there.
 		area := builtInHeaderLogoArea{}
 		if in.halfBlock {
-			area = builtInHeaderLogoArea{visible: true, column: 1, columns: piglogin.TextMarkWidth, rows: 1}
+			cols := piglogin.TextMarkWidth
+			if in.microPiUI {
+				cols = piglogin.MicroPiTextMarkWidth
+			}
+			area = builtInHeaderLogoArea{visible: true, column: 1, columns: cols, rows: 1}
 		}
 		return tui.NewPaddedText(text, 1, 0, nil).Render(width), &area
 	}

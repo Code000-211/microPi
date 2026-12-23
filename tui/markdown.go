@@ -921,17 +921,18 @@ func (m *Markdown) renderCodeBlock(lang string, lines []string) []string {
 	}
 	text := strings.Join(lines, "\n")
 	active := ActiveTheme()
-	if active != nil && active.Name == "upi-dark" {
+	if m.theme == nil && active != nil && active.Name == "upi-dark" {
 		bg := active.GetBgAnsi("toolPendingBg")
 		bar := active.Fg("mdCodeBlockBorder", "▎")
 		styleCodeRow := func(content string) string {
 			if bg == "" {
 				return bar + " " + content
 			}
-			// Re-apply the Deep-Navy background after inner SGR resets so syntax highlighting stays on one solid navy band.
+			// Re-apply the code-block background after inner SGR resets so syntax highlighting stays on one solid band.
 			reBg := strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+bg)
 			reBg = strings.ReplaceAll(reBg, "\x1b[m", "\x1b[m"+bg)
-			return bg + bar + bg + " " + reBg + "\x1b[0m"
+			reBg = strings.ReplaceAll(reBg, SGRBgReset, SGRBgReset+bg)
+			return bg + bar + bg + " " + reBg + SGRBgReset + SGRFgReset
 		}
 		headerLabel := lang
 		if headerLabel == "" {

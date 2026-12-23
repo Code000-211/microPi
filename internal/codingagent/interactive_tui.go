@@ -118,9 +118,30 @@ func (m *InteractiveMode) mountInteractiveTui(start bool) {
 	if m.surface != nil {
 		// pig additive (D91): the frontend draws the transcript and the
 		// dock as separate regions of the same component tree.
+		dockChildren := []tui.Component{
+			m.pendingMessagesContainer,
+			m.statusContainer,
+			m.widgetContainer,
+		}
+		if hud := m.upiLiveHUDComponent(); hud != nil {
+			dockChildren = append(dockChildren, hud)
+		}
+		dockChildren = append(dockChildren,
+			m.editorContainer,
+			m.widgetContainerBelow,
+			m.extFooter,
+		)
+		if m.opts.MicroPiUI {
+			dockChildren = append(dockChildren, m.upiPowerlineBarComponent())
+		} else {
+			dockChildren = append(dockChildren, m.statusLine, m.jobHubDockComponent())
+		}
+		if kb := m.upiKeyBarComponent(); kb != nil {
+			dockChildren = append(dockChildren, kb)
+		}
 		m.surface.SetLayout(
 			tui.NewContainer(m.headerContainer(), m.loadedResourcesContainer, m.chatContainer),
-			tui.NewContainer(m.pendingMessagesContainer, m.statusContainer, m.widgetContainer, m.editorContainer, m.widgetContainerBelow, m.extFooter, m.statusLine, m.jobHubDockComponent()),
+			tui.NewContainer(dockChildren...),
 		)
 		if start {
 			m.surface.Start()

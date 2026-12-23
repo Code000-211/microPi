@@ -44,14 +44,28 @@ func themedScrollbarThumbStyle(text string) string {
 // than inline in Run. Mirrors upstream init's createChatViewport call.
 func (m *InteractiveMode) buildChatViewport() ChatViewport {
 	m.ensureLoadedResourcesContainer()
+	widgetsAbove := m.widgetContainer
+	if hud := m.upiLiveHUDComponent(); hud != nil {
+		widgetsAbove = tui.NewContainer(m.widgetContainer, hud)
+	}
+	footerChildren := []tui.Component{m.extFooter}
+	if m.opts.MicroPiUI {
+		footerChildren = append(footerChildren, m.upiPowerlineBarComponent())
+	} else {
+		footerChildren = append(footerChildren, m.statusLine, m.jobHubDockComponent())
+	}
+	if kb := m.upiKeyBarComponent(); kb != nil {
+		footerChildren = append(footerChildren, kb)
+	}
 	return CreateChatViewport(ChatViewportOptions{
+		TopBar:              m.upiDeckTopBarComponent(),
 		Document:            tui.NewContainer(m.headerContainer(), m.loadedResourcesContainer, m.chatContainer),
 		PendingMessages:     m.pendingMessagesContainer,
 		Status:              m.statusContainer,
-		WidgetsAbove:        m.widgetContainer,
+		WidgetsAbove:        widgetsAbove,
 		Editor:              m.editorContainer,
 		WidgetsBelow:        m.widgetContainerBelow,
-		Footer:              tui.NewContainer(m.extFooter, m.statusLine, m.jobHubDockComponent()),
+		Footer:              tui.NewContainer(footerChildren...),
 		Scrollbar:           (&SettingsManager{merged: m.opts.Settings}).GetFullscreenScrollbar(),
 		ScrollbarTrackStyle: themedScrollbarTrackStyle,
 		ScrollbarThumbStyle: themedScrollbarThumbStyle,
@@ -72,18 +86,33 @@ func (m *InteractiveMode) mountInteractiveTui(start bool) {
 	if m.widgetContainerBelow == nil {
 		m.widgetContainerBelow = tui.NewContainer()
 	}
-	layoutChildren := []tui.Component{
+	layoutChildren := make([]tui.Component, 0, 13)
+	if topBar := m.upiDeckTopBarComponent(); topBar != nil {
+		layoutChildren = append(layoutChildren, topBar)
+	}
+	layoutChildren = append(layoutChildren,
 		m.headerContainer(),
 		m.loadedResourcesContainer,
 		m.chatContainer,
 		m.pendingMessagesContainer,
 		m.statusContainer,
 		m.widgetContainer,
+	)
+	if hud := m.upiLiveHUDComponent(); hud != nil {
+		layoutChildren = append(layoutChildren, hud)
+	}
+	layoutChildren = append(layoutChildren,
 		m.editorContainer,
 		m.widgetContainerBelow,
 		m.extFooter,
-		m.statusLine,
-		m.jobHubDockComponent(),
+	)
+	if m.opts.MicroPiUI {
+		layoutChildren = append(layoutChildren, m.upiPowerlineBarComponent())
+	} else {
+		layoutChildren = append(layoutChildren, m.statusLine, m.jobHubDockComponent())
+	}
+	if kb := m.upiKeyBarComponent(); kb != nil {
+		layoutChildren = append(layoutChildren, kb)
 	}
 	m.layout = tui.NewContainer(layoutChildren...)
 	if m.surface != nil {

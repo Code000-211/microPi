@@ -171,6 +171,8 @@ func (m *InteractiveMode) takeEditorSlot(component tui.Component) {
 }
 
 func (m *InteractiveMode) runModelSelectorInput(ctx context.Context, ms *tui.ModelSelectorComponent) (string, bool) {
+	endModal := m.beginUpiModalScope()
+	defer endModal()
 	m.tuiInst.Render()
 	inputCh, releaseInput := m.acquireModalInputChannel()
 	defer releaseInput()
@@ -180,6 +182,8 @@ func (m *InteractiveMode) runModelSelectorInput(ctx context.Context, ms *tui.Mod
 		}
 		select {
 		case <-ctx.Done():
+			return "", false
+		case <-m.upiModalAbortCh:
 			return "", false
 		case err := <-m.inputErrCh:
 			m.inputLoopErr = err
@@ -246,6 +250,8 @@ func (m *InteractiveMode) runEditorSlotSelectSubmenu(sel *tui.SelectSubmenuCompo
 // runEditorSlotComponent shows component in the editor slot and feeds it
 // input until done reports true. It returns false when input fails first.
 func (m *InteractiveMode) runEditorSlotComponent(component tui.Component, handleInput func(string), done func() bool) bool {
+	endModal := m.beginUpiModalScope()
+	defer endModal()
 	m.takeEditorSlot(component)
 	m.tuiInst.Render()
 

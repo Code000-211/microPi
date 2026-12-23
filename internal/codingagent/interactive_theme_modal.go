@@ -70,6 +70,8 @@ func waitModalValue[T any](m *InteractiveMode, input <-chan T, consume func(T) b
 		select {
 		case <-m.modalContextDone():
 			return zero, false
+		case <-m.upiModalAbortCh:
+			return zero, false
 		case err := <-m.inputErrCh:
 			m.inputLoopErr = err
 			return zero, false

@@ -1369,6 +1369,12 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			"Automatically probe local Radiance inference server (localhost) on startup.",
 			true, "radiance", "autoDiscover",
 		),
+		extraBoolItem(
+			"upi-loop-detector", 4,
+			"Stuck tool-call loop detector", "upi.loopDetector",
+			"Detect repeated identical tool calls/outputs or ping-pong loops with 1-shot nudge + hard stop.",
+			true, "upi", "loopDetector",
+		),
 
 		// ==================== 6. INPUT & KEYS ====================
 		{

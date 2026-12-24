@@ -1036,8 +1036,8 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Category:     1,
 			Label:        "Compaction context percent",
 			JSONKey:      "compaction.maxContextPercent",
-			Description:  "Auto-compact at % of model context window (0 = off; 1-100 lifts the 128k default cap).",
-			DefaultValue: "0",
+			Description:  "Auto-compact at % of model context window (default: 70%; 0 = full model window).",
+			DefaultValue: "70",
 			Kind:         upiSettingChoice,
 			Choices:      []string{"0", "50", "60", "70", "75", "80", "85", "90"},
 			Get: func() string {
@@ -1051,7 +1051,7 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 				}
 				return sm.SetCompactionMaxContextPercent(n)
 			},
-			Reset: func() error { return sm.SetCompactionMaxContextPercent(0) },
+			Reset: func() error { return sm.SetCompactionMaxContextPercent(70) },
 		},
 		{
 			ID:           "compaction-reserve",

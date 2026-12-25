@@ -2153,6 +2153,39 @@ func (sm *SettingsManager) DrainErrors() []SettingsError {
 	return out
 }
 
+// LoadErrorSummary returns a concise non-destructive summary of any active
+// global or project settings.json parse/load error, or empty when both loaded cleanly.
+func (sm *SettingsManager) LoadErrorSummary() string {
+	if sm == nil {
+		return ""
+	}
+	sm.mu.RLock()
+	globalErr := sm.globalLoadErr
+	projectErr := sm.projectLoadErr
+	globalPath := sm.GlobalPath()
+	projectPath := ""
+	if sm.cwd != "" {
+		projectPath = filepath.Join(ProjectConfigDir(sm.cwd), "settings.json")
+	}
+	sm.mu.RUnlock()
+	var parts []string
+	if globalErr != nil {
+		if globalPath != "" {
+			parts = append(parts, fmt.Sprintf("settings.json (%s): %v", globalPath, globalErr))
+		} else {
+			parts = append(parts, fmt.Sprintf("global settings.json: %v", globalErr))
+		}
+	}
+	if projectErr != nil {
+		if projectPath != "" {
+			parts = append(parts, fmt.Sprintf("project settings.json (%s): %v", projectPath, projectErr))
+		} else {
+			parts = append(parts, fmt.Sprintf("project settings.json: %v", projectErr))
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
 // GetGlobalSettings returns the persisted global settings layer.
 func (sm *SettingsManager) GetGlobalSettings() Settings {
 	sm.mu.RLock()

@@ -39,6 +39,18 @@ type Controller struct {
 	smtMgr             *smt.Manager
 	z3DownloadDeclined bool
 
+	// Vibecode autonomous orchestration state (`formal/Vibecode.lean`, ADR-0002).
+	vibecodeMode               string // "off" | "suggest" | "auto" (session override)
+	vibecodeModeSet            bool
+	vibecodeIsSubagent         bool
+	vibecodeLastInjectedMode   string
+	vibecodeDispatchesThisTurn int
+	vibecodeDispatchesSession  int
+	vibecodeDeclinedThisTurn   bool
+	vibecodeWorkflowLease      *vibecodeModelLease
+	vibecodeCoordLease         *vibecodeModelLease
+	vibecodeStartingWorkflow   bool
+
 	plan     *coding.PlanSnapshot
 	goal     *goalState
 	teamwork *teamworkState
@@ -69,10 +81,11 @@ type Controller struct {
 }
 
 type goalState struct {
-	snap          coding.GoalSnapshot
-	startedAt     time.Time
-	initialCost   float64
-	initialTokens int
+	snap              coding.GoalSnapshot
+	startedAt         time.Time
+	initialCost       float64
+	initialTokens     int
+	vibeBlockerNudges int
 }
 
 type teamworkState struct {
@@ -94,9 +107,10 @@ var _ coding.WorkflowController = (*Controller)(nil)
 
 func newController(sess *coding.Session, pi extension.API) *Controller {
 	c := &Controller{
-		sess:        sess,
-		pi:          pi,
-		subscribers: make(map[int]func(coding.WorkflowSnapshot)),
+		sess:               sess,
+		pi:                 pi,
+		vibecodeIsSubagent: sess != nil && strings.TrimSpace(sess.HubAgentID()) != "",
+		subscribers:        make(map[int]func(coding.WorkflowSnapshot)),
 	}
 	c.loadArtifacts()
 	return c
@@ -453,7 +467,7 @@ func modeDisablesUpdateSteps(mode string) bool {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve"}
+var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve", "vibecode_dispatch"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -462,12 +476,25 @@ func (c *Controller) syncActiveWorkflowTools() {
 	}
 	c.mu.Lock()
 	mode := c.activeMode
+	vibeMode := c.effectiveVibecodeModeLocked()
+	isSub := c.vibecodeIsSubagent
 	restoreSteps := c.updateStepsDisabledByMode
+	var expiredLease *vibecodeModelLease
+	if mode == "" && !c.vibecodeStartingWorkflow && c.vibecodeWorkflowLease != nil {
+		expiredLease = c.vibecodeWorkflowLease
+		c.vibecodeWorkflowLease = nil
+	}
 	c.mu.Unlock()
+	if expiredLease != nil {
+		c.releaseModelLease(expiredLease)
+	}
 
 	want := map[string]bool{}
 	if c.config().Tournament.Enabled && (mode == "" || mode == "goal" || mode == "swarm") {
 		want["tournament_solve"] = true
+	}
+	if vibeMode != "off" && !isSub {
+		want["vibecode_dispatch"] = true
 	}
 	switch mode {
 	case "plan":
@@ -920,8 +947,19 @@ func (c *Controller) Dispose() {
 	c.pigStop = nil
 	c.pigDone = nil
 	c.pigMeter = nil
+	wfLease := c.vibecodeWorkflowLease
+	coordLease := c.vibecodeCoordLease
+	c.vibecodeWorkflowLease = nil
+	c.vibecodeCoordLease = nil
 	sess := c.sess
 	c.mu.Unlock()
+
+	if wfLease != nil {
+		c.releaseModelLease(wfLease)
+	}
+	if coordLease != nil {
+		c.releaseModelLease(coordLease)
+	}
 
 	if stop != nil {
 		stop()

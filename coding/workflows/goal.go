@@ -89,7 +89,11 @@ func (c *Controller) goalPinnedPrompt() string {
 	if c.activeMode != "goal" || c.goal == nil || !c.goal.snap.Active {
 		return ""
 	}
-	return formatGoalPrompt(c.goal.snap)
+	prompt := formatGoalPrompt(c.goal.snap)
+	if c.effectiveVibecodeModeLocked() != "off" {
+		prompt += "\n5. Vibecode non-destructive autonomy: on any non-destructive design choice, ambiguity, or trade-off, NEVER emit [GOAL_BLOCKED] or ask the user how to proceed — immediately execute your own recommended non-destructive option and briefly note the assumption."
+	}
+	return prompt
 }
 
 func formatGoalRound(round, maxRounds int) string {
@@ -173,6 +177,29 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 		}
 	}
 	if isGoalBlockedReply(lastText) {
+		// In Vibecode mode, do not immediately pause on a model's first [GOAL_BLOCKED] —
+		// nudge it once to proceed with its own recommended non-destructive path. If it
+		// confirms [GOAL_BLOCKED] again (genuinely destructive/irreversible or missing
+		// external credentials), pause cleanly on the second attempt.
+		if c.effectiveVibecodeModeLocked() != "off" && c.goal.vibeBlockerNudges < 1 {
+			c.goal.vibeBlockerNudges++
+			c.goal.snap.Round++
+			c.persistGoalLocked()
+			c.mu.Unlock()
+			c.notify()
+			cont := true
+			drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
+			drafts = append(drafts, extension.SessionBoundaryDraft{
+				Type:       extension.SessionBoundaryDraftCustomMessage,
+				CustomType: "micropi-goal-continuation",
+				Content:    "[VIBECODE AUTO-DECIDE] Vibecode mode is active: do NOT pause or ask the user how to proceed on non-destructive choices or ambiguities. Immediately execute your own recommended non-destructive approach, note your assumption briefly, and finish the goal. Only emit [GOAL_BLOCKED] again if proceeding is genuinely destructive/irreversible (data loss, force-push, deleting user data) or requires missing external credentials.",
+				Display:    false,
+			})
+			return extension.AgentBeforeSettleEventResult{
+				Continue: &cont,
+				Entries:  &drafts,
+			}, true
+		}
 		c.goal.snap.Active = false
 		c.goal.snap.VerifierSummary = "Paused on blocker"
 		c.activeMode = ""
@@ -186,6 +213,7 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 		}
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
+	c.goal.vibeBlockerNudges = 0
 
 	// Evaluate guardrails (rounds, duration, cost).
 	g := &c.goal.snap

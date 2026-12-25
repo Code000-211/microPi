@@ -22,7 +22,7 @@ const (
 // upiSettingItem describes one setting row in UpiSettingsMenu.
 type upiSettingItem struct {
 	ID           string
-	Category     int // 0..6
+	Category     int // 0..7
 	Label        string
 	JSONKey      string
 	Description  string
@@ -43,6 +43,7 @@ var upiSettingsCategories = []string{
 	"Tools & Web",
 	"Input",
 	"Privacy",
+	"Vibecode",
 }
 
 // UpiSettingsMenu is µPi's OMP-inspired fullscreen categorized settings menu.
@@ -292,7 +293,7 @@ func (u *UpiSettingsMenu) HandleInput(data string) {
 		u.activeCat = (u.activeCat - 1 + len(upiSettingsCategories)) % len(upiSettingsCategories)
 		u.selected = 0
 		u.scrollOffset = 0
-	case len(data) == 1 && data[0] >= '1' && data[0] <= '7':
+	case len(data) == 1 && data[0] >= '1' && data[0] <= '8':
 		u.searchQuery = ""
 		u.activeCat = int(data[0] - '1')
 		u.selected = 0
@@ -629,7 +630,7 @@ func (u *UpiSettingsMenu) Render(width int) []string {
 	return lines
 }
 
-// buildUpiSettingsItems constructs all 7 categories of settings with live getters, setters, and reset handlers.
+// buildUpiSettingsItems constructs all 8 categories of settings with live getters, setters, and reset handlers.
 func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSettingItem {
 	themes := availableSettingsThemes()
 	if len(themes) == 0 {
@@ -1512,6 +1513,175 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Set:          boolSet(sm.SetEnableInstallTelemetry),
 			Reset:        func() error { return sm.SetEnableInstallTelemetry(false) },
 		},
+
+		// ==================== 8. VIBECODE ====================
+		{
+			ID:           "vibecode-mode",
+			Category:     7,
+			Label:        "Vibecode default mode",
+			JSONKey:      "vibecode.mode",
+			Description:  "Autonomous workflow orchestration: off (disabled), suggest (confirm via dialog), or auto (fully autonomous, blocks ask_question).",
+			DefaultValue: "off",
+			Kind:         upiSettingChoice,
+			Choices:      []string{"off", "suggest", "auto"},
+			Get:          func() string { return sm.GetExtraString("off", "vibecode", "mode") },
+			Set: func(v string) error {
+				return sm.SetExtraPath(v, "vibecode", "mode")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "mode") },
+		},
+		extraBoolItem(
+			"vibecode-allow-hydra", 7,
+			"Allow /hydra dispatch", "vibecode.allow.hydra",
+			"Allow Vibecode to dispatch parallel read-only /hydra research workflows.",
+			true, "vibecode", "allow", "hydra",
+		),
+		extraBoolItem(
+			"vibecode-allow-goal", 7,
+			"Allow /goal dispatch", "vibecode.allow.goal",
+			"Allow Vibecode to dispatch autonomous /goal verification loops.",
+			true, "vibecode", "allow", "goal",
+		),
+		extraBoolItem(
+			"vibecode-allow-teamwork", 7,
+			"Allow /teamwork dispatch", "vibecode.allow.teamwork",
+			"Allow Vibecode to dispatch 3-tier /teamwork multi-agent pipelines.",
+			true, "vibecode", "allow", "teamwork",
+		),
+		extraBoolItem(
+			"vibecode-allow-swarm", 7,
+			"Allow /swarm dispatch", "vibecode.allow.swarm",
+			"Allow Vibecode to dispatch parallel /swarm fan-out worker pools.",
+			true, "vibecode", "allow", "swarm",
+		),
+		extraBoolItem(
+			"vibecode-allow-autoresearch", 7,
+			"Allow /autoresearch dispatch", "vibecode.allow.autoresearch",
+			"Opt-in: allow Vibecode to dispatch unattended /autoresearch experiment loops (off by default).",
+			false, "vibecode", "allow", "autoresearch",
+		),
+		{
+			ID:           "vibecode-model-coordinator",
+			Category:     7,
+			Label:        "Model: coordinator",
+			JSONKey:      "vibecode.models.coordinator",
+			Description:  "Optional model override while Vibecode mode is active (restored on /vibe off unless manually changed).",
+			DefaultValue: "(inherit)",
+			Kind:         upiSettingChoice,
+			Choices:      modelChoices,
+			Get:          func() string { return sm.GetExtraString("(inherit)", "vibecode", "models", "coordinator") },
+			Set: func(v string) error {
+				if v == "" || v == "(inherit)" {
+					return sm.SetExtraPath(nil, "vibecode", "models", "coordinator")
+				}
+				return sm.SetExtraPath(v, "vibecode", "models", "coordinator")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "models", "coordinator") },
+		},
+		{
+			ID:           "vibecode-model-hydra",
+			Category:     7,
+			Label:        "Model: /hydra",
+			JSONKey:      "vibecode.models.hydra",
+			Description:  "Optional model override when Vibecode dispatches /hydra (restored when workflow ends).",
+			DefaultValue: "(inherit)",
+			Kind:         upiSettingChoice,
+			Choices:      modelChoices,
+			Get:          func() string { return sm.GetExtraString("(inherit)", "vibecode", "models", "hydra") },
+			Set: func(v string) error {
+				if v == "" || v == "(inherit)" {
+					return sm.SetExtraPath(nil, "vibecode", "models", "hydra")
+				}
+				return sm.SetExtraPath(v, "vibecode", "models", "hydra")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "models", "hydra") },
+		},
+		{
+			ID:           "vibecode-model-goal",
+			Category:     7,
+			Label:        "Model: /goal",
+			JSONKey:      "vibecode.models.goal",
+			Description:  "Optional model override when Vibecode dispatches /goal (restored when workflow ends).",
+			DefaultValue: "(inherit)",
+			Kind:         upiSettingChoice,
+			Choices:      modelChoices,
+			Get:          func() string { return sm.GetExtraString("(inherit)", "vibecode", "models", "goal") },
+			Set: func(v string) error {
+				if v == "" || v == "(inherit)" {
+					return sm.SetExtraPath(nil, "vibecode", "models", "goal")
+				}
+				return sm.SetExtraPath(v, "vibecode", "models", "goal")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "models", "goal") },
+		},
+		{
+			ID:           "vibecode-model-teamwork",
+			Category:     7,
+			Label:        "Model: /teamwork",
+			JSONKey:      "vibecode.models.teamwork",
+			Description:  "Optional model override when Vibecode dispatches /teamwork (restored when workflow ends).",
+			DefaultValue: "(inherit)",
+			Kind:         upiSettingChoice,
+			Choices:      modelChoices,
+			Get:          func() string { return sm.GetExtraString("(inherit)", "vibecode", "models", "teamwork") },
+			Set: func(v string) error {
+				if v == "" || v == "(inherit)" {
+					return sm.SetExtraPath(nil, "vibecode", "models", "teamwork")
+				}
+				return sm.SetExtraPath(v, "vibecode", "models", "teamwork")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "models", "teamwork") },
+		},
+		{
+			ID:           "vibecode-model-swarm",
+			Category:     7,
+			Label:        "Model: /swarm",
+			JSONKey:      "vibecode.models.swarm",
+			Description:  "Optional model override when Vibecode dispatches /swarm (restored when workflow ends).",
+			DefaultValue: "(inherit)",
+			Kind:         upiSettingChoice,
+			Choices:      modelChoices,
+			Get:          func() string { return sm.GetExtraString("(inherit)", "vibecode", "models", "swarm") },
+			Set: func(v string) error {
+				if v == "" || v == "(inherit)" {
+					return sm.SetExtraPath(nil, "vibecode", "models", "swarm")
+				}
+				return sm.SetExtraPath(v, "vibecode", "models", "swarm")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "models", "swarm") },
+		},
+		{
+			ID:           "vibecode-model-autoresearch",
+			Category:     7,
+			Label:        "Model: /autoresearch",
+			JSONKey:      "vibecode.models.autoresearch",
+			Description:  "Optional model override when Vibecode dispatches /autoresearch (restored when workflow ends).",
+			DefaultValue: "(inherit)",
+			Kind:         upiSettingChoice,
+			Choices:      modelChoices,
+			Get:          func() string { return sm.GetExtraString("(inherit)", "vibecode", "models", "autoresearch") },
+			Set: func(v string) error {
+				if v == "" || v == "(inherit)" {
+					return sm.SetExtraPath(nil, "vibecode", "models", "autoresearch")
+				}
+				return sm.SetExtraPath(v, "vibecode", "models", "autoresearch")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "models", "autoresearch") },
+		},
+		extraIntChoiceItem(
+			"vibecode-max-per-turn", 7,
+			"Max dispatches per user turn", "vibecode.maxDispatchesPerTurn",
+			"Maximum sequential workflow dispatches per user turn (0 = unlimited).",
+			2, []string{"1", "2", "3", "5", "0"},
+			"vibecode", "maxDispatchesPerTurn",
+		),
+		extraIntChoiceItem(
+			"vibecode-max-per-session", 7,
+			"Max dispatches per session", "vibecode.maxDispatchesPerSession",
+			"Maximum total Vibecode workflow dispatches per session (0 = unlimited).",
+			10, []string{"5", "10", "20", "50", "0"},
+			"vibecode", "maxDispatchesPerSession",
+		),
 	}
 }
 

@@ -83,6 +83,9 @@ func Factory() extension.ExtensionFactory {
 					parts = append(parts, hm)
 				}
 			}
+			if vm := ctrl.onVibecodeUserTurnStart(); vm != "" {
+				parts = append(parts, vm)
+			}
 			if len(parts) == 0 {
 				return extension.BeforeAgentStartEventResult{}, nil
 			}
@@ -116,6 +119,10 @@ func Factory() extension.ExtensionFactory {
 			// µPi G4: ask_question is blocked while /autoresearch runs — a
 			// blocking question would stall the unattended loop.
 			if block, reason := ctrl.checkAutoresearchAskQuestionToolCall(evt.ToolName); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
+			// µPi Vibecode: ask_question is blocked fail-closed in `auto` mode (`formal/Vibecode.lean`).
+			if block, reason := ctrl.checkVibecodeAskQuestionToolCall(evt.ToolName); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
 			return extension.ToolCallEventResult{}, nil
@@ -230,6 +237,7 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(escalateTool(pi))
 		pi.RegisterTool(updateNotesTool(pi))
 		pi.RegisterTool(tournamentSolveRootTool(pi))
+		pi.RegisterTool(vibecodeDispatchTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)
@@ -241,6 +249,7 @@ func Factory() extension.ExtensionFactory {
 		registerSwarmCommand(pi)
 		registerHydraCommand(pi)
 		registerAutoresearchCommand(pi)
+		registerVibeCommand(pi)
 		return nil
 	}
 }

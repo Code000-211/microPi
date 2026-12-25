@@ -4,6 +4,7 @@ package workflows
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/MichaelKinsy/PiG/coding"
 )
@@ -119,7 +120,115 @@ func (t TournamentConfig) EffectiveCandidates() int {
 	return t.Candidates
 }
 
-// Config holds user/project settings under the top-level "workflows" key in settings.json.
+// VibecodeAllowConfig controls which hands-off workflows Vibecode may dispatch.
+// Interactive workflows (/architect, /grill-me, /plan) are excluded by invariant.
+type VibecodeAllowConfig struct {
+	Hydra        *bool `json:"hydra,omitempty"`
+	Goal         *bool `json:"goal,omitempty"`
+	Teamwork     *bool `json:"teamwork,omitempty"`
+	Swarm        *bool `json:"swarm,omitempty"`
+	Autoresearch *bool `json:"autoresearch,omitempty"`
+}
+
+// VibecodeModelsConfig holds optional per-workflow and coordinator model overrides
+// ("provider/model" or "" / "(inherit)" to keep the current session model).
+type VibecodeModelsConfig struct {
+	Coordinator  string `json:"coordinator,omitempty"`
+	Hydra        string `json:"hydra,omitempty"`
+	Goal         string `json:"goal,omitempty"`
+	Teamwork     string `json:"teamwork,omitempty"`
+	Swarm        string `json:"swarm,omitempty"`
+	Autoresearch string `json:"autoresearch,omitempty"`
+}
+
+// VibecodeConfig configures Vibecode autonomous workflow orchestration (ADR-0002).
+type VibecodeConfig struct {
+	Mode                    string               `json:"mode,omitempty"` // "off" | "suggest" | "auto"
+	Allow                   VibecodeAllowConfig  `json:"allow,omitempty"`
+	Models                  VibecodeModelsConfig `json:"models,omitempty"`
+	MaxDispatchesPerTurn    *int                 `json:"maxDispatchesPerTurn,omitempty"`
+	MaxDispatchesPerSession *int                 `json:"maxDispatchesPerSession,omitempty"`
+}
+
+const (
+	DefaultVibecodeMaxPerTurn    = 2
+	DefaultVibecodeMaxPerSession = 10
+)
+
+func (v VibecodeConfig) EffectiveMode() string {
+	switch strings.ToLower(strings.TrimSpace(v.Mode)) {
+	case "suggest":
+		return "suggest"
+	case "auto":
+		return "auto"
+	default:
+		return "off"
+	}
+}
+
+func (v VibecodeConfig) AllowsWorkflow(wf string) bool {
+	switch strings.ToLower(strings.TrimSpace(wf)) {
+	case "hydra":
+		return v.Allow.Hydra == nil || *v.Allow.Hydra
+	case "goal":
+		return v.Allow.Goal == nil || *v.Allow.Goal
+	case "teamwork":
+		return v.Allow.Teamwork == nil || *v.Allow.Teamwork
+	case "swarm":
+		return v.Allow.Swarm == nil || *v.Allow.Swarm
+	case "autoresearch":
+		return v.Allow.Autoresearch != nil && *v.Allow.Autoresearch
+	default:
+		// Interactive workflows (architect, grill-me, plan) and unknown names are hard-excluded.
+		return false
+	}
+}
+
+func (v VibecodeConfig) ModelFor(wf string) string {
+	var raw string
+	switch strings.ToLower(strings.TrimSpace(wf)) {
+	case "coordinator":
+		raw = v.Models.Coordinator
+	case "hydra":
+		raw = v.Models.Hydra
+	case "goal":
+		raw = v.Models.Goal
+	case "teamwork":
+		raw = v.Models.Teamwork
+	case "swarm":
+		raw = v.Models.Swarm
+	case "autoresearch":
+		raw = v.Models.Autoresearch
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "(inherit)" {
+		return ""
+	}
+	return raw
+}
+
+func (v VibecodeConfig) EffectiveMaxPerTurn() int {
+	if v.MaxDispatchesPerTurn == nil {
+		return DefaultVibecodeMaxPerTurn
+	}
+	if *v.MaxDispatchesPerTurn < 0 {
+		return 0
+	}
+	return *v.MaxDispatchesPerTurn
+}
+
+func (v VibecodeConfig) EffectiveMaxPerSession() int {
+	if v.MaxDispatchesPerSession == nil {
+		return DefaultVibecodeMaxPerSession
+	}
+	if *v.MaxDispatchesPerSession < 0 {
+		return 0
+	}
+	return *v.MaxDispatchesPerSession
+}
+
+// Config holds user/project settings under the top-level "workflows" key in settings.json,
+// plus top-level "vibecode" settings.
 type Config struct {
 	Goal         GoalConfig         `json:"goal,omitempty"`
 	Autoresearch AutoresearchConfig `json:"autoresearch,omitempty"`
@@ -128,6 +237,7 @@ type Config struct {
 	Hydra        HydraConfig        `json:"hydra,omitempty"`
 	RetraceAudit *bool              `json:"retraceAudit,omitempty"`
 	Tournament   TournamentConfig   `json:"tournament,omitempty"`
+	Vibecode     VibecodeConfig     `json:"-"`
 }
 
 // RetraceAuditEnabled reports whether auditors run RETRACE blind-backward diff reconstruction (default true).
@@ -161,13 +271,21 @@ func DefaultConfig() Config {
 	}
 }
 
-// LoadConfig reads the "workflows" block from SettingsManager, falling back to DefaultConfig.
+// LoadConfig reads the "workflows" and top-level "vibecode" blocks from SettingsManager, falling back to DefaultConfig.
 func LoadConfig(sm *coding.SettingsManager) Config {
 	cfg := DefaultConfig()
 	if sm == nil {
 		return cfg
 	}
 	extSettings := sm.ExtensionSettings()
+	if rawVibe, ok := extSettings["vibecode"]; ok && rawVibe != nil {
+		if vdata, err := json.Marshal(rawVibe); err == nil {
+			var parsedVibe VibecodeConfig
+			if json.Unmarshal(vdata, &parsedVibe) == nil {
+				cfg.Vibecode = parsedVibe
+			}
+		}
+	}
 	raw, ok := extSettings["workflows"]
 	if !ok || raw == nil {
 		return cfg

@@ -31,7 +31,7 @@ to install. Explore the architecture and live feature walkthrough on the
 | ⚡ **The program itself** | Node.js, `npm install`, ~280 ms to start | **One static executable** (`upi`), no runtime: **~15 ms** to start, ~3 ms of CPU per turn |
 | 🎨 **Obsidian & Gold TUI** | Plain terminal chrome | **`upi-dark` default theme**, O2 Powerline status bar, active-only **Live Activity Drawer** (`alt+a`) with inter-agent ticker, quick keybar, and `//` full command list |
 | 🖥️ **Fullscreen Hydra Hub** | Basic background job list | **`alt+j` Fullscreen Hub** with multi-pane **Hydra Split-Grid** (`g` toggle), 2D navigation, live color-coded **Message Board**, and scrollable Agent Feed (`f`) |
-| 🐙 **Multi-Agent Workflows** | DIY extensions | Built-in **`/hydra`** (2–8 parallel web-research peers), **`/swarm`** (fan-out/fan-in), **`/teamwork`** (3-tier Sentinel + worktrees), **`/goal`**, **`/plan`**, **`/grill-me`** |
+| 🐙 **Multi-Agent Workflows** | DIY extensions | Built-in **`/architect`** (Hydra → Grill-Me → Lean Plan), **`/hydra`** (2–8 parallel web-research peers), **`/swarm`** (fan-out/fan-in), **`/teamwork`** (3-tier Sentinel + worktrees), **`/goal`**, **`/plan`**, **`/grill-me`** |
 | 🧠 **Lossless Compaction & Recall** | Stops 14–95 s for every compaction; details lost in summary | **Background prompt-cache summaries** + **On-Demand Chat Recall** (`chat_search` & `chat_read`) over the active branch + verbatim task preservation + **60% smaller** resumed requests |
 | 🌐 **Zero-Config Web Search** | Requires external search server or API keys | **`web_search` works out of the box** (DuckDuckGo HTML + Wikipedia fallback; optional SearXNG/Brave/Tavily/Perplexity) + SSRF-hardened **`web_fetch`** with query-focused passage extraction |
 | ⚙️ **OMP-Style `/settings`** | Flat scrolling list | **Fullscreen 7-tab `/settings` menu** (55 live settings, `←/→` tabs, `Enter` value-adjust with live theme preview, `/` cross-category search, `r` reset) |
@@ -510,7 +510,7 @@ Built-in `builtin:websearch` works out of the box with **zero configuration** �
 </details>
 
 <details>
-<summary><b>Subagents and Native Workflows</b>: Hydra Split-Grid Hub, /hydra, /swarm, /teamwork, /goal, /plan, /grill-me</summary>
+<summary><b>Subagents and Native Workflows</b>: Hydra Split-Grid Hub, /architect, /hydra, /swarm, /teamwork, /goal, /plan, /grill-me</summary>
 
 ### Subagents and Native Workflows
 
@@ -521,6 +521,7 @@ Built-in `builtin:websearch` works out of the box with **zero configuration** �
 - **`/swarm`**: Flat fan-out/fan-in parallel worker pool (default concurrency **8**, bounded retries, optional independent adversarial auditor on `swarm_collect`).
 - **`/teamwork`**: 3-tier orchestration (read-only Sentinel, Orchestrator with shared task board `team_task_*` and `team_merge_worktree`, and parallel workers in isolated git worktrees) with a bounded liveness watchdog.
 - **`/goal`**: Autonomous execution loop with persisted round, duration, token, and cost guardrails (`maxRounds`, `maxDurationMin`, `maxTokens`, `maxCostUSD`). `goal_complete` runs verification commands and an independent read-only `verifier` subagent (fail-closed) before finalizing.
+- **`/architect [--fast] [--peers N] <task>`**: 3-phase strict read-only architecture & planning mode combining **Hydra** parallel read-only discovery → **Grill-Me** structured `ask_question` design interview → persisted **Lean Plan** (`plan_update`) + approval gate (`Execute`, `/goal`, `/teamwork`, `/swarm`, or `Refine`).
 - **`/plan`**: Strict read-only planning mode (blocks `edit`, `write`, mutating `bash`, and write-capable subagents). Persists the plan artifact and prompts for approval (`Execute now`, `/goal`, `/teamwork`, or refine).
 - **`/grill-me`**: Structured design interview using `ask_question` (multi-choice, multi-select, recommended option, write-in `Other`, `Skip`).
 

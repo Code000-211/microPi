@@ -57,6 +57,10 @@ func Factory() extension.ExtensionFactory {
 				if pm := ctrl.planContextMessage(); pm != "" {
 					parts = append(parts, pm)
 				}
+			case "architect":
+				if am := ctrl.architectContextMessage(); am != "" {
+					parts = append(parts, am)
+				}
 			case "goal":
 				if gm := ctrl.goalPinnedPrompt(); gm != "" {
 					parts = append(parts, gm)
@@ -211,6 +215,7 @@ func Factory() extension.ExtensionFactory {
 		// Register workflow slash commands.
 		registerGrillCommand(pi)
 		registerPlanCommand(pi)
+		registerArchitectCommand(pi)
 		registerGoalCommand(pi)
 		registerTeamworkCommand(pi)
 		registerSwarmCommand(pi)

@@ -1276,12 +1276,6 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			3, []string{"2", "3", "4", "5", "6", "7", "8"},
 			"workflows", "hydra", "defaultPeers",
 		),
-		extraBoolItem(
-			"wf-deep-critic", 3,
-			"/deep challenger critic pass", "workflows.deep.criticPass",
-			"Run an independent challenger critic before finalizing a /deep response.",
-			true, "workflows", "deep", "criticPass",
-		),
 		extraIntChoiceItem(
 			"wf-goal-duration", 3,
 			"/goal default max duration (min)", "workflows.goal.maxDurationMin",

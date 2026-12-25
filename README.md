@@ -31,7 +31,7 @@ to install. Explore the architecture and live feature walkthrough on the
 | ⚡ **The program itself** | Node.js, `npm install`, ~280 ms to start | **One static executable** (`upi`), no runtime: **~15 ms** to start, ~3 ms of CPU per turn |
 | 🎨 **Obsidian & Gold TUI** | Plain terminal chrome | **`upi-dark` default theme**, O2 Powerline status bar, active-only **Live Activity Drawer** (`alt+a`) with inter-agent ticker, quick keybar, and `//` full command list |
 | 🖥️ **Fullscreen Hydra Hub** | Basic background job list | **`alt+j` Fullscreen Hub** with multi-pane **Hydra Split-Grid** (`g` toggle), 2D navigation, live color-coded **Message Board**, and scrollable Agent Feed (`f`) |
-| 🐙 **Multi-Agent Workflows** | DIY extensions | Built-in **`/hydra`** (2–8 parallel web-research peers), **`/swarm`** (fan-out/fan-in), **`/teamwork`** (3-tier Sentinel + worktrees), **`/goal`**, **`/deep`** (challenger critic), **`/plan`**, **`/grill-me`** |
+| 🐙 **Multi-Agent Workflows** | DIY extensions | Built-in **`/hydra`** (2–8 parallel web-research peers), **`/swarm`** (fan-out/fan-in), **`/teamwork`** (3-tier Sentinel + worktrees), **`/goal`**, **`/plan`**, **`/grill-me`** |
 | 🧠 **Lossless Compaction & Recall** | Stops 14–95 s for every compaction; details lost in summary | **Background prompt-cache summaries** + **On-Demand Chat Recall** (`chat_search` & `chat_read`) over the active branch + verbatim task preservation + **60% smaller** resumed requests |
 | 🌐 **Zero-Config Web Search** | Requires external search server or API keys | **`web_search` works out of the box** (DuckDuckGo HTML + Wikipedia fallback; optional SearXNG/Brave/Tavily/Perplexity) + SSRF-hardened **`web_fetch`** with query-focused passage extraction |
 | ⚙️ **OMP-Style `/settings`** | Flat scrolling list | **Fullscreen 7-tab `/settings` menu** (55 live settings, `←/→` tabs, `Enter` value-adjust with live theme preview, `/` cross-category search, `r` reset) |
@@ -510,7 +510,7 @@ Built-in `builtin:websearch` works out of the box with **zero configuration** �
 </details>
 
 <details>
-<summary><b>Subagents and Native Workflows</b>: Hydra Split-Grid Hub, /hydra, /swarm, /teamwork, /goal, /deep, /plan, /grill-me</summary>
+<summary><b>Subagents and Native Workflows</b>: Hydra Split-Grid Hub, /hydra, /swarm, /teamwork, /goal, /plan, /grill-me</summary>
 
 ### Subagents and Native Workflows
 
@@ -521,7 +521,6 @@ Built-in `builtin:websearch` works out of the box with **zero configuration** �
 - **`/swarm`**: Flat fan-out/fan-in parallel worker pool (default concurrency **8**, bounded retries, optional independent adversarial auditor on `swarm_collect`).
 - **`/teamwork`**: 3-tier orchestration (read-only Sentinel, Orchestrator with shared task board `team_task_*` and `team_merge_worktree`, and parallel workers in isolated git worktrees) with a bounded liveness watchdog.
 - **`/goal`**: Autonomous execution loop with persisted round, duration, token, and cost guardrails (`maxRounds`, `maxDurationMin`, `maxTokens`, `maxCostUSD`). `goal_complete` runs verification commands and an independent read-only `verifier` subagent (fail-closed) before finalizing.
-- **`/deep`**: Elevates thinking level and runs an independent `challenger` critic pass before settling (`/deep on|off|<prompt>`).
 - **`/plan`**: Strict read-only planning mode (blocks `edit`, `write`, mutating `bash`, and write-capable subagents). Persists the plan artifact and prompts for approval (`Execute now`, `/goal`, `/teamwork`, or refine).
 - **`/grill-me`**: Structured design interview using `ask_question` (multi-choice, multi-select, recommended option, write-in `Other`, `Skip`).
 
@@ -535,7 +534,7 @@ Built-in `builtin:websearch` works out of the box with **zero configuration** �
 Press `/settings` in µPi to open the Obsidian &amp; Gold fullscreen settings hub (7 tabs, 55 live settings):
 
 - **Intuitive keyboard controls**: `←/→` (or `Tab` / `1–7`) switch tabs, `↑/↓` select a row, `Enter` toggles booleans or enters value-adjust mode (`←/→` cycles values with live theme preview, `Enter` saves, `Esc` cancels), `/` live-searches across all 7 categories, and `r` resets any setting to its default.
-- **Categories**: `1:Display`, `2:Models` (compaction caps/percent/reserve/keep-recent, HTTP idle timeout, session token budget), `3:Subagents` (concurrency, nesting depth, cache reuse, tier models), `4:Workflows` (`/swarm`, `/hydra`, `/deep`, `/goal`, `/teamwork`, background checks), `5:Tools & Web` (`web_search`, SearXNG URL, `chat_recall`, `/memory`, Radiance auto-discovery), `6:Input`, and `7:Privacy`.
+- **Categories**: `1:Display`, `2:Models` (compaction caps/percent/reserve/keep-recent, HTTP idle timeout, session token budget), `3:Subagents` (concurrency, nesting depth, cache reuse, tier models), `4:Workflows` (`/swarm`, `/hydra`, `/goal`, `/teamwork`, background checks), `5:Tools & Web` (`web_search`, SearXNG URL, `chat_recall`, `/memory`, Radiance auto-discovery), `6:Input`, and `7:Privacy`.
 
 </details>
 
@@ -613,7 +612,7 @@ Everything above is on by default (except persistent memory, which is opt-in).
 | `--max-context-tokens <N>`, `MICROPI_MAX_CONTEXT_TOKENS` | Per-run auto-compaction context cap without modifying `settings.json` (e.g. `64k`, `200k`; `0` disables cap) |
 | `compaction.maxContextTokens`, `compaction.maxContextPercent` | Persistent auto-compaction threshold cap (default `128000`) or percentage of model window (`1–100`, also supported per model under `compaction.modelOverrides`) |
 | `subagents.maxConcurrent`, `subagents.maxDepth`, `subagents.cacheReuse` | Subagent concurrency (default `8`), nesting depth (`3`), and forked KV-cache prefix reuse (`true`) |
-| `workflows.swarm.*`, `workflows.hydra.defaultPeers`, `workflows.deep.criticPass` | Workflow concurrency (default `8`), retries, `/hydra` default peers (`3`), and `/deep` challenger critic |
+| `workflows.swarm.*`, `workflows.hydra.defaultPeers` | Workflow concurrency (default `8`), retries, and `/hydra` default peers (`3`) |
 | `webSearch.enabled`, `webSearch.searxngUrl`, `MICROPI_WEB_SEARCH` | Toggle zero-config `web_search`/`web_fetch` or point to a self-hosted SearXNG instance |
 | `chatRecall.enabled`, `chatRecall.defaultMaxChars` | Toggle lossless `chat_search`/`chat_read` and default read char budget (`6000`, max `16000`) |
 | `upi.liveActivityExpanded`, `upi.hubDefaultView` | Default state of the Live Activity drawer (`true`) and Fullscreen Hub view (`grid` or `list`) |

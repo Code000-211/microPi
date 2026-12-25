@@ -26,18 +26,11 @@ type Controller struct {
 	sess *coding.Session
 	pi   extension.API
 
-	mu                   sync.Mutex
-	activeMode           string // "" | "grill" | "plan" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
-	grillTopic           string
-	hydraTopic           string
-	hydraPeers           int
-	deepReasoning        bool
-	deepSingleShot       bool
-	deepPhase            string // "" | "analyzing" | "critic" | "refining"
-	deepCriticDone       bool
-	deepPrevThinking     ai.ModelThinkingLevel
-	deepElevatedThinking ai.ModelThinkingLevel
-	deepHasPrevThink     bool
+	mu         sync.Mutex
+	activeMode string // "" | "grill" | "plan" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
+	grillTopic string
+	hydraTopic string
+	hydraPeers int
 
 	plan     *coding.PlanSnapshot
 	goal     *goalState
@@ -542,13 +535,11 @@ func (c *Controller) Snapshot() coding.WorkflowSnapshot {
 
 func (c *Controller) snapshotLocked() coding.WorkflowSnapshot {
 	snap := coding.WorkflowSnapshot{
-		ActiveMode:    c.activeMode,
-		GrillTopic:    c.grillTopic,
-		HydraTopic:    c.hydraTopic,
-		HydraPeers:    c.hydraPeers,
-		DeepReasoning: c.deepReasoning,
-		DeepPhase:     c.deepPhase,
-		Steps:         slices.Clone(c.steps),
+		ActiveMode: c.activeMode,
+		GrillTopic: c.grillTopic,
+		HydraTopic: c.hydraTopic,
+		HydraPeers: c.hydraPeers,
+		Steps:      slices.Clone(c.steps),
 	}
 	if c.plan != nil {
 		cp := *c.plan
@@ -734,13 +725,6 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 	case "autoresearch":
 		parts = append(parts, "autoresearch")
 	}
-	if s.DeepReasoning {
-		if s.DeepPhase != "" {
-			parts = append(parts, "deep:"+s.DeepPhase)
-		} else {
-			parts = append(parts, "deep")
-		}
-	}
 	if len(s.Steps) > 0 && s.ActiveMode == "" {
 		done := 0
 		for _, st := range s.Steps {
@@ -756,14 +740,6 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 // Action dispatches structured UI workflow controls (e.g. from Desktop Workflow tab or Composer chips).
 func (c *Controller) Action(ctx context.Context, action string, payload map[string]any) (coding.WorkflowSnapshot, error) {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "deep_toggle":
-		enable := !c.isDeepActive()
-		if payload != nil {
-			if raw, ok := payload["enabled"].(bool); ok {
-				enable = raw
-			}
-		}
-		c.setDeepMode(enable, false)
 	case "plan_approve":
 		if err := c.approvePlan(ctx, "execute"); err != nil {
 			return c.Snapshot(), err

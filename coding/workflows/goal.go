@@ -742,7 +742,8 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			ctrl.goal.snap.VerifierSummary = truncateText(verifierNote, 240)
 			ctrl.syncPlanProgressFromGoalLocked()
 			ctrl.persistGoalLocked()
-			if ctrl.activeMode == "goal" {
+			verifyStarted, verifyObj := ctrl.triggerPostFormalVerifyLocked()
+			if !verifyStarted && ctrl.activeMode == "goal" {
 				ctrl.activeMode = ""
 			}
 			ui := ctrl.lastUI
@@ -750,7 +751,9 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 			ctrl.mu.Unlock()
 			ctrl.syncActiveWorkflowTools()
 			ctrl.notify()
-			if ui != nil {
+			if verifyStarted {
+				ctrl.sendPostFormalVerifyFollowUp(verifyObj)
+			} else if ui != nil {
 				ui.Notify("Goal achieved and verified.", "info")
 			}
 			return textResult("goal_complete ACCEPTED. Goal is verified and finished.\n"+verifierNote, snap), nil

@@ -508,8 +508,15 @@ Finish by calling the verdict tool: decision "pass" only when victory is confirm
 					c.teamwork.snap.OrchestratorID = ""
 					c.persistTeamworkLocked()
 				}
+				verifyStarted := false
+				verifyObj := ""
 				if c.activeMode == "teamwork" && c.teamwork == twPtr {
-					c.activeMode = ""
+					if started, obj := c.triggerPostFormalVerifyLocked(); started {
+						verifyStarted = true
+						verifyObj = obj
+					} else {
+						c.activeMode = ""
+					}
 				}
 				c.mu.Unlock()
 				if orchID != "" {
@@ -517,6 +524,9 @@ Finish by calling the verdict tool: decision "pass" only when victory is confirm
 				}
 				c.syncActiveWorkflowTools()
 				c.notify()
+				if verifyStarted {
+					c.sendPostFormalVerifyFollowUp(verifyObj)
+				}
 				status = "VICTORY CONFIRMED — /teamwork concluded cleanly; you may now deliver the final summary to the user."
 			}
 			return textResult(fmt.Sprintf("Victory Audit (%s): %s\nReport: %s\n\n%s", res.ID, status, auditPath, res.VerdictExplanation()), details), nil

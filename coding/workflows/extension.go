@@ -62,6 +62,14 @@ func Factory() extension.ExtensionFactory {
 				if am := ctrl.architectContextMessage(); am != "" {
 					parts = append(parts, am)
 				}
+			case "formal-design":
+				if fm := ctrl.formalDesignContextMessage(); fm != "" {
+					parts = append(parts, fm)
+				}
+			case "verify":
+				if vm := ctrl.verifyContextMessage(); vm != "" {
+					parts = append(parts, vm)
+				}
 			case "goal":
 				if gm := ctrl.goalPinnedPrompt(); gm != "" {
 					parts = append(parts, gm)
@@ -103,6 +111,9 @@ func Factory() extension.ExtensionFactory {
 			if block, reason := ctrl.checkPlanToolCall(evt.ToolName, evt.Input); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
+			if block, reason := ctrl.checkFormalDesignToolCall(evt.ToolName); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
 			if block, reason := ctrl.checkTeamworkSentinelToolCall(evt.ToolName, evt.Input); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
@@ -129,6 +140,9 @@ func Factory() extension.ExtensionFactory {
 				return res, nil
 			}
 			if res, handled := ctrl.onAutoresearchBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
+			if res, handled := ctrl.onVerifyBeforeSettle(ctx, evt); handled {
 				return res, nil
 			}
 			return extension.AgentBeforeSettleEventResult{}, nil
@@ -176,6 +190,12 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(askQuestionTool(pi))
 		pi.RegisterTool(updateStepsTool(pi))
 		pi.RegisterTool(planUpdateTool(pi))
+		// µPi: mode-gated formal design and roundtrip verification tools (DefaultActive: false).
+		pi.RegisterTool(specGraphTool(pi))
+		pi.RegisterTool(smtCheckTool(pi))
+		pi.RegisterTool(formalClarifyTool(pi))
+		pi.RegisterTool(formalRoundtripTool(pi))
+		pi.RegisterTool(verifyRoundtripTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))
 		pi.RegisterTool(goalCompleteTool(pi))
 		// Also register team board & victory audit tools on root so the Sentinel can inspect the board and audit completion.
@@ -218,6 +238,8 @@ func Factory() extension.ExtensionFactory {
 		registerGrillCommand(pi)
 		registerPlanCommand(pi)
 		registerArchitectCommand(pi)
+		registerFormalDesignCommand(pi)
+		registerVerifyCommand(pi)
 		registerGoalCommand(pi)
 		registerTeamworkCommand(pi)
 		registerSwarmCommand(pi)

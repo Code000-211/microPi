@@ -16,6 +16,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/internal/codingagent/smt"
 )
 
 const workflowStatusKey = "micropi-workflow"
@@ -26,13 +27,19 @@ type Controller struct {
 	sess *coding.Session
 	pi   extension.API
 
-	mu             sync.Mutex
-	activeMode     string // "" | "grill" | "plan" | "architect" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
-	grillTopic     string
-	hydraTopic     string
-	hydraPeers     int
-	architectPeers int
-	architectFast  bool
+	mu                 sync.Mutex
+	activeMode         string // "" | "grill" | "plan" | "architect" | "formal-design" | "verify" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
+	grillTopic         string
+	hydraTopic         string
+	hydraPeers         int
+	architectPeers     int
+	architectFast      bool
+	formalDesignPeers  int
+	formalDesignOrigin bool
+	formalGraph        *FormalDesignGraph
+	verify             *VerifyReport
+	smtMgr             *smt.Manager
+	z3DownloadDeclined bool
 
 	plan     *coding.PlanSnapshot
 	goal     *goalState
@@ -281,6 +288,8 @@ func (c *Controller) loadArtifacts() {
 		}
 		c.autoresearch = st
 	}
+	c.loadFormalGraphFromDiskLocked(dir)
+	c.loadVerifyFromDiskLocked(dir)
 }
 
 // µPi: sync external edits made to plan.md on disk (e.g. during /grill-me) before persisting
@@ -422,6 +431,10 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 		c.exitPlan()
 	case "architect":
 		c.exitArchitect()
+	case "formal-design":
+		c.exitFormalDesign()
+	case "verify":
+		c.stopVerify("")
 	case "goal":
 		c.stopGoal("")
 	case "teamwork":
@@ -437,14 +450,14 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 
 func modeDisablesUpdateSteps(mode string) bool {
 	switch mode {
-	case "plan", "architect", "goal", "teamwork", "swarm", "autoresearch":
+	case "plan", "architect", "formal-design", "verify", "goal", "teamwork", "swarm", "autoresearch":
 		return true
 	default:
 		return false
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve"}
+var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -463,6 +476,18 @@ func (c *Controller) syncActiveWorkflowTools() {
 	switch mode {
 	case "plan", "architect":
 		want["plan_update"] = true
+	case "formal-design":
+		// µPi: formal-design tools are injected ONLY while /formal-design is active.
+		want["plan_update"] = true
+		want["spec_graph"] = true
+		want["smt_check"] = true
+		want["formal_clarify"] = true
+		want["formal_roundtrip"] = true
+	case "verify":
+		// µPi: roundtrip verification tools are injected ONLY while /verify is active.
+		want["verify_roundtrip"] = true
+		want["spec_graph"] = true
+		want["smt_check"] = true
 	case "goal":
 		want["goal_update"] = true
 		want["goal_complete"] = true
@@ -708,6 +733,23 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 		default:
 			parts = append(parts, "architect (read-only)")
 		}
+	case "formal-design":
+		switch {
+		case s.Plan != nil && s.Plan.Executing:
+			done := 0
+			for _, st := range s.Plan.Steps {
+				if st.Completed {
+					done++
+				}
+			}
+			parts = append(parts, fmt.Sprintf("formal-design %d/%d", done, len(s.Plan.Steps)))
+		case s.Plan != nil && s.Plan.AwaitApprove:
+			parts = append(parts, "formal-design (awaiting approval)")
+		default:
+			parts = append(parts, "formal-design (read-only)")
+		}
+	case "verify":
+		parts = append(parts, "verify (roundtrip)")
 	case "goal":
 		if s.Goal != nil {
 			parts = append(parts, "goal "+strings.TrimPrefix(formatGoalRound(s.Goal.Round, s.Goal.MaxRounds), "Round "))

@@ -1238,12 +1238,22 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					ctrl.swarm.board.Active = false
 					ctrl.persistSwarmLocked()
 				}
+				verifyStarted := false
+				verifyObj := ""
 				if ctrl.activeMode == "swarm" && ctrl.swarm == swPtr {
-					ctrl.activeMode = ""
+					if started, obj := ctrl.triggerPostFormalVerifyLocked(); started {
+						verifyStarted = true
+						verifyObj = obj
+					} else {
+						ctrl.activeMode = ""
+					}
 				}
 				ctrl.mu.Unlock()
 				ctrl.syncActiveWorkflowTools()
 				ctrl.notify()
+				if verifyStarted {
+					ctrl.sendPostFormalVerifyFollowUp(verifyObj)
+				}
 			}
 
 			payload := map[string]any{

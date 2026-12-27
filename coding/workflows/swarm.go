@@ -263,6 +263,7 @@ func (c *Controller) startSwarm(objective string) {
 		nextRetryAt: make(map[string]time.Time),
 	}
 	if dir := c.swarmRunDir(); dir != "" {
+		_ = os.Remove(filepath.Join(dir, "AUDIT_LEDGER.json"))
 		_ = writeAtomicFile(filepath.Join(dir, "SWARM_OBJECTIVE.md"), []byte("# Swarm Objective\n\n"+trimmedObj+"\n"))
 	}
 	c.persistSwarmLocked()
@@ -1174,16 +1175,27 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				})
 			}
 
-			// µPi: run independent adversarial auditor before accepting final /swarm synthesis.
+			// µPi: run independent scoped auditor (with Round 1 full rubric + Round 2+ delta continuity)
+			// before accepting final /swarm synthesis.
 			if synthText != "" && ctrl.config().Swarm.AuditorEnabled() {
 				mgr := subagents.ForSession(ctrl.sess)
 				if mgr == nil {
 					return textResult("swarm_collect REJECTED: independent swarm auditor is enabled but subagents manager is unavailable.", map[string]any{"passed": false, "reason": "auditor_unavailable"}), nil
 				}
+				ledgerPath := ""
+				if runDir != "" {
+					ledgerPath = filepath.Join(runDir, "AUDIT_LEDGER.json")
+				}
+				ledger := loadAuditLedger(ledgerPath, "swarm")
+				planRubric := ctrl.loadSessionPlanRubric()
+				_, diffHash, _ := ctrl.captureWorkspaceDiff(ctx, "")
+
 				var auditPrompt strings.Builder
-				auditPrompt.WriteString("Perform an independent adversarial audit of this /swarm run before allowing completion.\n")
-				auditPrompt.WriteString("Assume the coordinator may have missed part of the original request, skipped verification, or written a shallow synthesis until you verify it directly.\n\n")
+				auditPrompt.WriteString("Perform an independent scoped audit of this /swarm run before allowing completion.\n")
+				auditPrompt.WriteString("Verify the work the swarm was tasked with against the frozen scope and real test evidence.\n\n")
 				fmt.Fprintf(&auditPrompt, "Original Objective (immutable): %s\n\n", origObjective)
+				auditPrompt.WriteString(formatAuditContinuitySection(ledger, planRubric))
+				auditPrompt.WriteString("\n")
 				fmt.Fprintf(&auditPrompt, "Completed Units (%d):\n", len(out))
 				for _, u := range out {
 					fmt.Fprintf(&auditPrompt, "- [%s] %s (%s): %s\n", u.Status, u.ID, u.Title, truncateText(u.Summary, 400))
@@ -1191,13 +1203,13 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				if bctx := formatBoardNotesContext(boardNotes, 20); bctx != "" {
 					fmt.Fprintf(&auditPrompt, "\nShared Agent Board Notes:\n%s\n", bctx)
 				}
-				fmt.Fprintf(&auditPrompt, "\nProposed Final Synthesis:\n%s\n\n", synthText)
+				fmt.Fprintf(&auditPrompt, "\nCoordinator Synthesis (informational summary — audit against the Frozen Contract / Original Objective, NOT rhetorical adjectives here):\n%s\n\n", synthText)
 				if ctrl.config().RetraceAuditEnabled() && ctrl.sess != nil {
 					if retraceSummary := runRetraceBlindDiffSummary(ctx, mgr, ctrl.sess.CWD()); retraceSummary != "" {
 						fmt.Fprintf(&auditPrompt, "RETRACE Blind Backward Diff Reconstruction (computed from the diff alone without seeing the objective — reconcile against the Original Objective):\n%s\n\n", retraceSummary)
 					}
 				}
-				auditPrompt.WriteString("Check whether EVERY requirement of the Original Objective is genuinely satisfied and verified (not deferred or narrowed). Finish by calling the verdict tool: decision \"fail\" with every concrete gap in the summary, or \"pass\" with the evidence per requirement.")
+				auditPrompt.WriteString("Finish by calling the verdict tool: decision \"pass\" (with any optional hardening notes in advisory_findings) when all required scope is verified and open blockers are resolved, or \"fail\" with clause-traced blocking_findings.")
 
 				ares, aErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:      "auditor",
@@ -1211,8 +1223,10 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				if aErr != nil {
 					return textResult("swarm_collect REJECTED: independent swarm auditor failed to execute: "+aErr.Error(), map[string]any{"passed": false, "auditorError": aErr.Error()}), nil
 				}
+				recordAuditRound(ledger, ares.ID, diffHash, ares.Verdict)
+				saveAuditLedger(ledgerPath, ledger)
 				if !ares.Verdict.Passed() {
-					return textResult("swarm_collect REJECTED by independent swarm auditor.\nDo NOT conclude /swarm yet — address every finding below (dispatch follow-up units if needed) and retry swarm_collect:\n\n"+ares.VerdictExplanation(), map[string]any{"passed": false, "auditorId": ares.ID, "verdict": ares.Verdict, "auditorOutput": strings.TrimSpace(ares.Output)}), nil
+					return textResult("swarm_collect REJECTED by independent swarm auditor (round "+fmt.Sprintf("%d", len(ledger.Rounds))+").\nAddress ONLY the blocking findings below (do NOT expand scope for non-blocking advisories) and retry swarm_collect:\n\n"+ares.VerdictExplanation(), map[string]any{"passed": false, "round": len(ledger.Rounds), "auditorId": ares.ID, "verdict": ares.Verdict, "auditorOutput": strings.TrimSpace(ares.Output)}), nil
 				}
 			}
 

@@ -1029,7 +1029,9 @@ func (m *InteractiveMode) handleEditorAction(ctx context.Context, action keyActi
 		return nil
 	}
 
-	switch resolveOutcome(action, m.isIdle, editorEmpty) {
+	// µPi: combine m.isIdle with !m.runStreaming() so Esc always aborts even when a run was started
+	// directly on the Session (e.g. plan approval via SendUserMessage) before AgentStartEvent is processed.
+	switch resolveOutcome(action, m.isIdle && !m.runStreaming(), editorEmpty) {
 	case outcomeExit:
 		m.requestShutdown()
 		return nil

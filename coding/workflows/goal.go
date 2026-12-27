@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -51,6 +52,9 @@ func (c *Controller) startGoalWithCriteria(objective string, criteria []coding.G
 		startedAt:     now,
 		initialCost:   baseCost,
 		initialTokens: baseTokens,
+	}
+	if lp := c.artifactPath("goal-audit-ledger.json"); lp != "" {
+		_ = os.Remove(lp)
 	}
 	c.persistGoalLocked()
 	c.mu.Unlock()
@@ -669,12 +673,20 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				ctrl.mu.Unlock()
 				ctrl.notify()
 
+				ledgerPath := ctrl.artifactPath("goal-audit-ledger.json")
+				ledger := loadAuditLedger(ledgerPath, "goal")
+				planRubric := ctrl.loadSessionPlanRubric()
+				_, diffHash, _ := ctrl.captureWorkspaceDiff(ctx, "")
+
 				var vp strings.Builder
-				fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete. Assume the goal is INCOMPLETE until proven otherwise by real workspace files and real command output. Do NOT trust the claimed summary alone.\nOriginal User Request (IMMUTABLE — every requirement here must be satisfied): %s\n", origObjective)
+				fmt.Fprintf(&vp, "Independently verify that this /goal is genuinely complete against the frozen contract and real workspace evidence.\nOriginal User Request (IMMUTABLE — every requirement here must be satisfied): %s\n", origObjective)
 				if strings.TrimSpace(objective) != "" && strings.TrimSpace(objective) != origObjective {
 					fmt.Fprintf(&vp, "Agent's rewritten focus (compare strictly against Original User Request for scope shrinkage): %s\n", objective)
 				}
-				fmt.Fprintf(&vp, "Claimed summary: %s\n", input.Summary)
+				vp.WriteString("\n")
+				vp.WriteString(formatAuditContinuitySection(ledger, planRubric))
+				vp.WriteString("\n")
+				fmt.Fprintf(&vp, "Claimed summary (informational — audit against the frozen contract, not broad adjectives here): %s\n", input.Summary)
 				if planArtifactPath != "" {
 					fmt.Fprintf(&vp, "Plan artifact (read if present): %s\n", planArtifactPath)
 				}
@@ -694,7 +706,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 						fmt.Fprintf(&vp, "\nRETRACE Blind Backward Diff Reconstruction (computed from the diff alone without seeing the user request — reconcile against the Original User Request to catch confirmation bias or drift):\n%s\n", retraceSummary)
 					}
 				}
-				vp.WriteString("Audit checklist (FAIL on ANY violation):\n1. Compare the workspace directly against EVERY requirement in the Original User Request (not just the agent's self-written criteria).\n2. Inspect git status, git diff, and modified/created files without editing source files.\n3. Check for shortcuts, stubs, TODO/FIXME placeholders, skipped/weakened tests, or scope shrinkage.\n4. If the claimed summary admits partial completion, deferred work, 'next steps', or 'follow-up' items that belong to the Original User Request, you MUST record decision \"fail\".\nFinish by calling the verdict tool: decision \"fail\" with every blocking finding in the summary, or \"pass\" with concrete evidence per requirement.")
+				vp.WriteString("Audit checklist:\n1. Compare the workspace directly against EVERY requirement in the Original User Request and frozen plan (respecting explicit Out of Scope exclusions).\n2. Inspect git status, git diff, and modified/created files without editing source files.\n3. Check for shortcuts, stubs, TODO/FIXME placeholders, skipped/weakened tests, or scope shrinkage.\n4. Put optional hardening notes in advisory_findings (non-blocking) and record decision \"fail\" only with clause-traced blocking_findings.\nFinish by calling the verdict tool.")
 
 				res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:      "auditor",
@@ -719,6 +731,8 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 					ctrl.notify()
 					return textResult("goal_complete REJECTED: "+errMsg+"\nRetry goal_complete once the verifier can execute.", map[string]any{"passed": false, "verifierError": vErr.Error()}), nil
 				}
+				recordAuditRound(ledger, res.ID, diffHash, res.Verdict)
+				saveAuditLedger(ledgerPath, ledger)
 				if !res.Verdict.Passed() {
 					explanation := res.VerdictExplanation()
 					ctrl.mu.Lock()
@@ -731,7 +745,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 					ctrl.persistGoalLocked()
 					ctrl.mu.Unlock()
 					ctrl.notify()
-					return textResult("goal_complete REJECTED by independent verifier:\n"+explanation+"\nAddress every finding above and retry goal_complete.", map[string]any{"passed": false, "verdict": res.Verdict, "verifierOutput": strings.TrimSpace(res.Output)}), nil
+					return textResult("goal_complete REJECTED by independent verifier:\n"+explanation+"\nAddress ONLY the blocking findings above and retry goal_complete.", map[string]any{"passed": false, "verdict": res.Verdict, "verifierOutput": strings.TrimSpace(res.Output)}), nil
 				}
 				verifierNote = res.Verdict.Summary
 			}

@@ -39,14 +39,14 @@ type InvokeSpec struct {
 	// µPi: optional execution host ("inherit", "local", "auto", configured host name, or SSH target user@host[:/dir]).
 	Host string `json:"host,omitempty"`
 	// µPi: Item 10 — fork mode seeds the child with the parent's completed-turn prefix for KV-cache reuse.
-	Fork         bool   `json:"fork,omitempty"`
-	ParentID     string `json:"-"`
-	Depth        int    `json:"-"`
-	KeepWorktree bool   `json:"-"`
+	Fork            bool   `json:"fork,omitempty"`
+	ParentID        string `json:"-"`
+	Depth           int    `json:"-"`
+	KeepWorktree    bool   `json:"-"`
 	SilentParent    bool   `json:"-"` // when true (e.g. internal InvokeAndWait), skip automatic parent JobReporter steer
 	InterruptOnWake bool   `json:"-"` // when true (invoke_subagent wait: true), return early if a user/hub message wakes the caller
 	OneShot         bool   `json:"-"` // when true, close the child actor cleanly after its first turn settles
-	CWD          string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
+	CWD             string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
 	// Verdict makes the subagent a judge: it gets the verdict tool, its turn ends with a recorded pass/fail
 	// decision, and InvokeAndWait returns that decision as InvokeResult.Verdict.
 	Verdict             bool   `json:"verdict,omitempty"`
@@ -1964,8 +1964,11 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		}
 		inst.mu.Lock()
 		suppressed := inst.suppressParentNotify
+		silentParent := inst.silentParent
 		inst.mu.Unlock()
-		if suppressed {
+		// µPi: SilentParent subagents (e.g. InvokeAndWait auditors/back-translators) must also end
+		// silently so they do not leak background-job completion steers into the parent's steering queue.
+		if suppressed || silentParent {
 			inst.handle.EndSilent(finalStatus, nil, tail)
 			inst.mgr.drainHubReports([]string{inst.id})
 		} else {

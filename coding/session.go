@@ -2719,6 +2719,8 @@ func (s *Session) QueueSteer(text string, images []ai.ImageContent) {
 	s.queuedSteering = append(s.queuedSteering, text)
 	s.queueMu.Unlock()
 	s.emitQueueUpdate()
+	// µPi: drop any queued passive token-meter so user steers never wait behind a status meter.
+	s.agent.DropQueuedSteeringCustomType(TokenMeterMessageType)
 	s.agent.Steer(s.QueuedUserMessage(text, images))
 	s.wakeScopedWaiters()
 	s.backgroundForegroundTools()

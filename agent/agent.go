@@ -1809,6 +1809,16 @@ func (a *Agent) takePendingNextTurn() []AgentMessage {
 // ClearSteeringQueue removes all queued steering messages. Mirrors upstream agent.ts clearSteeringQueue, which returns nothing.
 func (a *Agent) ClearSteeringQueue() { a.steeringQueue.Clear() }
 
+// HasQueuedSteering reports whether the steering queue currently holds any pending messages.
+// µPi: used to avoid stacking passive token-meter lines behind active steers or job reports.
+func (a *Agent) HasQueuedSteering() bool { return a.steeringQueue.HasItems() }
+
+// DropQueuedSteeringCustomType removes any queued steering custom message matching customType.
+// µPi: keeps at most one passive token-meter queued and prevents it from waking a finished turn.
+func (a *Agent) DropQueuedSteeringCustomType(customType string) int {
+	return a.steeringQueue.DropCustomType(customType)
+}
+
 // ClearFollowUpQueue removes all queued follow-up messages. Mirrors upstream agent.ts clearFollowUpQueue, which returns nothing.
 func (a *Agent) ClearFollowUpQueue() { a.followUpQueue.Clear() }
 

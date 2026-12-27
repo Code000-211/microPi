@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -208,6 +210,9 @@ func (c *Controller) startTeamwork(ctx context.Context, objective string, seedSt
 	c.persistTeamworkGatesLocked()
 	boardPath := c.teamwork.snap.ArtifactPath
 	runDir := c.teamworkRunDir()
+	if runDir != "" {
+		_ = os.Remove(filepath.Join(runDir, "AUDIT_LEDGER.json"))
+	}
 	c.mu.Unlock()
 	c.syncActiveWorkflowTools()
 

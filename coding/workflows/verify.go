@@ -160,6 +160,9 @@ func (c *Controller) startVerify(objective string, fromFormalPlan bool) {
 		LeafChecks:     make(map[string]VerifyLeafCheck),
 		BlackboxDrafts: make(map[string]string),
 	}
+	if lp := c.artifactPath("verify-audit-ledger.json"); lp != "" {
+		_ = os.Remove(lp)
+	}
 	c.persistVerifyLocked()
 	c.mu.Unlock()
 	c.syncActiveWorkflowTools()
@@ -205,6 +208,9 @@ func (c *Controller) triggerPostFormalVerifyLocked() (started bool, objective st
 		Objective:      objective,
 		LeafChecks:     make(map[string]VerifyLeafCheck),
 		BlackboxDrafts: make(map[string]string),
+	}
+	if lp := c.artifactPath("verify-audit-ledger.json"); lp != "" {
+		_ = os.Remove(lp)
 	}
 	c.persistVerifyLocked()
 	return true, objective
@@ -698,19 +704,25 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 					return extension.AgentToolResult{}, errors.New("subagents manager unavailable; cannot run independent diff auditor")
 				}
 
+				ledgerPath := ctrl.artifactPath("verify-audit-ledger.json")
+				ledger := loadAuditLedger(ledgerPath, "verify")
+				rubric := graphMD
+				if rubric == "" {
+					rubric = ctrl.loadSessionPlanRubric()
+				}
+
 				var prompt strings.Builder
 				prompt.WriteString("You are an INDEPENDENT ROUNDTRIP DIFF AUDITOR. Compare the BLIND DIFF-TO-SPEC (extracted from git diff by an isolated reader) against the locked specification/objective below.\n")
-				prompt.WriteString("Assume there IS drift until proven otherwise. Check for:\n")
-				prompt.WriteString("1. Silent drops: any requirement, assumption, guarantee, or error case in the spec missing from the blind diff summary.\n")
+				prompt.WriteString("Check for:\n")
+				prompt.WriteString("1. Silent drops: any requirement, assumption, guarantee, or error case in the frozen spec missing from the blind diff summary.\n")
 				prompt.WriteString("2. Unrequested drift: any altered defaults, extra side effects, weakened checks, or scope creep reported by the blind diff summary that was NOT in the spec.\n\n")
 				if obj != "" {
 					fmt.Fprintf(&prompt, "Objective:\n%s\n\n", obj)
 				}
-				if graphMD != "" {
-					fmt.Fprintf(&prompt, "Locked Spec Graph:\n%s\n\n", graphMD)
-				}
+				prompt.WriteString(formatAuditContinuitySection(ledger, rubric))
+				prompt.WriteString("\n")
 				fmt.Fprintf(&prompt, "Blind Diff-to-Spec (from git diff %s):\n%s\n\n", shortHash(diffHash), blindSpec)
-				prompt.WriteString("Finish by calling the verdict tool: decision \"pass\" ONLY if every spec clause is covered with no unrequested behavior drift, otherwise decision \"fail\" listing every mismatch.")
+				prompt.WriteString("Finish by calling the verdict tool: decision \"pass\" (with optional hardening notes in advisory_findings) when every frozen spec clause is covered with no unrequested behavior drift, otherwise decision \"fail\" with clause-traced blocking_findings.")
 
 				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:      "auditor",
@@ -725,6 +737,8 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 				if invErr != nil {
 					return extension.AgentToolResult{}, fmt.Errorf("independent diff auditor failed: %w", invErr)
 				}
+				recordAuditRound(ledger, res.ID, diffHash, res.Verdict)
+				saveAuditLedger(ledgerPath, ledger)
 				passed := res.Verdict.Passed()
 				summary := res.VerdictExplanation()
 				if passed && res.Verdict != nil && strings.TrimSpace(res.Verdict.Summary) != "" {

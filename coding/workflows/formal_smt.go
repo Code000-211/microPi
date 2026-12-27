@@ -298,6 +298,9 @@ func smtCheckTool(pi extension.API) extension.ToolDefinition {
 			if len(rec.Diagnostics) > 0 {
 				fmt.Fprintf(&b, "Diagnostics:\n%s\n", strings.Join(rec.Diagnostics, "\n"))
 			}
+			if !rec.Passed {
+				fmt.Fprintf(&b, "Note: fix the script or spec and re-run smt_check with the SAME id (%q) to replace this failed check.\n", rec.ID)
+			}
 			return textResult(strings.TrimSpace(b.String()), rec), nil
 		},
 	}

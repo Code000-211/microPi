@@ -686,7 +686,7 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				vp.WriteString("\n")
 				vp.WriteString(formatAuditContinuitySection(ledger, planRubric))
 				vp.WriteString("\n")
-				fmt.Fprintf(&vp, "Claimed summary (informational — audit against the frozen contract, not broad adjectives here): %s\n", input.Summary)
+				fmt.Fprintf(&vp, "Claimed summary (Do NOT trust the claimed summary alone — audit against the frozen contract and real workspace evidence, not broad adjectives here): %s\n", input.Summary)
 				if planArtifactPath != "" {
 					fmt.Fprintf(&vp, "Plan artifact (read if present): %s\n", planArtifactPath)
 				}

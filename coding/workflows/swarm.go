@@ -824,12 +824,34 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 		c.notify()
 	}
 	if shouldNotifyDrain {
+		drainMsg := fmt.Sprintf("All %d swarm unit(s) finished (%d done, %d failed). Call swarm_collect now to read all results and write the final synthesis.", totalUnits, doneCount, failedCount)
+		if failedCount > 0 {
+			drainMsg = fmt.Sprintf("All %d swarm unit(s) finished (%d done, %d failed). Inspect failures with swarm_collect or re-dispatch failed units with swarm_dispatch(..., replace_failed: true).", totalUnits, doneCount, failedCount)
+		}
 		if ui != nil {
 			ui.Notify(fmt.Sprintf("Swarm wave complete: %d done, %d failed. Call swarm_collect to synthesize.", doneCount, failedCount), "info")
 		}
 		if c.sess.BackgroundJobs() != nil {
-			_, _ = c.sess.BackgroundJobs().SendMessage("swarm", jobs.RootAgentID,
-				fmt.Sprintf("All %d swarm unit(s) finished (%d done, %d failed). Call swarm_collect now to read all results and write the final synthesis.", totalUnits, doneCount, failedCount))
+			_, _ = c.sess.BackgroundJobs().SendMessage("swarm", jobs.RootAgentID, drainMsg)
+		}
+		// µPi: BackgroundJobs().SendMessage("swarm", root, ...) only appends to the hub feed because
+		// "swarm" is not a registered job and does not trigger JobReporter. Trigger the root wakeup
+		// turn directly so the coordinator wakes automatically once SilentParent workers finish.
+		if c.sess != nil {
+			_ = c.sess.SendMessage(extension.CustomMessageRef{
+				CustomType: jobs.BackgroundJobMessageType,
+				Content:    "[Automatic µPi message: swarm wave complete]\n" + drainMsg,
+				Display:    true,
+				Details: map[string]any{
+					"source": "swarm",
+					"total":  totalUnits,
+					"done":   doneCount,
+					"failed": failedCount,
+				},
+			}, &extension.SendMessageOptions{
+				TriggerTurn: new(true),
+				DeliverAs:   extension.DeliverAsSteer,
+			})
 		}
 	}
 	return allDrained

@@ -109,7 +109,7 @@ func renderVerifyReportMarkdown(v *VerifyReport) string {
 	}
 	fmt.Fprintf(&b, "**Status:** active=%v, completed=%v\n\n", v.Active, v.Completed)
 	if v.BlindDiffSpec != "" {
-		fmt.Fprintf(&b, "## Blind Diff-to-Spec (diff hash `%s`)\n\n%s\n\n", shortHash(v.BlindDiffHash), v.BlindDiffSpec)
+		fmt.Fprintf(&b, "## Blind Diff-to-Spec (diff fingerprint `%s`)\n\n%s\n\n", shortHash(v.BlindDiffHash), v.BlindDiffSpec)
 	}
 	if len(v.LeafChecks) > 0 {
 		b.WriteString("## Executed Leaf Checks\n\n")
@@ -118,7 +118,7 @@ func renderVerifyReportMarkdown(v *VerifyReport) string {
 			if lc.Passed {
 				state = "PASS"
 			}
-			fmt.Fprintf(&b, "- **%s** (`%s`): **%s** (exit=%d, diff=`%s`, cmd=`%s`)\n",
+			fmt.Fprintf(&b, "- **%s** (`%s`): **%s** (exit=%d, diff_fingerprint=`%s`, cmd=`%s`)\n",
 				id, lc.Kind, state, lc.ExitCode, shortHash(lc.DiffHash), lc.Command)
 		}
 		b.WriteString("\n")
@@ -128,7 +128,7 @@ func renderVerifyReportMarkdown(v *VerifyReport) string {
 		if v.Audit.Passed {
 			state = "PASS"
 		}
-		fmt.Fprintf(&b, "## Independent Diff Audit (%s, diff `%s`)\n\n%s\n", state, shortHash(v.Audit.DiffHash), v.Audit.Summary)
+		fmt.Fprintf(&b, "## Independent Diff Audit (%s, diff fingerprint `%s`)\n\n%s\n", state, shortHash(v.Audit.DiffHash), v.Audit.Summary)
 	}
 	return b.String()
 }
@@ -721,7 +721,7 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 				}
 				prompt.WriteString(formatAuditContinuitySection(ledger, rubric))
 				prompt.WriteString("\n")
-				fmt.Fprintf(&prompt, "Blind Diff-to-Spec (from git diff %s):\n%s\n\n", shortHash(diffHash), blindSpec)
+				fmt.Fprintf(&prompt, "Blind Diff-to-Spec (working-tree diff fingerprint %s — SHA-256 of git status+diff, not a git commit hash):\n%s\n\n", shortHash(diffHash), blindSpec)
 				prompt.WriteString("Finish by calling the verdict tool: decision \"pass\" (with optional hardening notes in advisory_findings) when every frozen spec clause is covered with no unrequested behavior drift, otherwise decision \"fail\" with clause-traced blocking_findings.")
 
 				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{

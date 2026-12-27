@@ -353,14 +353,18 @@ func TestFormalDesignApprovalGateAndAutoVerify(t *testing.T) {
 	// 1. Blind Back-Translator subagent (text response)
 	// 2. Blind Diff-to-Spec subagent (text response)
 	// 3. Roundtrip Diff Auditor subagent (verdict tool call -> pass)
+	sawDiffFingerprintLabel := false
 	sess, svcs := newWorkflowTestSession(t, func(transcript ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
 		switch {
+		case promptContains(transcript, "INDEPENDENT ROUNDTRIP DIFF AUDITOR"):
+			if promptContains(transcript, "working-tree diff fingerprint") && promptContains(transcript, "not a git commit hash") {
+				sawDiffFingerprintLabel = true
+			}
+			return verdictTurn("v1", "pass", "Blind diff matches formal spec with zero drift.")
 		case promptContains(transcript, "BLIND BACK-TRANSLATION"):
 			return []ai.AssistantContentBlock{ai.TextContent{Text: "Rule 1: Only admins may mutate drafts.\nScenario: member attempts PUT -> 403."}}
 		case promptContains(transcript, "BLIND DIFF-TO-SPEC"):
 			return []ai.AssistantContentBlock{ai.TextContent{Text: "Observed change: app.txt updated from v1 to v2 with no extra side effects."}}
-		case promptContains(transcript, "INDEPENDENT ROUNDTRIP DIFF AUDITOR"):
-			return verdictTurn("v1", "pass", "Blind diff matches formal spec with zero drift.")
 		default:
 			return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
 		}
@@ -483,6 +487,9 @@ func TestFormalDesignApprovalGateAndAutoVerify(t *testing.T) {
 	}
 	if _, err := verifyTool.Execute(ctx, "v4", json.RawMessage(`{"action":"audit_diff"}`), nil); err != nil {
 		t.Fatalf("audit_diff: %v", err)
+	}
+	if !sawDiffFingerprintLabel {
+		t.Fatal("expected audit_diff prompt to label the working-tree diff fingerprint as not a git commit hash")
 	}
 
 	// Mutating workspace invalidates diff hash -> complete MUST reject!

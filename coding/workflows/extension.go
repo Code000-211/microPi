@@ -194,6 +194,7 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(specGraphTool(pi))
 		pi.RegisterTool(smtCheckTool(pi))
 		pi.RegisterTool(formalClarifyTool(pi))
+		pi.RegisterTool(formalDiscussTool(pi))
 		pi.RegisterTool(formalRoundtripTool(pi))
 		pi.RegisterTool(verifyRoundtripTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))

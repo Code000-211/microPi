@@ -19,7 +19,8 @@ You are in strict read-only formal design mode. File modifications (edit, write,
 Every design and verification step MUST be driven through the injected formal-design tools:
 - spec_graph       (record verified codebase DomainFacts Dom, decompose into typed nodes and sibling edges)
 - smt_check        (run Z3 SMT-LIB 2 checks on formal leaves, KAOS refinements, sibling compatibility, and ambiguity)
-- formal_clarify   (ask the user ONLY when smt_check exposes a real gap/conflict/ambiguity or a Dom-checked scope boundary)
+- formal_clarify   (ask a crisp multiple-choice decision ONLY on smt_check hits or Dom-checked boundaries; user can escalate to a branch discussion)
+- formal_discuss   (open a /btw-style read-only branch conversation to openly explore a complex ambiguity and summarize agreed requirements)
 - formal_roundtrip (run context-isolated Formal -> Blind NL -> Re-formalized SMT equivalence + user sign-off)
 - plan_update      (persist the final Lean vertical-slice plan once all formal gates pass)
 

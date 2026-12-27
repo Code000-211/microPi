@@ -303,12 +303,59 @@ func smtCheckTool(pi extension.API) extension.ToolDefinition {
 	}
 }
 
+const discussInBranchOptionLabel = "Discuss in branch conversation"
+
+// validateFormalTriggerLocked enforces that formal_clarify and formal_discuss cite either
+// a real non-UNSAT smt_check or verified DomainFacts before interrupting the user.
+func (c *Controller) validateFormalTriggerLocked(trigger, checkID string, domainFactsChecked []string, scenario string) (string, error) {
+	var contextSummary strings.Builder
+	g := c.ensureFormalGraphLocked()
+	switch trigger {
+	case "smt_gap", "smt_ambiguity", "smt_conflict":
+		if checkID == "" {
+			return "", fmt.Errorf("check_id is required for trigger_kind %q; run smt_check first", trigger)
+		}
+		chk, node := g.findCheckByID(checkID)
+		if chk == nil {
+			return "", fmt.Errorf("check_id %q was not found in spec_graph; run smt_check first", checkID)
+		}
+		if chk.Passed && chk.Verdict == smt.VerdictUnsat {
+			return "", fmt.Errorf("check_id %q already passed UNSAT with no counterexample; do not ask the user about a resolved check", checkID)
+		}
+		fmt.Fprintf(&contextSummary, "Trigger: %s (check %s on node %s)\nScenario: %s", trigger, chk.ID, node.ID, scenario)
+		if chk.Model != "" {
+			fmt.Fprintf(&contextSummary, "\nSMT Counterexample:\n%s", chk.Model)
+		}
+	case "scope_boundary":
+		if len(g.DomainFacts) == 0 {
+			return "", errors.New("record verified codebase domain_facts via spec_graph(set_domain_facts) before asking scope_boundary questions")
+		}
+		checked := normalizeStringSlice(domainFactsChecked)
+		if len(checked) == 0 {
+			return "", errors.New("domain_facts_checked must cite at least one verified DomainFact ID for scope_boundary questions")
+		}
+		factSet := make(map[string]bool, len(g.DomainFacts))
+		for _, f := range g.DomainFacts {
+			factSet[f.ID] = true
+		}
+		for _, fid := range checked {
+			if !factSet[fid] {
+				return "", fmt.Errorf("domain fact %q is not recorded in spec_graph", fid)
+			}
+		}
+		fmt.Fprintf(&contextSummary, "Trigger: scope_boundary (checked Dom: %s)\nScenario: %s", strings.Join(checked, ", "), scenario)
+	default:
+		return "", fmt.Errorf("invalid trigger_kind %q", trigger)
+	}
+	return contextSummary.String(), nil
+}
+
 func formalClarifyTool(pi extension.API) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "formal_clarify",
 		Label:         "formal_clarify",
-		Description:   "Ask the user ONE concrete, solver-grounded or scope-boundary decision question during /formal-design and record the locked decision onto spec-graph.json. For smt_gap, smt_ambiguity, or smt_conflict, you MUST cite an existing smt_check ID whose solver output revealed the counterexample or conflict. For scope_boundary, you MUST cite the domain_facts already checked.",
-		PromptSnippet: "Ask a solver-grounded distinguishing scenario question (replaces raw ask_question in /formal-design) and record the locked decision.",
+		Description:   "Ask the user ONE concrete, solver-grounded or scope-boundary decision question during /formal-design and record the locked decision onto spec-graph.json. When interactive branch discussion is supported, the user can also choose to explore the question in a /btw-style branch conversation whose summarized conclusion becomes the locked answer.",
+		PromptSnippet: "Ask a solver-grounded distinguishing scenario question (with optional /btw-style branch discussion escalation) and record the locked decision.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"required": ["trigger_kind", "scenario", "question", "options"],
@@ -376,68 +423,34 @@ func formalClarifyTool(pi extension.API) extension.ToolDefinition {
 				return extension.AgentToolResult{}, errors.New("formal_clarify requires at least 2 options")
 			}
 
-			// Enforce grounding against spec-graph before bothering the user.
-			var contextSummary strings.Builder
 			ctrl.mu.Lock()
-			g := ctrl.ensureFormalGraphLocked()
-			switch trigger {
-			case "smt_gap", "smt_ambiguity", "smt_conflict":
-				if checkID == "" {
-					ctrl.mu.Unlock()
-					return extension.AgentToolResult{}, fmt.Errorf("check_id is required for trigger_kind %q; run smt_check first", trigger)
-				}
-				chk, node := g.findCheckByID(checkID)
-				if chk == nil {
-					ctrl.mu.Unlock()
-					return extension.AgentToolResult{}, fmt.Errorf("check_id %q was not found in spec_graph; run smt_check first", checkID)
-				}
-				if chk.Passed && chk.Verdict == smt.VerdictUnsat {
-					ctrl.mu.Unlock()
-					return extension.AgentToolResult{}, fmt.Errorf("check_id %q already passed UNSAT with no counterexample; do not ask the user about a resolved check", checkID)
-				}
-				fmt.Fprintf(&contextSummary, "Trigger: %s (check %s on node %s)\nScenario: %s", trigger, chk.ID, node.ID, scenario)
-				if chk.Model != "" {
-					fmt.Fprintf(&contextSummary, "\nSMT Counterexample:\n%s", chk.Model)
-				}
-			case "scope_boundary":
-				if len(g.DomainFacts) == 0 {
-					ctrl.mu.Unlock()
-					return extension.AgentToolResult{}, errors.New("record verified codebase domain_facts via spec_graph(set_domain_facts) before asking scope_boundary questions")
-				}
-				checked := normalizeStringSlice(input.DomainFactsChecked)
-				if len(checked) == 0 {
-					ctrl.mu.Unlock()
-					return extension.AgentToolResult{}, errors.New("domain_facts_checked must cite at least one verified DomainFact ID for scope_boundary questions")
-				}
-				factSet := make(map[string]bool, len(g.DomainFacts))
-				for _, f := range g.DomainFacts {
-					factSet[f.ID] = true
-				}
-				for _, fid := range checked {
-					if !factSet[fid] {
-						ctrl.mu.Unlock()
-						return extension.AgentToolResult{}, fmt.Errorf("domain fact %q is not recorded in spec_graph", fid)
-					}
-				}
-				fmt.Fprintf(&contextSummary, "Trigger: scope_boundary (checked Dom: %s)\nScenario: %s", strings.Join(checked, ", "), scenario)
-			default:
-				ctrl.mu.Unlock()
-				return extension.AgentToolResult{}, fmt.Errorf("invalid trigger_kind %q", trigger)
-			}
+			contextSummary, trigErr := ctrl.validateFormalTriggerLocked(trigger, checkID, input.DomainFactsChecked, scenario)
 			ctrl.mu.Unlock()
+			if trigErr != nil {
+				return extension.AgentToolResult{}, trigErr
+			}
 
 			ui := ctrl.uiContext(ctx)
 			if !isRealUI(ui) {
 				return extension.AgentToolResult{}, errors.New("no interactive UI is available for formal_clarify")
 			}
 
+			branchUI, canBranch := ui.(extension.BranchDiscussUIContext)
+			dialogOpts := append([]extension.AskQuestionOption(nil), opts...)
+			if canBranch {
+				dialogOpts = append(dialogOpts, extension.AskQuestionOption{
+					Label:       discussInBranchOptionLabel,
+					Description: "Open a /btw-style branch conversation to explore trade-offs, then summarize agreed requirements",
+				})
+			}
+
 			resp, askErr := askStructured(ctx, ui, extension.AskQuestionsRequest{
 				Title:   "Formal Design Decision",
-				Context: contextSummary.String(),
+				Context: contextSummary,
 				Questions: []extension.AskQuestionItem{{
 					ID:           "formal_decision",
 					Question:     question,
-					Options:      opts,
+					Options:      dialogOpts,
 					AllowWriteIn: true,
 				}},
 			})
@@ -456,8 +469,37 @@ func formalClarifyTool(pi extension.API) extension.ToolDefinition {
 				return textResult("User skipped formal_clarify question.", map[string]any{"skipped": true}), nil
 			}
 
+			viaBranch := false
+			branchTurns := 0
+			if canBranch && decision == discussInBranchOptionLabel {
+				var optBuf strings.Builder
+				optBuf.WriteString("Candidate options initially presented:\n")
+				for i, o := range opts {
+					fmt.Fprintf(&optBuf, "%d. %s", i+1, o.Label)
+					if o.Description != "" {
+						fmt.Fprintf(&optBuf, " — %s", o.Description)
+					}
+					optBuf.WriteString("\n")
+				}
+				bResp, bErr := branchUI.BranchDiscuss(ctx, extension.BranchDiscussRequest{
+					Title:          "Branch Discussion: Formal Design",
+					Topic:          question,
+					Context:        contextSummary,
+					InitialMessage: strings.TrimSpace(optBuf.String()),
+				})
+				if bErr != nil && !errors.Is(bErr, context.Canceled) {
+					return extension.AgentToolResult{}, bErr
+				}
+				if bResp.Cancelled || errors.Is(bErr, context.Canceled) || strings.TrimSpace(bResp.Summary) == "" {
+					return textResult("User cancelled branch discussion without locking a decision.", map[string]any{"cancelled": true, "viaBranchDiscuss": true}), nil
+				}
+				decision = strings.TrimSpace(bResp.Summary)
+				viaBranch = true
+				branchTurns = bResp.Turns
+			}
+
 			ctrl.mu.Lock()
-			g = ctrl.ensureFormalGraphLocked()
+			g := ctrl.ensureFormalGraphLocked()
 			rec := ClarificationRecord{
 				ID:                 fmt.Sprintf("CL-%d", len(g.Clarifications)+1),
 				TriggerKind:        trigger,
@@ -466,13 +508,133 @@ func formalClarifyTool(pi extension.API) extension.ToolDefinition {
 				Scenario:           scenario,
 				Question:           question,
 				Decision:           decision,
+				ViaBranchDiscuss:   viaBranch,
+				BranchTurns:        branchTurns,
 				RecordedAt:         time.Now().UTC(),
 			}
 			g.Clarifications = append(g.Clarifications, rec)
 			ctrl.persistFormalGraphLocked()
 			ctrl.mu.Unlock()
 
+			if viaBranch {
+				return textResult(fmt.Sprintf("Locked decision %s (from %d-turn branch discussion):\n%s\n\nUpdate the affected spec_graph node(s) and re-run smt_check.", rec.ID, rec.BranchTurns, rec.Decision), rec), nil
+			}
 			return textResult(fmt.Sprintf("Locked decision %s: %s\nUpdate the affected spec_graph node(s) and re-run smt_check.", rec.ID, rec.Decision), rec), nil
+		},
+	}
+}
+
+func formalDiscussTool(pi extension.API) extension.ToolDefinition {
+	return extension.ToolDefinition{
+		Name:          "formal_discuss",
+		Label:         "formal_discuss",
+		Description:   "Open a /btw-style read-only branch conversation with the user to openly explore an ambiguous design point during /formal-design (grounded in a recorded smt_check hit or checked domain_facts). When the user finishes, the branch conversation is summarized into concrete requirements, recorded as a locked decision on spec-graph.json, and returned as this tool's response.",
+		PromptSnippet: "Start a /btw-style branch conversation to openly explore an ambiguity with the user and return the summarized requirements.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"required": ["trigger_kind", "scenario", "topic"],
+			"properties": {
+				"trigger_kind": {
+					"type": "string",
+					"enum": ["smt_gap", "smt_ambiguity", "smt_conflict", "scope_boundary"]
+				},
+				"check_id": {
+					"type": "string",
+					"description": "Recorded smt_check ID that exposed the counterexample, conflict, or ambiguity (required for smt_* triggers)."
+				},
+				"domain_facts_checked": {
+					"type": "array",
+					"items": { "type": "string" },
+					"description": "DomainFact IDs already verified from the codebase (required for scope_boundary)."
+				},
+				"scenario": {
+					"type": "string",
+					"description": "Concrete distinguishing scenario or counterexample motivating this open discussion."
+				},
+				"topic": {
+					"type": "string",
+					"description": "The open design question or requirement boundary to discuss with the user."
+				},
+				"initial_message": {
+					"type": "string",
+					"description": "Optional concise framing (trade-offs, open dimensions) shown at the top of the branch discussion."
+				}
+			}
+		}`),
+		ExecutionMode: "sequential",
+		DefaultActive: new(false),
+		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			var input struct {
+				TriggerKind        string   `json:"trigger_kind"`
+				CheckID            string   `json:"check_id"`
+				DomainFactsChecked []string `json:"domain_facts_checked"`
+				Scenario           string   `json:"scenario"`
+				Topic              string   `json:"topic"`
+				InitialMessage     string   `json:"initial_message"`
+			}
+			if err := json.Unmarshal(args, &input); err != nil {
+				return extension.AgentToolResult{}, fmt.Errorf("invalid formal_discuss arguments: %w", err)
+			}
+			trigger := strings.ToLower(strings.TrimSpace(input.TriggerKind))
+			checkID := strings.TrimSpace(input.CheckID)
+			scenario := strings.TrimSpace(input.Scenario)
+			topic := strings.TrimSpace(input.Topic)
+			if scenario == "" || topic == "" {
+				return extension.AgentToolResult{}, errors.New("scenario and topic are required")
+			}
+
+			ctrl.mu.Lock()
+			contextSummary, trigErr := ctrl.validateFormalTriggerLocked(trigger, checkID, input.DomainFactsChecked, scenario)
+			ctrl.mu.Unlock()
+			if trigErr != nil {
+				return extension.AgentToolResult{}, trigErr
+			}
+
+			ui := ctrl.uiContext(ctx)
+			if !isRealUI(ui) {
+				return extension.AgentToolResult{}, errors.New("no interactive UI is available for formal_discuss")
+			}
+			branchUI, ok := ui.(extension.BranchDiscussUIContext)
+			if !ok {
+				return extension.AgentToolResult{}, errors.New("active UI does not support /btw-style branch discussions; use formal_clarify instead")
+			}
+
+			bResp, bErr := branchUI.BranchDiscuss(ctx, extension.BranchDiscussRequest{
+				Title:          "Branch Discussion: " + truncateText(topic, 48),
+				Topic:          topic,
+				Context:        contextSummary,
+				InitialMessage: strings.TrimSpace(input.InitialMessage),
+			})
+			if bErr != nil && !errors.Is(bErr, context.Canceled) {
+				return extension.AgentToolResult{}, bErr
+			}
+			if bResp.Cancelled || errors.Is(bErr, context.Canceled) || strings.TrimSpace(bResp.Summary) == "" {
+				return textResult("User cancelled formal_discuss without locking requirements.", map[string]any{"cancelled": true}), nil
+			}
+
+			ctrl.mu.Lock()
+			g := ctrl.ensureFormalGraphLocked()
+			rec := ClarificationRecord{
+				ID:                 fmt.Sprintf("CL-%d", len(g.Clarifications)+1),
+				TriggerKind:        trigger,
+				CheckID:            checkID,
+				DomainFactsChecked: normalizeStringSlice(input.DomainFactsChecked),
+				Scenario:           scenario,
+				Question:           topic,
+				Decision:           strings.TrimSpace(bResp.Summary),
+				ViaBranchDiscuss:   true,
+				BranchTurns:        bResp.Turns,
+				RecordedAt:         time.Now().UTC(),
+			}
+			g.Clarifications = append(g.Clarifications, rec)
+			ctrl.persistFormalGraphLocked()
+			ctrl.mu.Unlock()
+
+			return textResult(fmt.Sprintf("Locked requirements %s (summarized from %d-turn branch discussion):\n%s\n\nUpdate the affected spec_graph node(s) and re-run smt_check.", rec.ID, rec.BranchTurns, rec.Decision), rec), nil
 		},
 	}
 }
@@ -572,7 +734,11 @@ func formalRoundtripTool(pi extension.API) extension.ToolDefinition {
 				}
 				prompt.WriteString("\nSMT-LIB 2 Specification:\n```smt2\n")
 				prompt.WriteString(strings.Join(freshScripts, "\n\n"))
-				prompt.WriteString("\n```\n\nOutput:\n1. Concise plain-English restatement of EVERY rule and exception actually encoded.\n2. 3 to 5 concrete input -> expected outcome boundary scenarios (including denied/error cases).\n3. Explicitly note any implicit exclusions or edge cases where the formula is silent or overly permissive.")
+				prompt.WriteString("\n```\n\nOutput a SHORT, scannable plain-English review for a human product/engineering reviewer (not a logic textbook):\n" +
+					"- Write in everyday product/domain language (e.g., \"a PR check cannot succeed if final evidence is incomplete\"). Avoid raw SMT/solver jargon (`sat`, `unsat`, `->`, `contradiction`) and avoid repeating camelCase SMT variable names unless briefly mapping them to real system behavior.\n" +
+					"- Section 1 (Rules): 3-6 short bullet points stating what the spec enforces.\n" +
+					"- Section 2 (Concrete Examples): 3-5 brief \"When X -> Outcome Y\" examples covering allowed and denied cases.\n" +
+					"- Section 3 (Not Enforced Here): 2-4 concise bullets noting what is left unconstrained or outside this formal check.")
 
 				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:      "research",
@@ -670,6 +836,18 @@ func formalRoundtripTool(pi extension.API) extension.ToolDefinition {
 				if !isRealUI(ui) {
 					return extension.AgentToolResult{}, errors.New("no interactive UI is available for formal_roundtrip sign_off")
 				}
+				branchUI, canBranch := ui.(extension.BranchDiscussUIContext)
+				signOffOpts := []extension.AskQuestionOption{
+					{Label: "Approve spec scenarios", Description: "Mark this formal leaf signed off", Recommended: true},
+					{Label: "Needs revision", Description: "Reject and specify missing or altered constraints"},
+				}
+				if canBranch {
+					signOffOpts = append(signOffOpts, extension.AskQuestionOption{
+						Label:       discussInBranchOptionLabel,
+						Description: "Open a /btw-style branch conversation to unpack terms or explore changes before signing off",
+					})
+				}
+
 				resp, askErr := askStructured(ctx, ui, extension.AskQuestionsRequest{
 					Title:   fmt.Sprintf("Spec Roundtrip Sign-Off: %s (%s)", node.ID, node.Title),
 					Context: node.Roundtrip.BacktranslationText,
@@ -677,10 +855,7 @@ func formalRoundtripTool(pi extension.API) extension.ToolDefinition {
 						ID:           "roundtrip_signoff",
 						Question:     "Do these back-translated rules and scenarios faithfully capture your intent (no missing edge cases or dropped constraints)?",
 						AllowWriteIn: true,
-						Options: []extension.AskQuestionOption{
-							{Label: "Approve spec scenarios", Description: "Mark this formal leaf signed off", Recommended: true},
-							{Label: "Needs revision", Description: "Reject and specify missing or altered constraints"},
-						},
+						Options:      signOffOpts,
 					}},
 				})
 				if askErr != nil && !errors.Is(askErr, context.Canceled) {
@@ -690,8 +865,77 @@ func formalRoundtripTool(pi extension.API) extension.ToolDefinition {
 					return textResult("User cancelled spec roundtrip sign-off.", map[string]any{"signedOff": false, "cancelled": true}), nil
 				}
 				ans := resp.Answers[0]
-				approved := !ans.Skipped && strings.TrimSpace(ans.WriteIn) == "" && len(ans.Selected) > 0 && ans.Selected[0] == "Approve spec scenarios"
+				selected := ""
+				if len(ans.Selected) > 0 {
+					selected = ans.Selected[0]
+				}
 				feedback := strings.TrimSpace(ans.WriteIn)
+				approved := !ans.Skipped && feedback == "" && selected == "Approve spec scenarios"
+				viaBranch := false
+
+				if canBranch && feedback == "" && selected == discussInBranchOptionLabel {
+					var ctxBuf strings.Builder
+					fmt.Fprintf(&ctxBuf, "Formal Leaf: %s — %s\n", node.ID, node.Title)
+					if len(node.Assumptions) > 0 {
+						ctxBuf.WriteString("\nAssumptions:\n")
+						for _, a := range node.Assumptions {
+							fmt.Fprintf(&ctxBuf, "- %s\n", a)
+						}
+					}
+					if len(node.Guarantees) > 0 {
+						ctxBuf.WriteString("\nGuarantees:\n")
+						for _, gr := range node.Guarantees {
+							fmt.Fprintf(&ctxBuf, "- %s\n", gr)
+						}
+					}
+					fmt.Fprintf(&ctxBuf, "\nBack-Translated Spec Review:\n%s\n", node.Roundtrip.BacktranslationText)
+
+					bResp, bErr := branchUI.BranchDiscuss(ctx, extension.BranchDiscussRequest{
+						Title:          fmt.Sprintf("Discuss Spec: %s", node.ID),
+						Topic:          fmt.Sprintf("Review formal leaf %s (%s) before sign-off", node.ID, node.Title),
+						Context:        strings.TrimSpace(ctxBuf.String()),
+						InitialMessage: "Ask about any term, edge case, or missing requirement. Type /done when ready to summarize and decide whether to approve or revise.",
+					})
+					if bErr != nil && !errors.Is(bErr, context.Canceled) {
+						return extension.AgentToolResult{}, bErr
+					}
+					if bResp.Cancelled || errors.Is(bErr, context.Canceled) || strings.TrimSpace(bResp.Summary) == "" {
+						return textResult("User cancelled spec sign-off branch discussion.", map[string]any{"signedOff": false, "cancelled": true, "viaBranchDiscuss": true}), nil
+					}
+
+					viaBranch = true
+					summary := strings.TrimSpace(bResp.Summary)
+					followResp, followErr := askStructured(ctx, ui, extension.AskQuestionsRequest{
+						Title:   fmt.Sprintf("Finalize Sign-Off: %s (%s)", node.ID, node.Title),
+						Context: "Branch discussion summary:\n" + summary,
+						Questions: []extension.AskQuestionItem{{
+							ID:           "roundtrip_signoff_after_discuss",
+							Question:     "After this discussion, should this formal leaf be approved as-is or revised with the summary above?",
+							AllowWriteIn: true,
+							Options: []extension.AskQuestionOption{
+								{Label: "Apply revisions from discussion", Description: "Reject current spec and update it with the summarized changes", Recommended: true},
+								{Label: "Approve spec scenarios", Description: "Current spec is faithful; mark this formal leaf signed off"},
+							},
+						}},
+					})
+					if followErr != nil && !errors.Is(followErr, context.Canceled) {
+						return extension.AgentToolResult{}, followErr
+					}
+					if followResp.Cancelled || errors.Is(followErr, context.Canceled) || len(followResp.Answers) == 0 {
+						return textResult("User cancelled spec roundtrip sign-off after branch discussion.", map[string]any{"signedOff": false, "cancelled": true, "viaBranchDiscuss": true}), nil
+					}
+					fAns := followResp.Answers[0]
+					fWriteIn := strings.TrimSpace(fAns.WriteIn)
+					fSel := ""
+					if len(fAns.Selected) > 0 {
+						fSel = fAns.Selected[0]
+					}
+					approved = !fAns.Skipped && fWriteIn == "" && fSel == "Approve spec scenarios"
+					feedback = summary
+					if fWriteIn != "" {
+						feedback = summary + "\nAdditional note: " + fWriteIn
+					}
+				}
 
 				ctrl.mu.Lock()
 				g = ctrl.ensureFormalGraphLocked()
@@ -704,12 +948,12 @@ func formalRoundtripTool(pi extension.API) extension.ToolDefinition {
 				ctrl.mu.Unlock()
 
 				if approved {
-					return textResult(fmt.Sprintf("User signed off on formal leaf %q (%s).", node.ID, node.Title), map[string]any{"signedOff": true, "nodeId": node.ID}), nil
+					return textResult(fmt.Sprintf("User signed off on formal leaf %q (%s).", node.ID, node.Title), map[string]any{"signedOff": true, "nodeId": node.ID, "viaBranchDiscuss": viaBranch}), nil
 				}
 				if feedback == "" {
 					feedback = "User requested revisions to the formal specification."
 				}
-				return textResult(fmt.Sprintf("Spec sign-off REJECTED for %q: %s\nUpdate the node via spec_graph, re-verify via smt_check, and re-run formal_roundtrip.", node.ID, feedback), map[string]any{"signedOff": false, "feedback": feedback}), nil
+				return textResult(fmt.Sprintf("Spec sign-off REJECTED for %q: %s\nUpdate the node via spec_graph, re-verify via smt_check, and re-run formal_roundtrip.", node.ID, feedback), map[string]any{"signedOff": false, "feedback": feedback, "viaBranchDiscuss": viaBranch}), nil
 
 			default:
 				return extension.AgentToolResult{}, fmt.Errorf("unknown formal_roundtrip action %q", action)

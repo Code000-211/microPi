@@ -457,7 +457,7 @@ func modeDisablesUpdateSteps(mode string) bool {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve"}
+var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -482,6 +482,7 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["spec_graph"] = true
 		want["smt_check"] = true
 		want["formal_clarify"] = true
+		want["formal_discuss"] = true
 		want["formal_roundtrip"] = true
 	case "verify":
 		// µPi: roundtrip verification tools are injected ONLY while /verify is active.

@@ -101,6 +101,8 @@ type ClarificationRecord struct {
 	Scenario           string    `json:"scenario"`
 	Question           string    `json:"question"`
 	Decision           string    `json:"decision"`
+	ViaBranchDiscuss   bool      `json:"viaBranchDiscuss,omitempty"`
+	BranchTurns        int       `json:"branchTurns,omitempty"`
 	RecordedAt         time.Time `json:"recordedAt"`
 }
 

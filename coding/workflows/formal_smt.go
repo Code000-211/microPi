@@ -380,7 +380,7 @@ func formalClarifyTool(pi extension.API) extension.ToolDefinition {
 					"type": "string",
 					"description": "Concrete distinguishing trace showing how the candidate interpretations differ on an explicit input/state."
 				},
-				"question": { "type": "string", "description": "One crisp decision question." },
+				"question": { "type": "string", "description": "One crisp product-behavior decision question in user/domain terms — ask what the feature should do or guarantee, never how to organize, slice, or phase the implementation work." },
 				"options": {
 					"type": "array",
 					"minItems": 2,

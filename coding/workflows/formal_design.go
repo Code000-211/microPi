@@ -47,7 +47,7 @@ func buildFormalDesignPrompt(peers int) string {
 	b.WriteString("\n- For every formal leaf, run smt_check (conflict, invariant, and VERIMED multi-interpretation ambiguity checks).")
 	b.WriteString("\n- For every composite node with formal children, prove KAOS refinement (Dom ∧ ∧G_children ⇒ G_parent) via smt_check(check_kind: \"refinement\", expect: \"unsat\").")
 	b.WriteString("\n- For every sibling edge between formal nodes, prove Assume-Guarantee compatibility (G_from ⇒ A_to) via smt_check(check_kind: \"compatibility\", expect: \"unsat\").")
-	b.WriteString("\n- Do NOT ask trivia questions. Raw ask_question is blocked. Call formal_clarify ONLY for concrete distinguishing scenarios backed by a recorded smt_check hit or checked DomainFacts.")
+	b.WriteString("\n- Do NOT ask trivia questions. Raw ask_question is blocked. Call formal_clarify ONLY for concrete distinguishing scenarios backed by a recorded smt_check hit or checked DomainFacts. Phrase questions in plain product-behavior terms (what the system should guarantee), not planning jargon like 'vertical slices' or work breakdown.")
 
 	b.WriteString("\n\nPhase 3 — Context-Isolated Spec Roundtrip:")
 	b.WriteString("\n- For EVERY formal leaf, run the full formal_roundtrip sequence:")

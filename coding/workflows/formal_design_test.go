@@ -3,6 +3,7 @@ package workflows
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -87,7 +88,7 @@ func TestFormalDesignAndVerifyToolsAreModeGated(t *testing.T) {
 		t.Fatalf("Factory: %v", err)
 	}
 
-	modeOnly := []string{"spec_graph", "smt_check", "formal_clarify", "formal_roundtrip", "verify_roundtrip"}
+	modeOnly := []string{"spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip", "verify_roundtrip"}
 	for _, name := range modeOnly {
 		found := false
 		for _, def := range pi.RegisterToolCalls {
@@ -121,7 +122,7 @@ func TestFormalDesignAndVerifyToolsAreModeGated(t *testing.T) {
 
 	ctrl.startFormalDesign("Design auth state machine", 2)
 	active = ctrl.pi.GetActiveTools()
-	for _, want := range []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_roundtrip"} {
+	for _, want := range []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip"} {
 		if !slices.Contains(active, want) {
 			t.Fatalf("tool %q should be active in /formal-design; active=%v", want, active)
 		}
@@ -145,7 +146,7 @@ func TestFormalDesignAndVerifyToolsAreModeGated(t *testing.T) {
 			t.Fatalf("tool %q should be active in /verify; active=%v", want, active)
 		}
 	}
-	for _, unwanted := range []string{"formal_clarify", "formal_roundtrip"} {
+	for _, unwanted := range []string{"formal_clarify", "formal_discuss", "formal_roundtrip"} {
 		if slices.Contains(active, unwanted) {
 			t.Fatalf("tool %q should not be active in /verify", unwanted)
 		}
@@ -505,5 +506,212 @@ func TestFormalDesignApprovalGateAndAutoVerify(t *testing.T) {
 	}
 	if snap := ctrl.Snapshot(); snap.ActiveMode != "" {
 		t.Fatalf("ActiveMode after verify complete = %q, want empty", snap.ActiveMode)
+	}
+}
+
+type fakeBranchAskUI struct {
+	*fakeAskUI
+	branchFn func(req extension.BranchDiscussRequest) extension.BranchDiscussResponse
+}
+
+func (f *fakeBranchAskUI) BranchDiscuss(_ context.Context, req extension.BranchDiscussRequest) (extension.BranchDiscussResponse, error) {
+	if f.branchFn != nil {
+		return f.branchFn(req), nil
+	}
+	return extension.BranchDiscussResponse{Cancelled: true}, nil
+}
+
+// TestFormalDiscussAndClarifyBranchEscalation guards both ways of exploring an ambiguity in a
+// /btw-style branch conversation: direct formal_discuss invocation and escalating out of formal_clarify.
+func TestFormalDiscussAndClarifyBranchEscalation(t *testing.T) {
+	pi := extensiontest.NewFake()
+	var gotBranchReqs []extension.BranchDiscussRequest
+	var sawDiscussOption bool
+
+	baseUI := newFakeAskUI()
+	baseUI.askFn = func(req extension.AskQuestionsRequest) extension.AskQuestionsResponse {
+		for _, opt := range req.Questions[0].Options {
+			if opt.Label == discussInBranchOptionLabel {
+				sawDiscussOption = true
+			}
+		}
+		return extension.AskQuestionsResponse{
+			Answers: []extension.AskQuestionAnswer{{
+				ID:       req.Questions[0].ID,
+				Selected: []string{discussInBranchOptionLabel},
+			}},
+		}
+	}
+	ui := &fakeBranchAskUI{
+		fakeAskUI: baseUI,
+		branchFn: func(req extension.BranchDiscussRequest) extension.BranchDiscussResponse {
+			gotBranchReqs = append(gotBranchReqs, req)
+			return extension.BranchDiscussResponse{
+				Turns:   2,
+				Summary: "- Built-in drafts return 403 built_in_read_only and create no run.\n- Published built-in versions remain evaluable.",
+			}
+		},
+	}
+
+	sess, svcs := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, ui, nil)
+	installFakeZ3(t, filepath.Join(svcs.AgentDir(), "bin"))
+
+	ctrl := forSession(sess, pi)
+	defer releaseSession(sess)
+	ctrl.rememberUI(ui)
+	ctrl.startFormalDesign("Checklist policy", 1)
+
+	ctx := sessionTestCtx(sess)
+	sgTool := specGraphTool(pi)
+	smtTool := smtCheckTool(pi)
+	discussTool := formalDiscussTool(pi)
+	clarifyTool := formalClarifyTool(pi)
+
+	if _, err := sgTool.Execute(ctx, "1", json.RawMessage(`{"action":"set_domain_facts","domain_facts":[{"id":"D1","summary":"Built-in checklists have no org draft","anchor":"workflow.ts:10"}]}`), nil); err != nil {
+		t.Fatalf("set_domain_facts: %v", err)
+	}
+	if _, err := sgTool.Execute(ctx, "2", json.RawMessage(`{"action":"upsert_node","node":{"id":"F1","title":"Built-in policy","kind":"formal","guarantees":["Built-in drafts rejected"]}}`), nil); err != nil {
+		t.Fatalf("upsert_node: %v", err)
+	}
+	if _, err := smtTool.Execute(ctx, "3", json.RawMessage(`{"id":"chk-sat","node_id":"F1","check_kind":"ambiguity","expect":"unsat","smt2":"; FORCE_SAT\n(check-sat)\n(get-model)"}`), nil); err != nil {
+		t.Fatalf("smt_check sat: %v", err)
+	}
+
+	// 1. Direct formal_discuss rejects missing check_id, accepts SAT check, and records summary.
+	if _, err := discussTool.Execute(ctx, "4", json.RawMessage(`{"trigger_kind":"smt_ambiguity","scenario":"s","topic":"t"}`), nil); err == nil {
+		t.Fatal("expected formal_discuss to reject missing check_id for smt_ambiguity")
+	}
+	res1, err := discussTool.Execute(ctx, "5", json.RawMessage(`{"trigger_kind":"smt_ambiguity","check_id":"chk-sat","scenario":"Admin targets built-in draft","topic":"Define built-in draft evaluation policy","initial_message":"Option A: 403, Option B: clone draft"}`), nil)
+	if err != nil {
+		t.Fatalf("formal_discuss failed: %v", err)
+	}
+	rec1, ok := res1.Details.(ClarificationRecord)
+	if !ok || !rec1.ViaBranchDiscuss || rec1.BranchTurns != 2 || !strings.Contains(rec1.Decision, "403") {
+		t.Fatalf("unexpected formal_discuss record: %+v", res1.Details)
+	}
+
+	// 2. formal_clarify offers "Discuss in branch conversation" and escalates into BranchDiscuss.
+	res2, err := clarifyTool.Execute(ctx, "6", json.RawMessage(`{"trigger_kind":"smt_ambiguity","check_id":"chk-sat","scenario":"Admin targets built-in draft","question":"How should built-in drafts behave?","options":[{"label":"Return 403"},{"label":"Allow"}]}`), nil)
+	if err != nil {
+		t.Fatalf("formal_clarify branch escalation failed: %v", err)
+	}
+	if !sawDiscussOption {
+		t.Fatal("expected formal_clarify to include 'Discuss in branch conversation' option when BranchDiscussUIContext is available")
+	}
+	rec2, ok := res2.Details.(ClarificationRecord)
+	if !ok || !rec2.ViaBranchDiscuss || !strings.Contains(rec2.Decision, "built_in_read_only") {
+		t.Fatalf("unexpected formal_clarify escalated record: %+v", res2.Details)
+	}
+	if len(gotBranchReqs) != 2 {
+		t.Fatalf("BranchDiscuss invocations = %d, want 2", len(gotBranchReqs))
+	}
+}
+
+// TestFormalRoundtripSignOffBranchDiscussion guards that formal_roundtrip(sign_off)
+// offers "Discuss in branch conversation" and supports both revising with the discussion
+// summary and approving after discussion.
+func TestFormalRoundtripSignOffBranchDiscussion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell fake z3 helper")
+	}
+	pi := extensiontest.NewFake()
+	askCalls := 0
+	var sawSignOffDiscuss bool
+	followChoice := "Apply revisions from discussion"
+
+	baseUI := newFakeAskUI()
+	baseUI.askFn = func(req extension.AskQuestionsRequest) extension.AskQuestionsResponse {
+		askCalls++
+		q := req.Questions[0]
+		if q.ID == "roundtrip_signoff" {
+			for _, opt := range q.Options {
+				if opt.Label == discussInBranchOptionLabel {
+					sawSignOffDiscuss = true
+				}
+			}
+			return extension.AskQuestionsResponse{
+				Answers: []extension.AskQuestionAnswer{{
+					ID:       q.ID,
+					Selected: []string{discussInBranchOptionLabel},
+				}},
+			}
+		}
+		return extension.AskQuestionsResponse{
+			Answers: []extension.AskQuestionAnswer{{
+				ID:       q.ID,
+				Selected: []string{followChoice},
+			}},
+		}
+	}
+	ui := &fakeBranchAskUI{
+		fakeAskUI: baseUI,
+		branchFn: func(_ extension.BranchDiscussRequest) extension.BranchDiscussResponse {
+			return extension.BranchDiscussResponse{
+				Turns:   2,
+				Summary: "Equate incompleteFinalEvidence with (not finalEvidenceComplete) and include PR head SHA.",
+			}
+		},
+	}
+
+	sess, svcs := newWorkflowTestSession(t, func(transcript ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		if promptContains(transcript, "BLIND BACK-TRANSLATION") {
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "Rules:\n- PR check cannot succeed if evidence is incomplete."}}
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, ui, nil)
+	installFakeZ3(t, filepath.Join(svcs.AgentDir(), "bin"))
+	_ = subagents.ForSession(sess)
+	defer subagents.ReleaseSession(sess)
+
+	ctrl := forSession(sess, pi)
+	defer releaseSession(sess)
+	ctrl.rememberUI(ui)
+	ctrl.startFormalDesign("PR evidence completeness", 1)
+
+	ctx := sessionTestCtx(sess)
+	sgTool := specGraphTool(pi)
+	smtTool := smtCheckTool(pi)
+	rtTool := formalRoundtripTool(pi)
+
+	if _, err := sgTool.Execute(ctx, "1", json.RawMessage(`{"action":"upsert_node","node":{"id":"F-EVIDENCE","title":"PR evidence","kind":"formal","guarantees":["Complete evidence required"]}}`), nil); err != nil {
+		t.Fatalf("upsert_node: %v", err)
+	}
+	if _, err := smtTool.Execute(ctx, "2", json.RawMessage(`{"id":"chk-ev","node_id":"F-EVIDENCE","check_kind":"invariant","smt2":"(assert false)\n(check-sat)"}`), nil); err != nil {
+		t.Fatalf("smt_check: %v", err)
+	}
+	if _, err := rtTool.Execute(ctx, "3", json.RawMessage(`{"action":"backtranslate","node_id":"F-EVIDENCE"}`), nil); err != nil {
+		t.Fatalf("backtranslate: %v", err)
+	}
+	if _, err := rtTool.Execute(ctx, "4", json.RawMessage(`{"action":"check_equivalence","node_id":"F-EVIDENCE","reformalized_equiv_smt2":"(assert false)\n(check-sat)"}`), nil); err != nil {
+		t.Fatalf("check_equivalence: %v", err)
+	}
+
+	// Path 1: Discuss -> Apply revisions from discussion (marks UserSignedOff=false with summary as feedback).
+	resRev, err := rtTool.Execute(ctx, "5", json.RawMessage(`{"action":"sign_off","node_id":"F-EVIDENCE"}`), nil)
+	if err != nil {
+		t.Fatalf("sign_off revise path: %v", err)
+	}
+	if !sawSignOffDiscuss {
+		t.Fatal("expected sign_off dialog to offer 'Discuss in branch conversation'")
+	}
+	revDetails, ok := resRev.Details.(map[string]any)
+	if !ok || revDetails["signedOff"] != false || revDetails["viaBranchDiscuss"] != true || !strings.Contains(revDetails["feedback"].(string), "PR head SHA") {
+		t.Fatalf("unexpected sign_off revision details: %+v", resRev.Details)
+	}
+
+	// Path 2: Discuss -> Approve spec scenarios (marks UserSignedOff=true).
+	followChoice = "Approve spec scenarios"
+	resApprove, err := rtTool.Execute(ctx, "6", json.RawMessage(`{"action":"sign_off","node_id":"F-EVIDENCE"}`), nil)
+	if err != nil {
+		t.Fatalf("sign_off approve path: %v", err)
+	}
+	appDetails, ok := resApprove.Details.(map[string]any)
+	if !ok || appDetails["signedOff"] != true || appDetails["viaBranchDiscuss"] != true {
+		t.Fatalf("unexpected sign_off approve details: %+v", resApprove.Details)
+	}
+	if askCalls != 4 {
+		t.Fatalf("askCalls = %d, want 4 (2 sign-offs + 2 post-discussion confirmations)", askCalls)
 	}
 }

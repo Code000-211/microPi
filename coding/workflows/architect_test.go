@@ -110,4 +110,24 @@ func TestArchitectModeReadOnlyGuardPromptAndLifecycle(t *testing.T) {
 	if len(notices) == 0 || !strings.Contains(notices[len(notices)-1], "Exited /architect mode.") {
 		t.Fatalf("expected exit notice, got %v", notices)
 	}
+
+	// Starting /architect with a new task clears any stale session plan so approval
+	// does not fire prematurely for an earlier plan's steps.
+	ctrl.mu.Lock()
+	ctrl.plan = &coding.PlanSnapshot{
+		Title:    "Old Plan",
+		Markdown: "# Old Plan",
+		Steps:    []coding.PlanStepSnapshot{{Step: 1, Text: "old step"}},
+	}
+	ctrl.persistPlanLocked()
+	ctrl.mu.Unlock()
+
+	ctrl.startArchitect("New Feature", 2, false)
+	snap := ctrl.Snapshot()
+	if snap.Plan == nil || snap.Plan.Title != "New Feature" || snap.Plan.Markdown != "" || len(snap.Plan.Steps) != 0 {
+		t.Fatalf("expected new /architect task to clear stale plan, got %+v", snap.Plan)
+	}
+	if ctxMsg := ctrl.architectContextMessage(); !strings.Contains(ctxMsg, "Shared contracts") {
+		t.Fatalf("expected Shared contracts guidance in architect prompt, got:\n%s", ctxMsg)
+	}
 }

@@ -40,6 +40,7 @@ func buildArchitectReadOnlyPrompt(peers int, fast bool) string {
 	b.WriteString("\n  * Locked Decisions: summarize every decision settled in Phase 2 with brief rationale.")
 	b.WriteString("\n  * Eliminate waste: include an explicit \"Out of Scope / Waste\" section listing what NOT to build or refactor.")
 	b.WriteString("\n  * Small vertical slices: break work into small, independently verifiable slices with explicit file ownership per slice so parallel workers do not collide.")
+	b.WriteString("\n  * Shared contracts: list any shared types, interfaces, or signatures across slices so downstream /teamwork or /swarm workers can publish and honor them via board_post.")
 	b.WriteString("\n  * Build quality in: specify concrete verification commands/tests per slice.")
 	b.WriteString("\n  * Defer irreversible commitments until facts are verified from the codebase.")
 	b.WriteString("\n- Call plan_update with a clear title, full Markdown plan, and concrete ordered implementation steps.")
@@ -103,8 +104,12 @@ func (c *Controller) startArchitect(task string, peers int, fast bool) {
 	c.plan.Active = true
 	c.plan.Executing = false
 	c.plan.AwaitApprove = false
-	if task != "" && c.plan.Title == "" {
+	if task != "" {
+		// Starting /architect with a new task clears any previous session plan so
+		// onPlanAgentSettled does not prematurely prompt approval for stale steps.
 		c.plan.Title = task
+		c.plan.Markdown = ""
+		c.plan.Steps = nil
 	}
 	c.persistPlanLocked()
 	c.mu.Unlock()

@@ -444,7 +444,7 @@ func modeDisablesUpdateSteps(mode string) bool {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes"}
+var modeGatedWorkflowTools = []string{"plan_update", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -457,6 +457,9 @@ func (c *Controller) syncActiveWorkflowTools() {
 	c.mu.Unlock()
 
 	want := map[string]bool{}
+	if c.config().Tournament.Enabled && (mode == "" || mode == "goal" || mode == "swarm") {
+		want["tournament_solve"] = true
+	}
 	switch mode {
 	case "plan", "architect":
 		want["plan_update"] = true

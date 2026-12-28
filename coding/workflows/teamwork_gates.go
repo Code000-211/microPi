@@ -451,6 +451,11 @@ func (c *Controller) makeTeamVictoryAuditTool() extension.ToolDefinition {
 					fmt.Fprintf(&prompt, "- %s\n", cmd)
 				}
 			}
+			if c.config().RetraceAuditEnabled() && c.sess != nil {
+				if retraceSummary := runRetraceBlindDiffSummary(ctx, mgr, c.sess.CWD()); retraceSummary != "" {
+					fmt.Fprintf(&prompt, "\nRETRACE Blind Backward Diff Reconstruction (produced without seeing the original objective — reconcile against the true objective to catch confirmation bias or hidden drift):\n%s\n", retraceSummary)
+				}
+			}
 			prompt.WriteString(`
 Audit phases:
 - Phase A (Scope & Completeness): Compare every deliverable against ORIGINAL_REQUEST.md and the immutable Original Objective. Reject if any requested part was dropped or deferred.

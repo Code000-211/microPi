@@ -729,8 +729,9 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 		if priorWTBranch != "" || priorWTPath != "" {
 			workerPrompt += fmt.Sprintf("\n\nNote: a previous paused attempt for this unit preserved worktree %q (branch %q). Inspect it and carry over any useful changes.", priorWTPath, priorWTBranch)
 		}
+		workerPrompt += "\n\nShared swarm board coordination (board_read / board_post): before changing shared types, interfaces, or signatures that other units may rely on, post a brief 1-2 line contract via board_post; check board_read before editing shared interfaces or finalizing. Skip board posts if your slice is completely self-contained."
 		if sharedBoardCtx != "" {
-			workerPrompt += "\n\nPeer notes from the shared swarm board (you may also use board_read / board_post to coordinate):\n" + sharedBoardCtx
+			workerPrompt += "\nCurrent peer notes:\n" + sharedBoardCtx
 		}
 		res, err := mgr.Invoke(ctx, subagents.InvokeSpec{
 			TypeName:     typeName,
@@ -1191,6 +1192,11 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					fmt.Fprintf(&auditPrompt, "\nShared Agent Board Notes:\n%s\n", bctx)
 				}
 				fmt.Fprintf(&auditPrompt, "\nProposed Final Synthesis:\n%s\n\n", synthText)
+				if ctrl.config().RetraceAuditEnabled() && ctrl.sess != nil {
+					if retraceSummary := runRetraceBlindDiffSummary(ctx, mgr, ctrl.sess.CWD()); retraceSummary != "" {
+						fmt.Fprintf(&auditPrompt, "RETRACE Blind Backward Diff Reconstruction (computed from the diff alone without seeing the objective — reconcile against the Original Objective):\n%s\n\n", retraceSummary)
+					}
+				}
 				auditPrompt.WriteString("Check whether EVERY requirement of the Original Objective is genuinely satisfied and verified (not deferred or narrowed). Finish by calling the verdict tool: decision \"fail\" with every concrete gap in the summary, or \"pass\" with the evidence per requirement.")
 
 				ares, aErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{

@@ -1302,6 +1302,25 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			"Allow /teamwork orchestrator to auto squash-merge verified worker worktrees.",
 			true, "workflows", "teamwork", "autoSquashMerge",
 		),
+		extraBoolItem(
+			"wf-retrace-audit", 3,
+			"RETRACE blind-diff audit", "workflows.retraceAudit",
+			"Run blind backward diff reconstruction (without seeing the task) before auditor reconciliation to break confirmation bias.",
+			true, "workflows", "retraceAudit",
+		),
+		extraBoolItem(
+			"wf-tournament-enabled", 3,
+			"Tournament Best-of-N (opt-in)", "workflows.tournament.enabled",
+			"Expose tournament_solve to /teamwork orchestrators & root for hard bugs (spawns N parallel forked worktrees, filters by tests, synthesizes/picks cleanest verified patch).",
+			false, "workflows", "tournament", "enabled",
+		),
+		extraIntChoiceItem(
+			"wf-tournament-candidates", 3,
+			"Tournament candidates (N)", "workflows.tournament.candidates",
+			"Maximum parallel forked worktree candidates per tournament_solve call (2..5).",
+			3, []string{"2", "3", "4", "5"},
+			"workflows", "tournament", "candidates",
+		),
 		{
 			ID:           "checks-enabled",
 			Category:     3,

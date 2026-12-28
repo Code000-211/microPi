@@ -689,6 +689,11 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				} else {
 					vp.WriteString("Verification commands: NONE registered — you MUST independently run relevant build/test/lint checks and inspect git status/diff and modified files to verify every requirement.\n")
 				}
+				if ctrl.config().RetraceAuditEnabled() && ctrl.sess != nil {
+					if retraceSummary := runRetraceBlindDiffSummary(ctx, mgr, ctrl.sess.CWD()); retraceSummary != "" {
+						fmt.Fprintf(&vp, "\nRETRACE Blind Backward Diff Reconstruction (computed from the diff alone without seeing the user request — reconcile against the Original User Request to catch confirmation bias or drift):\n%s\n", retraceSummary)
+					}
+				}
 				vp.WriteString("Audit checklist (FAIL on ANY violation):\n1. Compare the workspace directly against EVERY requirement in the Original User Request (not just the agent's self-written criteria).\n2. Inspect git status, git diff, and modified/created files without editing source files.\n3. Check for shortcuts, stubs, TODO/FIXME placeholders, skipped/weakened tests, or scope shrinkage.\n4. If the claimed summary admits partial completion, deferred work, 'next steps', or 'follow-up' items that belong to the Original User Request, you MUST record decision \"fail\".\nFinish by calling the verdict tool: decision \"fail\" with every blocking finding in the summary, or \"pass\" with concrete evidence per requirement.")
 
 				res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{

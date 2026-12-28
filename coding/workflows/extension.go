@@ -40,6 +40,7 @@ func Factory() extension.ExtensionFactory {
 				return extension.BeforeAgentStartEventResult{}, nil
 			}
 			ctrl.uiContext(ctx)
+			ctrl.syncActiveWorkflowTools()
 			var parts []string
 			ctrl.mu.Lock()
 			mode := ctrl.activeMode
@@ -211,6 +212,7 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(logExperimentTool(pi))
 		pi.RegisterTool(escalateTool(pi))
 		pi.RegisterTool(updateNotesTool(pi))
+		pi.RegisterTool(tournamentSolveRootTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)

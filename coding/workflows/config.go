@@ -24,6 +24,12 @@ const (
 	DefaultSwarmMaxConcurrent = 8
 	// DefaultSwarmMaxRetries caps automatic retries for failed /swarm work units.
 	DefaultSwarmMaxRetries = 1
+	// DefaultTournamentCandidates is the default parallel candidate count for opt-in tournament_solve.
+	DefaultTournamentCandidates = 3
+	// MinTournamentCandidates is the minimum parallel candidates for tournament_solve.
+	MinTournamentCandidates = 2
+	// MaxTournamentCandidates is the hard upper cap on parallel candidates for tournament_solve.
+	MaxTournamentCandidates = 5
 )
 
 // GoalConfig configures /goal autonomous loop guardrails.
@@ -96,6 +102,23 @@ type HydraConfig struct {
 	DefaultPeers int `json:"defaultPeers,omitempty"`
 }
 
+// TournamentConfig configures opt-in forked Best-of-N + RETRACE tournament solving.
+type TournamentConfig struct {
+	Enabled    bool `json:"enabled,omitempty"`
+	Candidates int  `json:"candidates,omitempty"`
+}
+
+// EffectiveCandidates returns the bounded candidate count in [MinTournamentCandidates, MaxTournamentCandidates].
+func (t TournamentConfig) EffectiveCandidates() int {
+	if t.Candidates < MinTournamentCandidates {
+		return DefaultTournamentCandidates
+	}
+	if t.Candidates > MaxTournamentCandidates {
+		return MaxTournamentCandidates
+	}
+	return t.Candidates
+}
+
 // Config holds user/project settings under the top-level "workflows" key in settings.json.
 type Config struct {
 	Goal         GoalConfig         `json:"goal,omitempty"`
@@ -103,6 +126,16 @@ type Config struct {
 	Teamwork     TeamworkConfig     `json:"teamwork,omitempty"`
 	Swarm        SwarmConfig        `json:"swarm,omitempty"`
 	Hydra        HydraConfig        `json:"hydra,omitempty"`
+	RetraceAudit *bool              `json:"retraceAudit,omitempty"`
+	Tournament   TournamentConfig   `json:"tournament,omitempty"`
+}
+
+// RetraceAuditEnabled reports whether auditors run RETRACE blind-backward diff reconstruction (default true).
+func (c Config) RetraceAuditEnabled() bool {
+	if c.RetraceAudit == nil {
+		return true
+	}
+	return *c.RetraceAudit
 }
 
 // DefaultConfig returns the default workflow settings.
@@ -120,6 +153,10 @@ func DefaultConfig() Config {
 		Swarm: SwarmConfig{
 			MaxConcurrent: DefaultSwarmMaxConcurrent,
 			MaxRetries:    &defaultRetries,
+		},
+		Tournament: TournamentConfig{
+			Enabled:    false,
+			Candidates: DefaultTournamentCandidates,
 		},
 	}
 }
@@ -185,6 +222,13 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	}
 	if parsed.Hydra.DefaultPeers >= 2 && parsed.Hydra.DefaultPeers <= 8 {
 		cfg.Hydra.DefaultPeers = parsed.Hydra.DefaultPeers
+	}
+	if parsed.RetraceAudit != nil {
+		cfg.RetraceAudit = parsed.RetraceAudit
+	}
+	cfg.Tournament.Enabled = parsed.Tournament.Enabled
+	if parsed.Tournament.Candidates > 0 {
+		cfg.Tournament.Candidates = parsed.Tournament.Candidates
 	}
 	return cfg
 }

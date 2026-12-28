@@ -2195,10 +2195,10 @@ type pendingToolCall struct {
 // Ports packages/agent/src/agent-loop.ts (the stream consumption of streamAssistantResponse).
 // consumeStream drives one provider response into agent events. thinking is the level the request asked for; it is recorded on the final response, whichever stream function answered (upstream agent-loop.ts:408-409). Partial messages do not carry it.
 func (h *loopHost) consumeStream(ctx context.Context, stream *ai.AssistantMessageEventStream, model *ai.Model, thinking ai.ModelThinkingLevel) (*AssistantMessage, []pendingToolCall, error) {
-	return h.consumeStreamWithEarly(ctx, stream, model, thinking, nil)
+	return h.consumeStreamWithEarly(ctx, stream, model, thinking, nil, nil)
 }
 
-func (h *loopHost) consumeStreamWithEarly(ctx context.Context, stream *ai.AssistantMessageEventStream, model *ai.Model, thinking ai.ModelThinkingLevel, early *earlyToolExecutor) (*AssistantMessage, []pendingToolCall, error) {
+func (h *loopHost) consumeStreamWithEarly(ctx context.Context, stream *ai.AssistantMessageEventStream, model *ai.Model, thinking ai.ModelThinkingLevel, early *earlyToolExecutor, cancelStream context.CancelFunc) (*AssistantMessage, []pendingToolCall, error) {
 	thinking = recordedThinkingLevel(thinking)
 	result := func(final *ai.AssistantMessage) *AssistantMessage {
 		message := agentAssistantMessage(final)
@@ -2210,6 +2210,7 @@ func (h *loopHost) consumeStreamWithEarly(ctx context.Context, stream *ai.Assist
 	// unobserved is the partial of the last message_update nothing observed; pending says message is still to be built from it.
 	var unobserved ai.ShallowCapture
 	pending := false
+	repGuard := newStreamRepetitionGuard(h.cfg.LoopDetector)
 
 	caller := ai.StreamObservationFromContext(ctx)
 	iteratorContext := ctx
@@ -2234,6 +2235,53 @@ func (h *loopHost) consumeStreamWithEarly(ctx context.Context, stream *ai.Assist
 				early.observeDelta(ev.ContentIndex, ev.Partial, ev.Delta)
 			case ai.ToolCallEndEvent:
 				early.maybeStartFromEvent(ev.ContentIndex, ev.Partial, ev.ToolCall)
+			}
+		}
+		if repGuard != nil {
+			var hit streamRepHit
+			var triggered bool
+			switch ev := event.(type) {
+			case ai.ThinkingDeltaEvent:
+				hit, triggered = repGuard.observeThinking(ev.ContentIndex, ev.Delta)
+			case ai.TextDeltaEvent:
+				hit, triggered = repGuard.observeText(ev.ContentIndex, ev.Delta)
+			}
+			if triggered {
+				if cancelStream != nil {
+					cancelStream()
+				}
+				if early != nil {
+					early.cancelAll()
+				}
+				// Prefer the triggering event's partial (which includes the triggering delta)
+				// over unobserved (which only holds the previous event's partial).
+				if partial, ok := assistantUpdatePartial(event); ok {
+					message = shallowAssistantMessage(partial)
+				} else if pending {
+					message = shallowAssistantMessageFrom(&unobserved)
+				}
+				if message == nil {
+					providerID, modelID := "", ""
+					if model != nil {
+						modelID = model.ID
+						providerID = model.ProviderMeta.ProviderID
+						if model.Provider != nil {
+							providerID = model.Provider.ID()
+						}
+					}
+					message = result(&ai.AssistantMessage{
+						Provider: providerID, Model: modelID,
+						StopReason: ai.StopReasonError, Timestamp: time.Now().UnixMilli(),
+					})
+				} else {
+					message = message.Observe()
+					message.ThinkingLevel = thinking
+				}
+				trimRepetitionTail(message, hit)
+				reason := fmt.Sprintf("repeated %s loop (%d consecutive copies of %d-byte block)", hit.kind, hit.repeats, hit.periodBytes)
+				message.StopReason = ai.StopReasonError
+				message.ErrorMessage = fmt.Sprintf("%s: %s", ErrLoopDetected.Error(), reason)
+				return h.endAssistantMessage(nil, message), nil, fmt.Errorf("%w: %s", ErrLoopDetected, reason)
 			}
 		}
 		if partial, update := assistantUpdatePartial(event); update && !h.messageUpdateObserved() {

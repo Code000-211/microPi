@@ -239,7 +239,7 @@ func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 	if p != 1 || r != 1 || d != 1 || f != 0 {
 		t.Fatalf("counts = (%d,%d,%d,%d), want (1,1,1,0)", p, r, d, f)
 	}
-	if ctxMsg := ctrl.swarmContextMessage(); !strings.Contains(ctxMsg, "FAN-OUT / FAN-IN") || !strings.Contains(ctxMsg, "total=3 pending=1 running=1 done=1 failed=0") {
+	if ctxMsg := ctrl.swarmContextMessage(); !strings.Contains(ctxMsg, "SELF-MANAGING AGENT TEAM") || !strings.Contains(ctxMsg, "total=3 pending=1 running=1 done=1 failed=0") {
 		t.Fatalf("unexpected swarmContextMessage:\n%s", ctxMsg)
 	}
 

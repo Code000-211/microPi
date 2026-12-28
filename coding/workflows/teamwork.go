@@ -49,17 +49,10 @@ func (c *Controller) teamworkExtraChildTools(mgr *subagents.Manager, agentID, ro
 	}
 	canBashChain := roleAllowsBashChain(roleSpec, roleOK)
 
-	// µPi: expose shared agent communication board tools to both /teamwork and /swarm child workers,
-	// and bash_chain only to roles allowed to run mutating/test bash.
+	// µPi: expose SMAT self-managing peer tools + curated board tools to /swarm workers,
+	// and curated board tools to /teamwork workers.
 	if c.isSwarmActive() {
-		tools := []extension.ToolDefinition{
-			c.makeBoardPostTool(author),
-			c.makeBoardReadTool(),
-		}
-		if canBashChain {
-			tools = append(tools, c.makeBashChainTool())
-		}
-		return tools
+		return c.smatChildTools(mgr, agentID, role, canBashChain)
 	}
 	if !c.isTeamworkActive() {
 		return nil
@@ -74,6 +67,9 @@ func (c *Controller) teamworkExtraChildTools(mgr *subagents.Manager, agentID, ro
 			c.makeTeamMergeWorktreeTool(agentID),
 			c.makeBoardPostTool("orchestrator"),
 			c.makeBoardReadTool(),
+			c.makeBoardSearchTool(),
+			c.makeBoardEditTool("orchestrator"),
+			c.makeBoardDeleteTool(),
 		}
 		if c.config().Tournament.Enabled {
 			tools = append(tools, c.makeTournamentSolveTool(mgr, agentID))
@@ -85,6 +81,9 @@ func (c *Controller) teamworkExtraChildTools(mgr *subagents.Manager, agentID, ro
 			c.makeTeamTaskUpdateTool(agentID),
 			c.makeBoardPostTool(author),
 			c.makeBoardReadTool(),
+			c.makeBoardSearchTool(),
+			c.makeBoardEditTool(author),
+			c.makeBoardDeleteTool(),
 		}
 		if canBashChain {
 			tools = append(tools, c.makeBashChainTool())

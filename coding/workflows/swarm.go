@@ -24,13 +24,14 @@ import (
 // results to disk, and aggregates them via swarm_collect for a final synthesis pass.
 
 const (
-	swarmPrompt = `[WORKFLOW: /swarm FAN-OUT / FAN-IN MODE]
-You are coordinating a flat, high-parallelism /swarm run:
-1. Split the immutable Original Objective into N independent, self-contained work units (each with a clear scope and output format). Do NOT narrow scope or omit requested parts.
-2. Dispatch them in one batch via swarm_dispatch (bounded concurrency and automatic wave queueing are handled by the harness). Workers can share discoveries, contracts, and warnings via board_post and board_read.
-3. Do NOT poll swarm_status in a loop — wait for the single automatic wave-completion message from "swarm".
-4. Once all units finish with zero failures, call swarm_collect to gather every unit's result and board notes, then pass synthesis to swarm_collect (which runs an independent Swarm Auditor before concluding the swarm).
-5. Work autonomously until every requirement is complete and verified with concrete evidence; never weaken, skip, or game tests, evals, or acceptance criteria, and state real blockers honestly.`
+	swarmPrompt = `[WORKFLOW: /swarm — SELF-MANAGING AGENT TEAM (SMAT, arXiv:2612.34628v1)]
+You are launching a Self-Managing Agent Team (/swarm) where organizing belongs to the whole team:
+1. Every peer (including you and every worker you dispatch or recruit) holds equal authority over team structure and shared context:
+   - Team structure: team_recruit(role, handoff, fork?, workspace?, model?) to dynamically recruit equal peers (forked or fresh), wait when blocked on a peer, team_wake(peer_id, message) to wake waiting peers with intact context, team_retire(summary) when a peer finishes its slice (releasing its open claims), and team_peers to inspect the roster.
+   - Curated shared board: board_post (use kind: "claim" before editing shared modules), board_search (pull only relevant notes), board_edit (revise any note in place even after its author retires), and board_delete (remove stale/duplicate entries).
+2. For an initial parallel wave of independent units, you may still batch-dispatch via swarm_dispatch (or start small and let peers dynamically team_recruit as work unfolds). Do NOT poll swarm_status in a loop.
+3. Once all work is complete and verified, call swarm_collect with your synthesis (which runs an independent RETRACE Swarm Auditor before concluding the swarm).
+4. Work autonomously until every requirement of the immutable Original Objective is complete and verified with concrete evidence; never weaken, skip, or game tests or acceptance criteria.`
 
 	swarmInvokeRetryBackoff = time.Second
 )
@@ -67,6 +68,7 @@ type SwarmBoard struct {
 	SynthesisPath     string             `json:"synthesisPath,omitempty"`
 	Units             []SwarmUnit        `json:"units"`
 	BoardNotes        []coding.BoardNote `json:"boardNotes,omitempty"`
+	RetiredPeers      []smatRetiredPeer  `json:"retiredPeers,omitempty"`
 }
 
 type swarmState struct {
@@ -79,6 +81,10 @@ type swarmState struct {
 	settleNudges      int
 	nextBoardNoteNum  int
 	nextRetryAt       map[string]time.Time
+	maxPeers          int
+	inflightRecruits  int
+	activePeers       map[string]smatPeerInfo
+	retiredPeers      map[string]smatRetiredPeer
 }
 
 const maxSwarmSettleNudges = 8
@@ -97,7 +103,9 @@ func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.Agent
 	}
 	units := c.swarm.board.Units
 	pending, running, done, failed := countSwarmUnits(units)
-	if pending > 0 || running > 0 || c.swarm.settleNudges >= maxSwarmSettleNudges {
+	activePeers := len(c.swarm.activePeers) + c.swarm.inflightRecruits
+	retiredPeers := len(c.swarm.retiredPeers)
+	if pending > 0 || running > 0 || activePeers > 0 || c.swarm.settleNudges >= maxSwarmSettleNudges {
 		c.mu.Unlock()
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
@@ -119,8 +127,10 @@ func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.Agent
 	fmt.Fprintf(&msg, "[/swarm continuation — check %d/%d]\n", nudgeNum, maxSwarmSettleNudges)
 	fmt.Fprintf(&msg, "The /swarm run is NOT complete yet because swarm_collect(synthesis: ...) has not passed the independent Swarm Auditor.\nOriginal Objective (immutable): %s\n", origObj)
 	switch {
-	case len(units) == 0:
-		msg.WriteString("Status: 0 work units have been dispatched yet. Call swarm_dispatch now to launch parallel workers for the Original Objective instead of stopping with prose.")
+	case len(units) == 0 && retiredPeers == 0:
+		msg.WriteString("Status: 0 work units or peers have been launched yet. Call team_recruit or swarm_dispatch now to launch peers for the Original Objective instead of stopping with prose.")
+	case len(units) == 0 && retiredPeers > 0:
+		fmt.Fprintf(&msg, "Status: all %d recruited peer(s) have retired. Call swarm_collect now with your full synthesis markdown so the independent Swarm Auditor can verify completeness and conclude the swarm.", retiredPeers)
 	case failed > 0:
 		fmt.Fprintf(&msg, "Status: %d done, %d failed (%s). Re-dispatch each failed unit via swarm_dispatch(..., replace_failed: true) using its failed unit ID, wait for completion, then call swarm_collect(synthesis: ...).", done, failed, strings.Join(failedIDs, ", "))
 	default:
@@ -167,8 +177,8 @@ func (c *Controller) swarmContextMessage() string {
 	if orig == "" {
 		orig = b.Objective
 	}
-	return fmt.Sprintf("%s\n\nOriginal Objective (immutable): %s\nMaxConcurrent: %d | MaxRetries: %d\nBoard: %s\nUnits: total=%d pending=%d running=%d done=%d failed=%d",
-		swarmPrompt, orig, b.MaxConcurrent, b.MaxRetries, b.ArtifactPath, len(b.Units), pending, running, done, failed)
+	return fmt.Sprintf("%s\n\nOriginal Objective (immutable): %s\nMaxConcurrent: %d | MaxRetries: %d\nBoard: %s\nUnits: total=%d pending=%d running=%d done=%d failed=%d | Peers: active=%d retired=%d",
+		swarmPrompt, orig, b.MaxConcurrent, b.MaxRetries, b.ArtifactPath, len(b.Units), pending, running, done, failed, len(c.swarm.activePeers), len(c.swarm.retiredPeers))
 }
 
 func countSwarmUnits(units []SwarmUnit) (pending, running, done, failed int) {
@@ -185,6 +195,30 @@ func countSwarmUnits(units []SwarmUnit) (pending, running, done, failed int) {
 		}
 	}
 	return
+}
+
+func (c *Controller) syncSwarmRetiredPeersLocked() {
+	if c.swarm == nil {
+		return
+	}
+	if len(c.swarm.retiredPeers) == 0 {
+		c.swarm.board.RetiredPeers = nil
+		return
+	}
+	list := make([]smatRetiredPeer, 0, len(c.swarm.retiredPeers))
+	for _, rp := range c.swarm.retiredPeers {
+		list = append(list, rp)
+	}
+	slices.SortFunc(list, func(a, b smatRetiredPeer) int {
+		if a.RetiredAt.Before(b.RetiredAt) {
+			return -1
+		}
+		if a.RetiredAt.After(b.RetiredAt) {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	c.swarm.board.RetiredPeers = list
 }
 
 func (c *Controller) persistSwarmLocked() {
@@ -252,6 +286,7 @@ func (c *Controller) startSwarm(objective string) {
 
 	c.mu.Lock()
 	c.activeMode = "swarm"
+	maxPeers := max(cfg.MaxConcurrent, defaultSMATMaxActivePeers)
 	c.swarm = &swarmState{
 		board: SwarmBoard{
 			Active:            true,
@@ -260,7 +295,10 @@ func (c *Controller) startSwarm(objective string) {
 			MaxConcurrent:     cfg.MaxConcurrent,
 			MaxRetries:        maxRetries,
 		},
-		nextRetryAt: make(map[string]time.Time),
+		nextRetryAt:  make(map[string]time.Time),
+		maxPeers:     maxPeers,
+		activePeers:  make(map[string]smatPeerInfo),
+		retiredPeers: make(map[string]smatRetiredPeer),
 	}
 	if dir := c.swarmRunDir(); dir != "" {
 		_ = os.Remove(filepath.Join(dir, "AUDIT_LEDGER.json"))
@@ -299,6 +337,7 @@ func (c *Controller) stopSwarmScheduler() {
 func (c *Controller) stopSwarm(reason string) {
 	c.stopSwarmScheduler()
 	var runningWorkers []string
+	var retiredPeerIDs []string
 	var orphanedWorktrees []struct{ path, branch string }
 	c.mu.Lock()
 	if c.swarm != nil {
@@ -312,6 +351,22 @@ func (c *Controller) stopSwarm(reason string) {
 				u.WorktreeBranch = ""
 			}
 		}
+		var activePeerIDs []string
+		for id := range c.swarm.activePeers {
+			if id != "" && id != jobs.RootAgentID {
+				runningWorkers = append(runningWorkers, id)
+				activePeerIDs = append(activePeerIDs, id)
+			}
+		}
+		for id := range c.swarm.retiredPeers {
+			if id != "" && id != jobs.RootAgentID {
+				retiredPeerIDs = append(retiredPeerIDs, id)
+			}
+		}
+		if len(activePeerIDs) > 0 {
+			c.releaseBoardClaimsByAuthorLocked(activePeerIDs...)
+		}
+		c.swarm.activePeers = make(map[string]smatPeerInfo)
 		c.swarm.board.Active = false
 		c.swarm.board.Paused = false
 		c.persistSwarmLocked()
@@ -327,6 +382,10 @@ func (c *Controller) stopSwarm(reason string) {
 			for _, id := range runningWorkers {
 				mgr.PreserveWorktree(id, false)
 				_ = mgr.KillSilent(id)
+			}
+			// Preserve verified worktrees of already-retired peers when terminating their idle sessions.
+			for _, id := range retiredPeerIDs {
+				_ = mgr.KillPreservingWorktreesSilent(id)
 			}
 		}
 		for _, wt := range orphanedWorktrees {
@@ -379,6 +438,22 @@ func (c *Controller) pauseSwarm(reason string) error {
 				c.swarm.board.Units[i].StartedAt = nil
 			}
 		}
+		var activePeerIDs []string
+		for id := range c.swarm.activePeers {
+			if id != "" && id != jobs.RootAgentID {
+				runningWorkers = append(runningWorkers, id)
+				activePeerIDs = append(activePeerIDs, id)
+			}
+		}
+		for id := range c.swarm.retiredPeers {
+			if id != "" && id != jobs.RootAgentID {
+				runningWorkers = append(runningWorkers, id)
+			}
+		}
+		if len(activePeerIDs) > 0 {
+			c.releaseBoardClaimsByAuthorLocked(activePeerIDs...)
+		}
+		c.swarm.activePeers = make(map[string]smatPeerInfo)
 		c.swarm.board.Active = false
 		c.swarm.board.Paused = true
 		c.persistSwarmLocked()
@@ -555,6 +630,64 @@ func canRetryUnit(attempts, maxRetries uint32) bool {
 	return attempts < maxRetries
 }
 
+// hasLiveForkedPeer reports whether any currently active SMAT peer was forked from workerID.
+func (c *Controller) hasLiveForkedPeer(workerID string) bool {
+	if workerID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.swarm == nil {
+		return false
+	}
+	for _, p := range c.swarm.activePeers {
+		if p.Forked && p.RecruitedBy == workerID {
+			return true
+		}
+	}
+	return false
+}
+
+// reapDeadActivePeers removes any active SMAT peers whose background subagent has terminated
+// unexpectedly (failed/timed out/killed/missing) without calling team_retire, releasing their
+// open board claims so they cannot wedge swarm_collect or consume maxPeers slots.
+func (c *Controller) reapDeadActivePeers() {
+	if c.sess == nil || c.sess.BackgroundJobs() == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active || len(c.swarm.activePeers) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	peerIDs := make([]string, 0, len(c.swarm.activePeers))
+	for id := range c.swarm.activePeers {
+		peerIDs = append(peerIDs, id)
+	}
+	c.mu.Unlock()
+
+	var dead []string
+	for _, id := range peerIDs {
+		job, ok := c.sess.BackgroundJobs().Get(id)
+		if !ok || job.Status == jobs.StatusFailed || job.Status == jobs.StatusTimedOut || job.Status == jobs.StatusKilled {
+			dead = append(dead, id)
+		}
+	}
+	if len(dead) == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.swarm != nil {
+		for _, id := range dead {
+			delete(c.swarm.activePeers, id)
+		}
+		c.releaseBoardClaimsByAuthorLocked(dead...)
+		c.persistSwarmLocked()
+	}
+	c.mu.Unlock()
+	c.notify()
+}
+
 // swarmTick reconciles running swarm workers against the job hub, captures completed results,
 // retries failed units up to MaxRetries, and dispatches queued pending units up to MaxConcurrent.
 // Serialized by c.swarmTickMu and merges updates back by unit ID so concurrent swarm_dispatch /
@@ -643,6 +776,9 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 		updates[u.ID] = *u
 	}
 
+	// 0. Reap any SMAT activePeers whose subagent died without calling team_retire.
+	c.reapDeadActivePeers()
+
 	// 1. Reconcile running units against jobs.Manager.
 	for i := range unitsSnap {
 		u := &unitsSnap[i]
@@ -669,7 +805,9 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 					errMsg = job.StateDetail
 				}
 				mgr.PreserveWorktree(u.WorkerID, false)
-				mgr.Kill(u.WorkerID)
+				if !c.hasLiveForkedPeer(u.WorkerID) {
+					mgr.Kill(u.WorkerID)
+				}
 				failOrRetryUnit(u, errMsg, true)
 				continue
 			}
@@ -689,7 +827,9 @@ func (c *Controller) swarmTick(ctx context.Context) bool {
 			if u.WorktreeBranch != "" {
 				mgr.PreserveWorktree(u.WorkerID, true)
 			}
-			mgr.Kill(u.WorkerID)
+			if !c.hasLiveForkedPeer(u.WorkerID) {
+				mgr.Kill(u.WorkerID)
+			}
 			clearRetryAfter[u.ID] = struct{}{}
 			updates[u.ID] = *u
 		case jobs.StatusFailed, jobs.StatusTimedOut, jobs.StatusKilled:
@@ -1147,6 +1287,11 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 			swPtr := ctrl.swarm
 			units := slices.Clone(ctrl.swarm.board.Units)
 			boardNotes := slices.Clone(ctrl.swarm.board.BoardNotes)
+			activePeersCount := len(ctrl.swarm.activePeers) + ctrl.swarm.inflightRecruits
+			retiredPeers := make([]smatRetiredPeer, 0, len(ctrl.swarm.retiredPeers))
+			for _, rp := range ctrl.swarm.retiredPeers {
+				retiredPeers = append(retiredPeers, rp)
+			}
 			origObjective := ctrl.swarm.board.OriginalObjective
 			if origObjective == "" {
 				origObjective = ctrl.swarm.board.Objective
@@ -1157,11 +1302,11 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 			synthText := strings.TrimSpace(input.Synthesis)
 			pending, running, _, failed := countSwarmUnits(units)
 			if synthText != "" {
-				if len(units) == 0 {
-					return extension.AgentToolResult{}, errors.New("cannot finalize /swarm synthesis with 0 dispatched units")
+				if len(units) == 0 && len(retiredPeers) == 0 && activePeersCount == 0 {
+					return extension.AgentToolResult{}, errors.New("cannot finalize /swarm synthesis with 0 dispatched units or recruited peers")
 				}
-				if pending > 0 || running > 0 {
-					return extension.AgentToolResult{}, fmt.Errorf("cannot finalize /swarm synthesis while %d unit(s) are still pending/running (wait for the automatic wave completion message)", pending+running)
+				if pending > 0 || running > 0 || activePeersCount > 0 {
+					return extension.AgentToolResult{}, fmt.Errorf("cannot finalize /swarm synthesis while %d unit(s) and %d recruited peer(s) are still active (wait for them to finish or retire)", pending+running, activePeersCount)
 				}
 				// µPi: /goal-level hardening — do not conclude /swarm while failed units remain unresolved.
 				if failed > 0 {
@@ -1222,6 +1367,12 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				for _, u := range out {
 					fmt.Fprintf(&auditPrompt, "- [%s] %s (%s): %s\n", u.Status, u.ID, u.Title, truncateText(u.Summary, 400))
 				}
+				if len(retiredPeers) > 0 {
+					fmt.Fprintf(&auditPrompt, "\nRetired Self-Managing Peers (%d):\n", len(retiredPeers))
+					for _, rp := range retiredPeers {
+						fmt.Fprintf(&auditPrompt, "- %s (%s): %s\n", rp.ID, rp.Role, truncateText(rp.Summary, 400))
+					}
+				}
 				if bctx := formatBoardNotesContext(boardNotes, 20); bctx != "" {
 					fmt.Fprintf(&auditPrompt, "\nShared Agent Board Notes:\n%s\n", bctx)
 				}
@@ -1265,6 +1416,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					_ = writeAtomicFile(synthPath, []byte(synthText+"\n"))
 				}
 				ctrl.stopSwarmScheduler()
+				var killPeerIDs []string
 				ctrl.mu.Lock()
 				if !ctrl.disposed && ctrl.swarm == swPtr && ctrl.swarm != nil && ctrl.swarm.board.Active {
 					if synthPath != "" {
@@ -1272,6 +1424,14 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					}
 					ctrl.swarm.synthesisMarkdown = synthText
 					ctrl.swarm.board.Active = false
+					for id := range ctrl.swarm.activePeers {
+						killPeerIDs = append(killPeerIDs, id)
+					}
+					for id := range ctrl.swarm.retiredPeers {
+						killPeerIDs = append(killPeerIDs, id)
+					}
+					ctrl.swarm.activePeers = nil
+					ctrl.swarm.retiredPeers = nil
 					ctrl.persistSwarmLocked()
 				}
 				verifyStarted := false
@@ -1285,6 +1445,11 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					}
 				}
 				ctrl.mu.Unlock()
+				if mgr := subagents.ForSession(ctrl.sess); mgr != nil {
+					for _, id := range killPeerIDs {
+						mgr.Kill(id)
+					}
+				}
 				ctrl.syncActiveWorkflowTools()
 				ctrl.notify()
 				if verifyStarted {
@@ -1312,7 +1477,7 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 
 func registerSwarmCommand(pi extension.API) {
 	pi.RegisterCommand("swarm", extension.CommandOptions{
-		Description: "Start a flat high-parallelism Fan-Out/Fan-In swarm (/swarm <objective> | status | pause | resume | stop | retry-failed)",
+		Description: "Start a Self-Managing Agent Team (/swarm <objective> | status | pause | resume | stop | retry-failed)",
 		Group:       "Workflow",
 		Handler: func(ctx context.Context, args string) error {
 			ctrl, err := controllerFromCtx(ctx, pi)

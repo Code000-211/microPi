@@ -271,10 +271,20 @@ func (c *Controller) loadArtifacts() {
 				time.Now().UTC(),
 				"interrupted: listener terminated or restarted before unit completed",
 			)
+			retiredPeers := make(map[string]smatRetiredPeer, len(sb.RetiredPeers))
+			for _, rp := range sb.RetiredPeers {
+				if rp.ID != "" {
+					retiredPeers[rp.ID] = rp
+				}
+			}
+			maxPeers := max(sb.MaxConcurrent, defaultSMATMaxActivePeers)
 			c.swarm = &swarmState{
 				board:             sb,
 				synthesisMarkdown: synthMD,
 				nextRetryAt:       make(map[string]time.Time),
+				maxPeers:          maxPeers,
+				activePeers:       make(map[string]smatPeerInfo),
+				retiredPeers:      retiredPeers,
 			}
 			if reconciled {
 				c.persistSwarmLocked()
@@ -467,7 +477,7 @@ func modeDisablesUpdateSteps(mode string) bool {
 	}
 }
 
-var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve", "vibecode_dispatch"}
+var modeGatedWorkflowTools = []string{"plan_update", "spec_graph", "smt_check", "formal_clarify", "formal_discuss", "formal_roundtrip", "verify_roundtrip", "goal_update", "goal_complete", "team_task_list", "team_victory_audit", "swarm_dispatch", "swarm_status", "swarm_collect", "board_post", "board_read", "board_search", "board_edit", "board_delete", "bash_chain", "init_experiment", "run_experiment", "log_experiment", "escalate", "update_notes", "tournament_solve", "vibecode_dispatch", "team_recruit", "team_wake", "team_peers"}
 
 // syncActiveWorkflowTools enables only the workflow tools needed for the currently active mode.
 func (c *Controller) syncActiveWorkflowTools() {
@@ -521,12 +531,21 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["team_victory_audit"] = true
 		want["board_post"] = true
 		want["board_read"] = true
+		want["board_search"] = true
+		want["board_edit"] = true
+		want["board_delete"] = true
 	case "swarm":
 		want["swarm_dispatch"] = true
 		want["swarm_status"] = true
 		want["swarm_collect"] = true
+		want["team_recruit"] = true
+		want["team_wake"] = true
+		want["team_peers"] = true
 		want["board_post"] = true
 		want["board_read"] = true
+		want["board_search"] = true
+		want["board_edit"] = true
+		want["board_delete"] = true
 		want["bash_chain"] = true
 	case "autoresearch":
 		// Autoresearch experiment tools are active only while the mode is on

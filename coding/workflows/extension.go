@@ -228,6 +228,12 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(swarmCollectTool(pi))
 		pi.RegisterTool(boardPostRootTool(pi))
 		pi.RegisterTool(boardReadRootTool(pi))
+		pi.RegisterTool(boardSearchRootTool(pi))
+		pi.RegisterTool(boardEditRootTool(pi))
+		pi.RegisterTool(boardDeleteRootTool(pi))
+		pi.RegisterTool(teamRecruitRootTool(pi))
+		pi.RegisterTool(teamWakeRootTool(pi))
+		pi.RegisterTool(teamPeersRootTool(pi))
 		pi.RegisterTool(bashChainRootTool(pi))
 		// µPi autoresearch experiment tools (B2, OMP init/run/log/update_notes
 		// mirror); activated only while the autoresearch mode is active.

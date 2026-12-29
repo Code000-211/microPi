@@ -157,10 +157,48 @@ func collectGitDiffSnapshot(ctx context.Context, dir string) (bool, string, stri
 	return true, statStr, diffStr
 }
 
-// runRetraceBlindDiffSummary implements the backward-reconstruction step of RETRACE
-// (arXiv:2608.08950): an independent read-only subagent inspects ONLY the git diff
-// (original user prompt/objective strictly withheld) and reconstructs what problem the
-// patch actually solves, what side effects it introduces, and what looks suspicious or incomplete.
+// runBlindDiffReconstruction implements the shared RETRACE (arXiv:2608.08950) blind
+// backward diff reconstruction step used by /goal, /swarm, /teamwork, tournament_solve,
+// and /verify: a zero-history, non-forked read-only subagent inspects ONLY the raw git diff
+// (original user prompt/objective/spec strictly withheld) and reconstructs what the change
+// actually implements, its side effects, and visible risks/gaps.
+func runBlindDiffReconstruction(ctx context.Context, mgr *subagents.Manager, dir, diffStat, diffText, role, thinkingLevel string) (string, error) {
+	if mgr == nil {
+		return "", errors.New("subagents manager unavailable; cannot run blind diff reconstruction")
+	}
+	if strings.TrimSpace(role) == "" {
+		role = "RETRACE Blind Diff Reader"
+	}
+	var p strings.Builder
+	p.WriteString("You are performing a BLIND BACKWARD DIFF RECONSTRUCTION (RETRACE, arXiv:2608.08950).\n")
+	p.WriteString("You are intentionally NOT given the original task, design plan, or user request so your analysis has zero confirmation bias.\n")
+	p.WriteString("Inspect ONLY the diff below (do not edit files or speculate about intent) and answer concisely:\n")
+	p.WriteString("1. Reconstructed Behavior: What exact bug, feature, inputs, flags, endpoints, or state transitions does this diff actually implement?\n")
+	p.WriteString("2. Scope & Side Effects: What defaults, error codes, security/authorization rules, or files outside the core change are affected?\n")
+	p.WriteString("3. Risks & Gaps: Any edge cases, race conditions, TODOs/stubs, missing tests, weakened checks, or shortcuts visible in the diff?\n\n")
+	if strings.TrimSpace(diffStat) != "" {
+		fmt.Fprintf(&p, "Diff stat:\n%s\n\n", diffStat)
+	}
+	fmt.Fprintf(&p, "Raw diff:\n```diff\n%s\n```\n", diffText)
+
+	res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
+		TypeName:      "research",
+		Role:          role,
+		ThinkingLevel: thinkingLevel,
+		Prompt:        p.String(),
+		Fork:          false,
+		OneShot:       true,
+		SilentParent:  true,
+		CWD:           dir,
+	})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(res.Output), nil
+}
+
+// runRetraceBlindDiffSummary collects the workspace diff and runs the shared RETRACE
+// blind backward diff reconstruction step for /goal, /swarm, /teamwork, and tournament_solve.
 func runRetraceBlindDiffSummary(ctx context.Context, mgr *subagents.Manager, dir string) string {
 	if mgr == nil || strings.TrimSpace(dir) == "" {
 		return ""
@@ -169,27 +207,11 @@ func runRetraceBlindDiffSummary(ctx context.Context, mgr *subagents.Manager, dir
 	if !hasChanges || strings.TrimSpace(diffText) == "" {
 		return ""
 	}
-	var p strings.Builder
-	p.WriteString("You are performing a BLIND BACKWARD DIFF RECONSTRUCTION (RETRACE, arXiv:2608.08950).\n")
-	p.WriteString("You are intentionally NOT given the original task or user request so your analysis has zero confirmation bias.\n")
-	p.WriteString("Inspect ONLY the diff below (do not edit files) and answer concisely in 4-6 bullet points:\n")
-	p.WriteString("1. Reconstructed Problem: What exact bug, feature, or behavior change does this diff actually implement?\n")
-	p.WriteString("2. Scope & Side Effects: What files/behaviors outside the core change are affected?\n")
-	p.WriteString("3. Risks & Gaps: Any edge cases, race conditions, missing tests, weakened checks, or shortcuts visible in the diff?\n\n")
-	fmt.Fprintf(&p, "Diff stat:\n%s\n\nRaw diff:\n```diff\n%s\n```\n", diffStat, diffText)
-
-	res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-		TypeName:     "research",
-		Role:         "RETRACE Blind Diff Reader",
-		Prompt:       p.String(),
-		OneShot:      true,
-		SilentParent: true,
-		CWD:          dir,
-	})
+	out, err := runBlindDiffReconstruction(ctx, mgr, dir, diffStat, diffText, "RETRACE Blind Diff Reader", "")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(res.Output)
+	return out
 }
 
 func runWorktreeVerifyCommand(ctx context.Context, dir, command string) (bool, int, string) {

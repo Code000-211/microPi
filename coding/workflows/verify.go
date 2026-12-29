@@ -492,30 +492,13 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 					return extension.AgentToolResult{}, errors.New("subagents manager unavailable; cannot run blind diff-to-spec subagent")
 				}
 
-				// µPi: Strict context isolation — the blind subagent sees ONLY the raw git diff,
-				// never the original user request, spec-graph, plan, or chat history.
-				prompt := "You are performing BLIND DIFF-TO-SPEC extraction for roundtrip verification.\n" +
-					"You are intentionally NOT shown the user's request or design plan. Read ONLY the git diff below (do not speculate about intent).\n" +
-					"Summarize concretely what this change ACTUALLY does:\n" +
-					"1. New or changed behaviors, inputs, flags, endpoints, or state transitions.\n" +
-					"2. Changed defaults, error codes, or validation rules.\n" +
-					"3. Side effects, security/authorization changes, or touched files outside the main feature.\n" +
-					"4. Any apparent omissions, TODOs, stubs, or untested edge cases visible in the diff.\n\n" +
-					"```diff\n" + diffText + "\n```"
-
-				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-					TypeName:      "research",
-					Role:          "Blind Diff-to-Spec Extractor",
-					ThinkingLevel: "medium",
-					Prompt:        prompt,
-					Fork:          false,
-					SilentParent:  true,
-					OneShot:       true,
-				})
+				// µPi: Strict context isolation via shared RETRACE (arXiv:2608.08950) blind diff engine —
+				// the blind subagent sees ONLY the raw git diff, never the original user request,
+				// spec-graph, plan, or chat history.
+				blindSpec, invErr := runBlindDiffReconstruction(ctx, mgr, "", "", diffText, "Blind Diff-to-Spec Extractor", "medium")
 				if invErr != nil {
 					return extension.AgentToolResult{}, fmt.Errorf("blind diff-to-spec subagent failed: %w", invErr)
 				}
-				blindSpec := strings.TrimSpace(res.Output)
 				if blindSpec == "" {
 					return extension.AgentToolResult{}, errors.New("blind diff-to-spec subagent returned empty output")
 				}

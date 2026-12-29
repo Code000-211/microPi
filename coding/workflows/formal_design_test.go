@@ -57,7 +57,7 @@ esac
 	return p
 }
 
-func initTempGitRepo(t *testing.T, dir string) {
+func initFormalDesignTempGitRepo(t *testing.T, dir string) {
 	t.Helper()
 	run := func(args ...string) {
 		t.Helper()
@@ -370,7 +370,7 @@ func TestFormalDesignApprovalGateAndAutoVerify(t *testing.T) {
 		}
 	}, ui, nil)
 	installFakeZ3(t, filepath.Join(svcs.AgentDir(), "bin"))
-	initTempGitRepo(t, svcs.CWD())
+	initFormalDesignTempGitRepo(t, svcs.CWD())
 
 	// Ensure subagents manager is initialized for this session.
 	_ = subagents.ForSession(sess)

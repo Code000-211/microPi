@@ -41,6 +41,8 @@ type RoleOverride struct {
 type Config struct {
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
 	MaxDepth      int `json:"maxDepth,omitempty"`
+	// µPi: when true, invoke_subagent queues and waits FIFO for a free concurrency/host slot instead of failing fast (default false).
+	WaitForSlot bool `json:"waitForSlot,omitempty"`
 	// µPi: controls whether forked subagents may reuse the parent's conversation prefix for provider prompt-cache hits (default true).
 	CacheReuse *bool                   `json:"cacheReuse,omitempty"`
 	Tiers      map[string]string       `json:"tiers,omitempty"`
@@ -93,6 +95,7 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	if parsed.MaxDepth > 0 {
 		cfg.MaxDepth = parsed.MaxDepth
 	}
+	cfg.WaitForSlot = parsed.WaitForSlot
 	if parsed.CacheReuse != nil {
 		v := *parsed.CacheReuse
 		cfg.CacheReuse = &v

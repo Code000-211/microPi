@@ -40,6 +40,7 @@ type InvokeSpec struct {
 	Host string `json:"host,omitempty"`
 	// µPi: Item 10 — fork mode seeds the child with the parent's completed-turn prefix for KV-cache reuse.
 	Fork            bool   `json:"fork,omitempty"`
+	WaitForSlot     *bool  `json:"waitForSlot,omitempty"` // optional per-call override for subagents.waitForSlot
 	ParentID        string `json:"-"`
 	Depth           int    `json:"-"`
 	KeepWorktree    bool   `json:"-"`
@@ -105,6 +106,7 @@ type Manager struct {
 	instances      map[string]*subagentInstance
 	inFlight       int
 	hostInFlight   map[string]int
+	slotWaiters    []*slotWaiter
 	hostRemotes    map[string]*remote.Manager
 	customRoles    map[string]RoleSpec
 	extraProviders []ExtraChildToolProvider
@@ -493,46 +495,16 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 	}
 
 	// Atomically check disposal, resolve host capacity, and reserve global + per-host concurrency slots under m.mu.
-	m.mu.Lock()
-	if m.disposed {
-		m.mu.Unlock()
-		return InvokeResult{}, nil, errors.New("subagent manager is disposed")
+	// When waitForSlot is enabled (config or spec override), park in a FIFO waiter queue until a slot opens,
+	// with deadlock detection for nested subagents and immediate wake on ctx cancel or Dispose.
+	waitForSlot := cfg.WaitForSlot
+	if spec.WaitForSlot != nil {
+		waitForSlot = *spec.WaitForSlot
 	}
-	runningCount := m.inFlight
-	for _, inst := range m.instances {
-		inst.mu.Lock()
-		if inst.running && !inst.closed {
-			runningCount++
-		}
-		inst.mu.Unlock()
+	chosenHost, hostKey, extraProviders, slotErr := m.acquireInvokeSlot(ctx, cfg, spec, waitForSlot)
+	if slotErr != nil {
+		return InvokeResult{}, nil, slotErr
 	}
-	if runningCount >= cfg.MaxConcurrent {
-		m.mu.Unlock()
-		return InvokeResult{}, nil, fmt.Errorf("subagent concurrency limit reached (%d/%d running)", runningCount, cfg.MaxConcurrent)
-	}
-	chosenHost, hostErr := m.resolveHostLocked(cfg, spec.Host)
-	if hostErr != nil {
-		m.mu.Unlock()
-		return InvokeResult{}, nil, hostErr
-	}
-	hostKey := strings.ToLower(strings.TrimSpace(chosenHost.name))
-	if hostKey == "" {
-		if rootRemote := m.rootSess.Remote(); rootRemote != nil {
-			if t, ok := rootRemote.Target(); ok {
-				hostKey = strings.ToLower(strings.TrimSpace(t.Host))
-			}
-		}
-		if hostKey == "" {
-			hostKey = "local"
-		}
-	}
-	m.inFlight++
-	if m.hostInFlight == nil {
-		m.hostInFlight = make(map[string]int)
-	}
-	m.hostInFlight[hostKey]++
-	extraProviders := append([]ExtraChildToolProvider(nil), m.extraProviders...)
-	m.mu.Unlock()
 
 	slotReserved := true
 	releaseSlot := func() {
@@ -546,6 +518,7 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 		if m.hostInFlight[hostKey] <= 0 {
 			delete(m.hostInFlight, hostKey)
 		}
+		m.notifySlotWaitersLocked()
 		m.mu.Unlock()
 	}
 	defer releaseSlot()
@@ -1189,6 +1162,7 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 			delete(m.hostInFlight, hostKey)
 		}
 		slotReserved = false
+		m.notifySlotWaitersLocked()
 		m.mu.Unlock()
 		if parentDead && !parentSuppressed && spec.ParentID != "" && !strings.EqualFold(spec.ParentID, jobs.RootAgentID) && m.hub != nil {
 			parentSuppressed = m.hub.IsSilent(spec.ParentID)
@@ -1629,6 +1603,7 @@ func (m *Manager) Dispose() {
 		remotes = append(remotes, rm)
 	}
 	m.hostRemotes = nil
+	m.notifySlotWaitersLocked()
 	m.mu.Unlock()
 
 	for _, inst := range all {
@@ -1791,6 +1766,9 @@ func (inst *subagentInstance) kill() {
 	sess := inst.sess
 	inst.mu.Unlock()
 
+	if inst.mgr != nil {
+		inst.mgr.notifySlotWaiters()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -1977,6 +1955,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 
 		inst.mgr.mu.Lock()
 		delete(inst.mgr.instances, inst.id)
+		inst.mgr.notifySlotWaitersLocked()
 		inst.mgr.mu.Unlock()
 
 		close(inst.done)
@@ -2022,6 +2001,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			}
 		}
 		inst.mu.Unlock()
+		inst.mgr.notifySlotWaiters()
 
 		if ctx.Err() != nil || suppressed {
 			return false

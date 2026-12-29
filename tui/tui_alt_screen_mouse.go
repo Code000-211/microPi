@@ -138,6 +138,17 @@ func parseWheelEvent(data string) (wheelEvent, bool) {
 	return wheelEvent{direction: direction, x: x, y: y, button: button}, true
 }
 
+// WheelDirection reports the vertical wheel direction of an input chunk,
+// with positive meaning up, or zero when data is not a vertical wheel event.
+// µPi: exposed for scrolling an extension dialog's capped transcript.
+func WheelDirection(data string) int {
+	wheel, ok := parseWheelEvent(data)
+	if !ok {
+		return 0
+	}
+	return -wheel.direction
+}
+
 // isMouseSequence reports whether data is any mouse report, so unhandled
 // reports are consumed rather than typed. Mirrors upstream isMouseSequence.
 func isMouseSequence(data string) bool {

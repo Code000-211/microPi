@@ -112,11 +112,13 @@ func (c *Controller) postBoardNote(kind, topic, body, author string) (coding.Boa
 	}
 	*target = append(*target, note)
 	if len(*target) > maxBoardNotes {
-		// Evict oldest non-claim notes first so active ownership claims are never silently dropped.
+		// Evict oldest non-claim notes first (never the just-appended note) so active ownership claims
+		// are preserved without silently dropping the note being posted right now.
 		excess := len(*target) - maxBoardNotes
+		lastIdx := len(*target) - 1
 		trimmed := make([]coding.BoardNote, 0, maxBoardNotes)
-		for _, existing := range *target {
-			if excess > 0 && !strings.EqualFold(existing.Kind, "claim") {
+		for i, existing := range *target {
+			if i < lastIdx && excess > 0 && !strings.EqualFold(existing.Kind, "claim") {
 				excess--
 				continue
 			}
@@ -164,7 +166,15 @@ func (c *Controller) editBoardNote(id, kind, topic, body, editor string) (coding
 	for i := range *target {
 		if strings.EqualFold((*target)[i].ID, id) {
 			if kind != "" {
-				(*target)[i].Kind = normalizeBoardNoteKind(kind)
+				nextKind := normalizeBoardNoteKind(kind)
+				// Prevent converting another author's non-claim note into a claim, which would
+				// attribute the new claim to the original (possibly retired) author instead of the editor.
+				if strings.EqualFold(nextKind, "claim") && !strings.EqualFold((*target)[i].Kind, "claim") &&
+					editor != "" && !strings.EqualFold(strings.TrimSpace((*target)[i].Author), strings.TrimSpace(editor)) {
+					c.mu.Unlock()
+					return coding.BoardNote{}, fmt.Errorf("cannot convert %s's %s note %s into a claim; post your own claim with board_post(kind: \"claim\")", (*target)[i].Author, (*target)[i].Kind, (*target)[i].ID)
+				}
+				(*target)[i].Kind = nextKind
 			}
 			if topic != "" {
 				(*target)[i].Topic = topic
@@ -371,6 +381,9 @@ func (c *Controller) makeBoardPostTool(author string) extension.ToolDefinition {
 		}`),
 		ExecutionMode: "sequential",
 		Execute: func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			if c.isSwarmPeerRetired(author) {
+				return extension.AgentToolResult{}, fmt.Errorf("board_post rejected: peer %s has already retired", author)
+			}
 			var input struct {
 				Kind  string `json:"kind"`
 				Topic string `json:"topic"`
@@ -482,6 +495,9 @@ func (c *Controller) makeBoardEditTool(editor string) extension.ToolDefinition {
 		}`),
 		ExecutionMode: "sequential",
 		Execute: func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			if c.isSwarmPeerRetired(editor) {
+				return extension.AgentToolResult{}, fmt.Errorf("board_edit rejected: peer %s has already retired", editor)
+			}
 			var input struct {
 				ID    string `json:"id"`
 				Kind  string `json:"kind"`
@@ -500,7 +516,7 @@ func (c *Controller) makeBoardEditTool(editor string) extension.ToolDefinition {
 	}
 }
 
-func (c *Controller) makeBoardDeleteTool() extension.ToolDefinition {
+func (c *Controller) makeBoardDeleteTool(actor string) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "board_delete",
 		Label:         "board_delete",
@@ -515,6 +531,9 @@ func (c *Controller) makeBoardDeleteTool() extension.ToolDefinition {
 		}`),
 		ExecutionMode: "sequential",
 		Execute: func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			if c.isSwarmPeerRetired(actor) {
+				return extension.AgentToolResult{}, fmt.Errorf("board_delete rejected: peer %s has already retired", actor)
+			}
 			var input struct {
 				ID string `json:"id"`
 			}
@@ -557,14 +576,14 @@ func boardEditRootTool(pi extension.API) extension.ToolDefinition {
 }
 
 func boardDeleteRootTool(pi extension.API) extension.ToolDefinition {
-	def := (&Controller{}).makeBoardDeleteTool()
+	def := (&Controller{}).makeBoardDeleteTool("root")
 	def.DefaultActive = new(false)
 	def.Execute = func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 		ctrl, err := controllerFromCtx(ctx, pi)
 		if err != nil {
 			return extension.AgentToolResult{}, err
 		}
-		return ctrl.makeBoardDeleteTool().Execute(ctx, id, args, upd)
+		return ctrl.makeBoardDeleteTool("root").Execute(ctx, id, args, upd)
 	}
 	return def
 }

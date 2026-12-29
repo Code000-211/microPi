@@ -474,11 +474,35 @@ func (u *UpiSettingsMenu) Render(width int) []string {
 		topLine = widthx.TruncateToWidth(topLine, width, "", false) + rst
 	}
 
-	// Category tab bar
-	var tabBuf strings.Builder
-	tabBuf.WriteByte(' ')
+	// Category tab bar (horizontally windowed so activeCat, e.g. 8:Vibecode, stays visible on narrow terminals)
+	tabWidths := make([]int, len(upiSettingsCategories))
+	totalTabW := 1
 	for i, name := range upiSettingsCategories {
-		label := fmt.Sprintf(" %d:%s ", i+1, name)
+		tabWidths[i] = widthx.VisibleWidth(fmt.Sprintf(" %d:%s ", i+1, name)) + 1
+		totalTabW += tabWidths[i]
+	}
+	startCat := 0
+	if totalTabW > innerW && u.searchQuery == "" && u.activeCat > 0 {
+		// Slide startCat right until activeCat fits inside innerW (reserving 2 cols for "‹ ").
+		for startCat < u.activeCat {
+			used := 2 // "‹ "
+			for i := startCat; i <= u.activeCat; i++ {
+				used += tabWidths[i]
+			}
+			if used <= innerW {
+				break
+			}
+			startCat++
+		}
+	}
+	var tabBuf strings.Builder
+	if startCat > 0 {
+		tabBuf.WriteString(dim + "‹" + rst + " ")
+	} else {
+		tabBuf.WriteByte(' ')
+	}
+	for i := startCat; i < len(upiSettingsCategories); i++ {
+		label := fmt.Sprintf(" %d:%s ", i+1, upiSettingsCategories[i])
 		if u.searchQuery == "" && i == u.activeCat {
 			tabBuf.WriteString(pillActive + label + rst + " ")
 		} else {
@@ -1524,9 +1548,23 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			DefaultValue: "off",
 			Kind:         upiSettingChoice,
 			Choices:      []string{"off", "suggest", "auto"},
-			Get:          func() string { return sm.GetExtraString("off", "vibecode", "mode") },
+			Get: func() string {
+				switch strings.ToLower(sm.GetExtraString("off", "vibecode", "mode")) {
+				case "suggest":
+					return "suggest"
+				case "auto":
+					return "auto"
+				default:
+					return "off"
+				}
+			},
 			Set: func(v string) error {
-				return sm.SetExtraPath(v, "vibecode", "mode")
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "off", "suggest", "auto":
+					return sm.SetExtraPath(strings.ToLower(strings.TrimSpace(v)), "vibecode", "mode")
+				default:
+					return fmt.Errorf("invalid vibecode.mode %q (want off, suggest, or auto)", v)
+				}
 			},
 			Reset: func() error { return sm.SetExtraPath(nil, "vibecode", "mode") },
 		},

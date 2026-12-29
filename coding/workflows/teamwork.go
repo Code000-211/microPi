@@ -49,9 +49,22 @@ func (c *Controller) teamworkExtraChildTools(mgr *subagents.Manager, agentID, ro
 	}
 	canBashChain := roleAllowsBashChain(roleSpec, roleOK)
 
+	// RETRACE Blind Diff Reader must stay strictly blind (no shared board or team tools).
+	if strings.EqualFold(strings.TrimSpace(role), "RETRACE Blind Diff Reader") {
+		return nil
+	}
+
 	// µPi: expose SMAT self-managing peer tools + curated board tools to /swarm workers,
 	// and curated board tools to /teamwork workers.
 	if c.isSwarmActive() {
+		// Read-only Swarm Auditor must not receive mutating SMAT or board-write tools.
+		if rt == "auditor" || strings.EqualFold(strings.TrimSpace(role), "Swarm Auditor") {
+			return []extension.ToolDefinition{
+				c.makeBoardReadTool(),
+				c.makeBoardSearchTool(),
+				c.makeTeamPeersTool(),
+			}
+		}
 		return c.smatChildTools(mgr, agentID, role, canBashChain)
 	}
 	if !c.isTeamworkActive() {
@@ -69,7 +82,7 @@ func (c *Controller) teamworkExtraChildTools(mgr *subagents.Manager, agentID, ro
 			c.makeBoardReadTool(),
 			c.makeBoardSearchTool(),
 			c.makeBoardEditTool("orchestrator"),
-			c.makeBoardDeleteTool(),
+			c.makeBoardDeleteTool("orchestrator"),
 		}
 		if c.config().Tournament.Enabled {
 			tools = append(tools, c.makeTournamentSolveTool(mgr, agentID))
@@ -83,7 +96,7 @@ func (c *Controller) teamworkExtraChildTools(mgr *subagents.Manager, agentID, ro
 			c.makeBoardReadTool(),
 			c.makeBoardSearchTool(),
 			c.makeBoardEditTool(author),
-			c.makeBoardDeleteTool(),
+			c.makeBoardDeleteTool(author),
 		}
 		if canBashChain {
 			tools = append(tools, c.makeBashChainTool())

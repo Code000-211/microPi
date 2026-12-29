@@ -72,19 +72,20 @@ type SwarmBoard struct {
 }
 
 type swarmState struct {
-	board             SwarmBoard
-	synthesisMarkdown string
-	schedCtx          context.Context
-	schedStop         context.CancelFunc
-	schedDone         chan struct{}
-	notified          bool
-	settleNudges      int
-	nextBoardNoteNum  int
-	nextRetryAt       map[string]time.Time
-	maxPeers          int
-	inflightRecruits  int
-	activePeers       map[string]smatPeerInfo
-	retiredPeers      map[string]smatRetiredPeer
+	board                  SwarmBoard
+	synthesisMarkdown      string
+	schedCtx               context.Context
+	schedStop              context.CancelFunc
+	schedDone              chan struct{}
+	notified               bool
+	settleNudges           int
+	nextBoardNoteNum       int
+	nextRetryAt            map[string]time.Time
+	maxPeers               int
+	inflightRecruits       int
+	inflightForkRecruiters map[string]int
+	activePeers            map[string]smatPeerInfo
+	retiredPeers           map[string]smatRetiredPeer
 }
 
 const maxSwarmSettleNudges = 8
@@ -96,6 +97,8 @@ func (c *Controller) onSwarmBeforeSettle(_ context.Context, evt *extension.Agent
 	if evt == nil || evt.Outcome != extension.AgentActivityCompleted {
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
+	// Reap dead/expired SMAT peers first so pure-SMAT runs don't stall on crashed peers.
+	c.reapDeadActivePeers()
 	c.mu.Lock()
 	if c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active {
 		c.mu.Unlock()
@@ -260,6 +263,12 @@ func renderSwarmBoardMarkdown(b SwarmBoard) string {
 			fmt.Fprintf(&sb, "- [%s] **%s** (%s, role=%s%s)\n", u.Status, u.ID, u.Title, u.TypeName, extra)
 		}
 	}
+	if len(b.RetiredPeers) > 0 {
+		sb.WriteString("\n## Retired Peers\n\n")
+		for _, rp := range b.RetiredPeers {
+			fmt.Fprintf(&sb, "- **%s** (%s): %s\n", rp.ID, rp.Role, rp.Summary)
+		}
+	}
 	if len(b.BoardNotes) > 0 {
 		sb.WriteString("\n## Shared Agent Board\n\n")
 		for _, n := range b.BoardNotes {
@@ -363,7 +372,7 @@ func (c *Controller) stopSwarm(reason string) {
 				retiredPeerIDs = append(retiredPeerIDs, id)
 			}
 		}
-		if len(activePeerIDs) > 0 {
+		if len(activePeerIDs) > 0 && c.activeMode == "swarm" {
 			c.releaseBoardClaimsByAuthorLocked(activePeerIDs...)
 		}
 		c.swarm.activePeers = make(map[string]smatPeerInfo)
@@ -450,7 +459,7 @@ func (c *Controller) pauseSwarm(reason string) error {
 				runningWorkers = append(runningWorkers, id)
 			}
 		}
-		if len(activePeerIDs) > 0 {
+		if len(activePeerIDs) > 0 && c.activeMode == "swarm" {
 			c.releaseBoardClaimsByAuthorLocked(activePeerIDs...)
 		}
 		c.swarm.activePeers = make(map[string]smatPeerInfo)
@@ -503,7 +512,8 @@ func (c *Controller) resumeSwarm() error {
 		return errors.New("no paused or saved /swarm objective to resume")
 	}
 	pending, running, done, failed := countSwarmUnits(c.swarm.board.Units)
-	if len(c.swarm.board.Units) > 0 && pending == 0 && running == 0 && failed == 0 && done == len(c.swarm.board.Units) && strings.TrimSpace(c.swarm.board.SynthesisPath) != "" {
+	if pending == 0 && running == 0 && failed == 0 && strings.TrimSpace(c.swarm.board.SynthesisPath) != "" &&
+		((len(c.swarm.board.Units) > 0 && done == len(c.swarm.board.Units)) || (len(c.swarm.board.Units) == 0 && len(c.swarm.board.RetiredPeers) > 0)) {
 		c.mu.Unlock()
 		return errors.New("swarm already completed and synthesized; start a new run with /swarm <objective>")
 	}
@@ -533,6 +543,12 @@ func (c *Controller) resumeSwarm() error {
 	c.swarm.settleNudges = 0
 	c.swarm.notified = false
 	c.swarm.nextRetryAt = make(map[string]time.Time)
+	if c.swarm.activePeers == nil {
+		c.swarm.activePeers = make(map[string]smatPeerInfo)
+	}
+	if c.swarm.retiredPeers == nil {
+		c.swarm.retiredPeers = make(map[string]smatRetiredPeer)
+	}
 	c.persistSwarmLocked()
 	c.mu.Unlock()
 
@@ -630,7 +646,8 @@ func canRetryUnit(attempts, maxRetries uint32) bool {
 	return attempts < maxRetries
 }
 
-// hasLiveForkedPeer reports whether any currently active SMAT peer was forked from workerID.
+// hasLiveForkedPeer reports whether any currently active SMAT peer (or in-flight forked recruit)
+// is a direct or transitive forked descendant of workerID, so killing workerID would cascade-kill it.
 func (c *Controller) hasLiveForkedPeer(workerID string) bool {
 	if workerID == "" {
 		return false
@@ -640,28 +657,50 @@ func (c *Controller) hasLiveForkedPeer(workerID string) bool {
 	if c.swarm == nil {
 		return false
 	}
+	if c.swarm.inflightForkRecruiters[workerID] > 0 {
+		return true
+	}
 	for _, p := range c.swarm.activePeers {
-		if p.Forked && p.RecruitedBy == workerID {
-			return true
+		curParent := p.RecruitedBy
+		curForked := p.Forked
+		visited := make(map[string]bool)
+		for curForked && curParent != "" {
+			if curParent == workerID {
+				return true
+			}
+			if visited[curParent] {
+				break
+			}
+			visited[curParent] = true
+			if ap, ok := c.swarm.activePeers[curParent]; ok {
+				curParent = ap.RecruitedBy
+				curForked = ap.Forked
+			} else if rp, ok := c.swarm.retiredPeers[curParent]; ok {
+				curParent = rp.RecruitedBy
+				curForked = rp.Forked
+			} else {
+				break
+			}
 		}
 	}
 	return false
 }
 
 // reapDeadActivePeers removes any active SMAT peers whose background subagent has terminated
-// unexpectedly (failed/timed out/killed/missing) without calling team_retire, releasing their
+// unexpectedly (done/failed/timed out/killed/missing) without calling team_retire, releasing their
 // open board claims so they cannot wedge swarm_collect or consume maxPeers slots.
 func (c *Controller) reapDeadActivePeers() {
 	if c.sess == nil || c.sess.BackgroundJobs() == nil {
 		return
 	}
 	c.mu.Lock()
-	if c.activeMode != "swarm" || c.swarm == nil || !c.swarm.board.Active || len(c.swarm.activePeers) == 0 {
+	sw := c.swarm
+	if c.activeMode != "swarm" || sw == nil || !sw.board.Active || len(sw.activePeers) == 0 {
 		c.mu.Unlock()
 		return
 	}
-	peerIDs := make([]string, 0, len(c.swarm.activePeers))
-	for id := range c.swarm.activePeers {
+	peerIDs := make([]string, 0, len(sw.activePeers))
+	for id := range sw.activePeers {
 		peerIDs = append(peerIDs, id)
 	}
 	c.mu.Unlock()
@@ -669,23 +708,33 @@ func (c *Controller) reapDeadActivePeers() {
 	var dead []string
 	for _, id := range peerIDs {
 		job, ok := c.sess.BackgroundJobs().Get(id)
-		if !ok || job.Status == jobs.StatusFailed || job.Status == jobs.StatusTimedOut || job.Status == jobs.StatusKilled {
+		if !ok || job.Status.IsTerminal() {
 			dead = append(dead, id)
 		}
 	}
 	if len(dead) == 0 {
 		return
 	}
+	changed := false
 	c.mu.Lock()
-	if c.swarm != nil {
+	if c.activeMode == "swarm" && c.swarm == sw && sw != nil && sw.board.Active {
+		var actuallyRemoved []string
 		for _, id := range dead {
-			delete(c.swarm.activePeers, id)
+			if _, ok := sw.activePeers[id]; ok {
+				delete(sw.activePeers, id)
+				actuallyRemoved = append(actuallyRemoved, id)
+			}
 		}
-		c.releaseBoardClaimsByAuthorLocked(dead...)
-		c.persistSwarmLocked()
+		if len(actuallyRemoved) > 0 {
+			c.releaseBoardClaimsByAuthorLocked(actuallyRemoved...)
+			c.persistSwarmLocked()
+			changed = true
+		}
 	}
 	c.mu.Unlock()
-	c.notify()
+	if changed {
+		c.notify()
+	}
 }
 
 // swarmTick reconciles running swarm workers against the job hub, captures completed results,
@@ -1279,6 +1328,9 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				}
 			}
 
+			// Reap dead/expired SMAT peers before checking activePeersCount so crashed peers don't block pure-SMAT collect.
+			ctrl.reapDeadActivePeers()
+
 			ctrl.mu.Lock()
 			if ctrl.swarm == nil {
 				ctrl.mu.Unlock()
@@ -1416,7 +1468,8 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					_ = writeAtomicFile(synthPath, []byte(synthText+"\n"))
 				}
 				ctrl.stopSwarmScheduler()
-				var killPeerIDs []string
+				var activePeerIDs []string
+				var preservePeerIDs []string
 				ctrl.mu.Lock()
 				if !ctrl.disposed && ctrl.swarm == swPtr && ctrl.swarm != nil && ctrl.swarm.board.Active {
 					if synthPath != "" {
@@ -1425,13 +1478,24 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 					ctrl.swarm.synthesisMarkdown = synthText
 					ctrl.swarm.board.Active = false
 					for id := range ctrl.swarm.activePeers {
-						killPeerIDs = append(killPeerIDs, id)
+						if id != "" && id != jobs.RootAgentID {
+							activePeerIDs = append(activePeerIDs, id)
+						}
 					}
 					for id := range ctrl.swarm.retiredPeers {
-						killPeerIDs = append(killPeerIDs, id)
+						if id != "" && id != jobs.RootAgentID {
+							preservePeerIDs = append(preservePeerIDs, id)
+						}
 					}
-					ctrl.swarm.activePeers = nil
-					ctrl.swarm.retiredPeers = nil
+					for _, u := range ctrl.swarm.board.Units {
+						if u.Status == "done" && u.WorkerID != "" && u.WorkerID != jobs.RootAgentID {
+							preservePeerIDs = append(preservePeerIDs, u.WorkerID)
+						}
+					}
+					if len(activePeerIDs) > 0 && ctrl.activeMode == "swarm" {
+						ctrl.releaseBoardClaimsByAuthorLocked(activePeerIDs...)
+					}
+					ctrl.swarm.activePeers = make(map[string]smatPeerInfo)
 					ctrl.persistSwarmLocked()
 				}
 				verifyStarted := false
@@ -1446,8 +1510,12 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				}
 				ctrl.mu.Unlock()
 				if mgr := subagents.ForSession(ctrl.sess); mgr != nil {
-					for _, id := range killPeerIDs {
-						mgr.Kill(id)
+					for _, id := range activePeerIDs {
+						mgr.PreserveWorktree(id, false)
+						_ = mgr.KillSilent(id)
+					}
+					for _, id := range preservePeerIDs {
+						_ = mgr.KillPreservingWorktreesSilent(id)
 					}
 				}
 				ctrl.syncActiveWorkflowTools()
@@ -1461,6 +1529,9 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 				"units":         out,
 				"boardNotes":    boardNotes,
 				"synthesisPath": synthPath,
+			}
+			if len(retiredPeers) > 0 {
+				payload["retiredPeers"] = retiredPeers
 			}
 			if synthText != "" {
 				if synthPath != "" {

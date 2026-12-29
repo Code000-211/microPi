@@ -177,11 +177,14 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 		}
 	}
 	if isGoalBlockedReply(lastText) {
-		// In Vibecode mode, do not immediately pause on a model's first [GOAL_BLOCKED] —
-		// nudge it once to proceed with its own recommended non-destructive path. If it
-		// confirms [GOAL_BLOCKED] again (genuinely destructive/irreversible or missing
-		// external credentials), pause cleanly on the second attempt.
-		if c.effectiveVibecodeModeLocked() != "off" && c.goal.vibeBlockerNudges < 1 {
+		// In Vibecode mode, do not immediately pause on a model's first non-destructive
+		// [GOAL_BLOCKED] — nudge it once to proceed with its own recommended non-destructive
+		// path, provided no guardrail (rounds/duration/cost/tokens) has been reached and the
+		// blocker is not explicitly destructive/irreversible or an external credential blocker.
+		if c.effectiveVibecodeModeLocked() != "off" &&
+			c.goal.vibeBlockerNudges < 1 &&
+			!isDestructiveOrExternalGoalBlocker(lastText) &&
+			c.goalGuardrailReasonLocked() == "" {
 			c.goal.vibeBlockerNudges++
 			c.goal.snap.Round++
 			c.persistGoalLocked()
@@ -191,7 +194,7 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 			drafts := append([]extension.SessionBoundaryDraft(nil), evt.Entries...)
 			drafts = append(drafts, extension.SessionBoundaryDraft{
 				Type:       extension.SessionBoundaryDraftCustomMessage,
-				CustomType: "micropi-goal-continuation",
+				CustomType: "micropi-goal-continue",
 				Content:    "[VIBECODE AUTO-DECIDE] Vibecode mode is active: do NOT pause or ask the user how to proceed on non-destructive choices or ambiguities. Immediately execute your own recommended non-destructive approach, note your assumption briefly, and finish the goal. Only emit [GOAL_BLOCKED] again if proceeding is genuinely destructive/irreversible (data loss, force-push, deleting user data) or requires missing external credentials.",
 				Display:    false,
 			})
@@ -213,13 +216,10 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 		}
 		return extension.AgentBeforeSettleEventResult{}, false
 	}
-	c.goal.vibeBlockerNudges = 0
 
-	// Evaluate guardrails (rounds, duration, cost).
+	// Evaluate guardrails (rounds, duration, cost, tokens).
 	g := &c.goal.snap
-	elapsed := time.Since(c.goal.startedAt)
-	if g.MaxRounds > 0 && g.Round >= g.MaxRounds {
-		reason := fmt.Sprintf("reached max rounds (%d/%d)", g.Round, g.MaxRounds)
+	if reason := c.goalGuardrailReasonLocked(); reason != "" {
 		g.Active = false
 		g.VerifierSummary = reason
 		c.activeMode = ""
@@ -232,65 +232,6 @@ func (c *Controller) onGoalBeforeSettle(ctx context.Context, evt *extension.Agen
 			ui.Notify("Goal paused: "+reason, "warning")
 		}
 		return extension.AgentBeforeSettleEventResult{}, false
-	}
-	var elapsedMs uint64
-	if elapsed > 0 {
-		elapsedMs = uint64(elapsed.Milliseconds())
-	}
-	var maxDurationMin uint64
-	if g.MaxDurationMin > 0 {
-		maxDurationMin = uint64(g.MaxDurationMin)
-	}
-	if goalDurationExceeded(elapsedMs, maxDurationMin) {
-		reason := fmt.Sprintf("reached max duration (%dm)", g.MaxDurationMin)
-		g.Active = false
-		g.VerifierSummary = reason
-		c.activeMode = ""
-		c.persistGoalLocked()
-		ui := c.lastUI
-		c.mu.Unlock()
-		c.syncActiveWorkflowTools()
-		c.notify()
-		if ui != nil {
-			ui.Notify("Goal paused: "+reason, "warning")
-		}
-		return extension.AgentBeforeSettleEventResult{}, false
-	}
-	if g.MaxCostUSD > 0 && c.sess != nil {
-		spent := c.sess.GetSessionStats().Cost - c.goal.initialCost
-		if spent >= g.MaxCostUSD {
-			reason := fmt.Sprintf("reached max cost budget ($%.2f / $%.2f)", spent, g.MaxCostUSD)
-			g.Active = false
-			g.VerifierSummary = reason
-			c.activeMode = ""
-			c.persistGoalLocked()
-			ui := c.lastUI
-			c.mu.Unlock()
-			c.syncActiveWorkflowTools()
-			c.notify()
-			if ui != nil {
-				ui.Notify("Goal paused: "+reason, "warning")
-			}
-			return extension.AgentBeforeSettleEventResult{}, false
-		}
-	}
-	if g.MaxTokens > 0 && c.sess != nil {
-		spentTokens := c.sess.GetSessionStats().Tokens.Total - c.goal.initialTokens
-		if spentTokens >= g.MaxTokens {
-			reason := fmt.Sprintf("reached max token budget (%d / %d tokens)", spentTokens, g.MaxTokens)
-			g.Active = false
-			g.VerifierSummary = reason
-			c.activeMode = ""
-			c.persistGoalLocked()
-			ui := c.lastUI
-			c.mu.Unlock()
-			c.syncActiveWorkflowTools()
-			c.notify()
-			if ui != nil {
-				ui.Notify("Goal paused: "+reason, "warning")
-			}
-			return extension.AgentBeforeSettleEventResult{}, false
-		}
 	}
 
 	g.Round++
@@ -842,6 +783,83 @@ func droppedIncompleteCriteria(prev, next []coding.GoalCriterionSnapshot) []codi
 		dropped = append(dropped, cr)
 	}
 	return dropped
+}
+
+// goalGuardrailReasonLocked returns a non-empty pause reason if any /goal guardrail
+// (rounds, duration, cost, tokens) has been reached. Caller must hold c.mu.
+func (c *Controller) goalGuardrailReasonLocked() string {
+	if c.goal == nil {
+		return ""
+	}
+	g := &c.goal.snap
+	if g.MaxRounds > 0 && g.Round >= g.MaxRounds {
+		return fmt.Sprintf("reached max rounds (%d/%d)", g.Round, g.MaxRounds)
+	}
+	elapsed := time.Since(c.goal.startedAt)
+	var elapsedMs uint64
+	if elapsed > 0 {
+		elapsedMs = uint64(elapsed.Milliseconds())
+	}
+	var maxDurationMin uint64
+	if g.MaxDurationMin > 0 {
+		maxDurationMin = uint64(g.MaxDurationMin)
+	}
+	if goalDurationExceeded(elapsedMs, maxDurationMin) {
+		return fmt.Sprintf("reached max duration (%dm)", g.MaxDurationMin)
+	}
+	if g.MaxCostUSD > 0 && c.sess != nil {
+		spent := c.sess.GetSessionStats().Cost - c.goal.initialCost
+		if spent >= g.MaxCostUSD {
+			return fmt.Sprintf("reached max cost budget ($%.2f / $%.2f)", spent, g.MaxCostUSD)
+		}
+	}
+	if g.MaxTokens > 0 && c.sess != nil {
+		spentTokens := c.sess.GetSessionStats().Tokens.Total - c.goal.initialTokens
+		if spentTokens >= g.MaxTokens {
+			return fmt.Sprintf("reached max token budget (%d / %d tokens)", spentTokens, g.MaxTokens)
+		}
+	}
+	return ""
+}
+
+// isDestructiveOrExternalGoalBlocker reports whether a [GOAL_BLOCKED] reply explicitly
+// cites a destructive/irreversible action or missing external credentials/service so
+// Vibecode auto-decide pauses immediately instead of nudging the agent to proceed.
+func isDestructiveOrExternalGoalBlocker(text string) bool {
+	lower := strings.ToLower(text)
+	// Strip "non-destructive" / "nondestructive" so safe phrasing does not trigger "destructive".
+	sanitized := strings.NewReplacer("non-destructive", "", "nondestructive", "").Replace(lower)
+	for _, kw := range []string{
+		"force-push",
+		"force push",
+		"git push --force",
+		"git push -f",
+		"drop database",
+		"drop table",
+		"truncate table",
+		"wipe database",
+		"production database",
+		"rm -rf",
+		"delete user data",
+		"data loss",
+		"irreversible",
+		"destructive",
+		"missing credentials",
+		"missing api key",
+		"no api key",
+		"need credentials",
+		"requires credentials",
+		"missing token",
+		"missing secret",
+		"authentication required",
+		"unreachable external",
+		"service is offline",
+	} {
+		if strings.Contains(sanitized, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // µPi: isGoalBlockedReply reports whether an assistant reply explicitly placed [GOAL_BLOCKED]

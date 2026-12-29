@@ -259,6 +259,7 @@ func (c *Controller) loadArtifacts() {
 		if json.Unmarshal(raw, &sb) == nil {
 			sb.ArtifactPath = filepath.Join(dir, "swarm", "SWARM_BOARD.md")
 			// Do not auto-restart orphaned swarm schedulers on cold reload; keep board readable for /swarm status.
+			wasActive := sb.Active
 			sb.Active = false
 			synthMD := ""
 			if sb.SynthesisPath != "" {
@@ -271,6 +272,18 @@ func (c *Controller) loadArtifacts() {
 				time.Now().UTC(),
 				"interrupted: listener terminated or restarted before unit completed",
 			)
+			if wasActive {
+				// No subagent peers survive a cold restart; drop stale open claims so they don't wedge resumed sessions.
+				kept := make([]coding.BoardNote, 0, len(sb.BoardNotes))
+				for _, n := range sb.BoardNotes {
+					if strings.EqualFold(n.Kind, "claim") {
+						continue
+					}
+					kept = append(kept, n)
+				}
+				sb.BoardNotes = kept
+				reconciled = true
+			}
 			retiredPeers := make(map[string]smatRetiredPeer, len(sb.RetiredPeers))
 			for _, rp := range sb.RetiredPeers {
 				if rp.ID != "" {
@@ -953,7 +966,9 @@ func (c *Controller) Dispose() {
 		done = c.teamwork.watchdogDone
 		c.teamwork.watchdogStop = nil
 	}
+	var swarmWasActive bool
 	if c.swarm != nil {
+		swarmWasActive = c.swarm.board.Active
 		swarmStop = c.swarm.schedStop
 		swarmDone = c.swarm.schedDone
 		c.swarm.schedStop = nil
@@ -1039,11 +1054,19 @@ func (c *Controller) Dispose() {
 	c.teamworkOrchIDs = nil
 	if c.swarm != nil {
 		c.swarm.board.Active = false
+		if len(c.swarm.activePeers) > 0 {
+			activePeerIDs := make([]string, 0, len(c.swarm.activePeers))
+			for id := range c.swarm.activePeers {
+				activePeerIDs = append(activePeerIDs, id)
+			}
+			c.releaseBoardClaimsByAuthorLocked(activePeerIDs...)
+			c.swarm.activePeers = make(map[string]smatPeerInfo)
+		}
 		if reconcileInterruptedSwarmUnits(
 			&c.swarm.board,
 			time.Now().UTC(),
 			"interrupted: session disposed before unit completed",
-		) || swarmStop != nil {
+		) || swarmStop != nil || swarmWasActive {
 			c.persistSwarmLocked()
 		}
 	}

@@ -201,28 +201,22 @@ func (v VibecodeConfig) ModelFor(wf string) string {
 		raw = v.Models.Autoresearch
 	}
 	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "(inherit)" {
+	if raw == "" || strings.EqualFold(raw, "(inherit)") {
 		return ""
 	}
 	return raw
 }
 
 func (v VibecodeConfig) EffectiveMaxPerTurn() int {
-	if v.MaxDispatchesPerTurn == nil {
+	if v.MaxDispatchesPerTurn == nil || *v.MaxDispatchesPerTurn < 0 {
 		return DefaultVibecodeMaxPerTurn
-	}
-	if *v.MaxDispatchesPerTurn < 0 {
-		return 0
 	}
 	return *v.MaxDispatchesPerTurn
 }
 
 func (v VibecodeConfig) EffectiveMaxPerSession() int {
-	if v.MaxDispatchesPerSession == nil {
+	if v.MaxDispatchesPerSession == nil || *v.MaxDispatchesPerSession < 0 {
 		return DefaultVibecodeMaxPerSession
-	}
-	if *v.MaxDispatchesPerSession < 0 {
-		return 0
 	}
 	return *v.MaxDispatchesPerSession
 }

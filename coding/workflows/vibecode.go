@@ -79,11 +79,11 @@ func (c *Controller) checkVibecodeAskQuestionToolCall(toolName string) (bool, st
 }
 
 // onVibecodeUserTurnStart resets per-turn dispatch counters and cooldowns (`step .startUserTurn`),
-// and returns a prefix-cache-friendly delta instruction block ONLY when the effective Vibecode
-// mode changed since the last injected block (Codex Persistent Mode pattern).
+// syncs coordinator model lease & tool loadout when the effective mode changes (e.g. via
+// settings.json), and returns a prefix-cache-friendly delta instruction block ONLY when the
+// effective Vibecode mode changed since the last injected block (Codex Persistent Mode pattern).
 func (c *Controller) onVibecodeUserTurnStart() string {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.activeMode == "" {
 		c.vibecodeDispatchesThisTurn = 0
 		c.vibecodeDeclinedThisTurn = false
@@ -92,13 +92,35 @@ func (c *Controller) onVibecodeUserTurnStart() string {
 	mode := c.effectiveVibecodeModeLocked()
 	prev := c.vibecodeLastInjectedMode
 	if mode == prev || (mode == "off" && prev == "") {
+		c.mu.Unlock()
 		return ""
 	}
 	c.vibecodeLastInjectedMode = mode
+	cfg := c.configLocked().Vibecode
+	ui := c.lastUI
+	var releaseWf, releaseCoord *vibecodeModelLease
+	needAcquireCoord := false
+	if mode == "off" {
+		releaseWf, releaseCoord = c.detachVibecodeLeasesForOffLocked()
+	} else if (prev == "" || prev == "off") && c.activeMode == "" && !c.vibecodeStartingWorkflow && c.vibecodeCoordLease == nil {
+		needAcquireCoord = true
+	}
+	c.mu.Unlock()
+
+	if releaseWf != nil {
+		c.releaseModelLease(releaseWf)
+	}
+	if releaseCoord != nil {
+		c.releaseModelLease(releaseCoord)
+	}
+	if needAcquireCoord {
+		c.tryAcquireVibecodeCoordLease(cfg, ui)
+	}
+	c.syncActiveWorkflowTools()
+
 	if mode == "off" {
 		return vibecodeRemovalNotice
 	}
-	cfg := c.configLocked().Vibecode
 	body := buildVibecodePrompt(mode, cfg)
 	if prev != "" && prev != "off" {
 		return vibecodeReplacementNotice + "\n\n" + body
@@ -122,10 +144,18 @@ func buildVibecodePrompt(mode string, cfg VibecodeConfig) string {
 	fmt.Fprintf(&b, "<vibecode_mode mode=%q>\n", mode)
 	fmt.Fprintf(&b, "Vibecode autonomous orchestration is active (mode=%s). Allowed hands-off workflows: %s.\n", mode, allowedStr)
 	b.WriteString("Use vibecode_dispatch(workflow, reason, task) when a task genuinely benefits from a specialized workflow:\n")
-	b.WriteString("- hydra: parallel read-only web/codebase research before making decisions.\n")
-	b.WriteString("- goal: autonomous end-to-end execution with verification until fully complete.\n")
-	b.WriteString("- teamwork: complex multi-file engineering needing Architect/Coder/Reviewer gates.\n")
-	b.WriteString("- swarm: large tasks that decompose cleanly into independent parallel slices.\n")
+	if cfg.AllowsWorkflow("hydra") {
+		b.WriteString("- hydra: parallel read-only web/codebase research before making decisions.\n")
+	}
+	if cfg.AllowsWorkflow("goal") {
+		b.WriteString("- goal: autonomous end-to-end execution with verification until fully complete.\n")
+	}
+	if cfg.AllowsWorkflow("teamwork") {
+		b.WriteString("- teamwork: complex multi-file engineering needing Architect/Coder/Reviewer gates.\n")
+	}
+	if cfg.AllowsWorkflow("swarm") {
+		b.WriteString("- swarm: large tasks that decompose cleanly into independent parallel slices.\n")
+	}
 	if cfg.AllowsWorkflow("autoresearch") {
 		b.WriteString("- autoresearch: unattended iterative experiment/optimization loops.\n")
 	}
@@ -200,6 +230,50 @@ func (c *Controller) releaseVibecodeWorkflowLease() {
 	c.releaseModelLease(lease)
 }
 
+// detachVibecodeLeasesForOffLocked prepares lease release or folding when Vibecode
+// transitions to "off". Caller must hold c.mu and release returned leases after unlocking.
+func (c *Controller) detachVibecodeLeasesForOffLocked() (releaseWf, releaseCoord *vibecodeModelLease) {
+	if c.activeMode == "" && !c.vibecodeStartingWorkflow {
+		releaseWf = c.vibecodeWorkflowLease
+		c.vibecodeWorkflowLease = nil
+		releaseCoord = c.vibecodeCoordLease
+		c.vibecodeCoordLease = nil
+		return releaseWf, releaseCoord
+	}
+	if c.vibecodeCoordLease != nil {
+		// Active workflow is still running: fold coordLease into workflowLease so
+		// endWorkflow restores the original base model instead of coordModel.
+		if c.vibecodeWorkflowLease != nil && sameAIModel(c.vibecodeWorkflowLease.savedModel, c.vibecodeCoordLease.switchedModel) {
+			c.vibecodeWorkflowLease.savedModel = c.vibecodeCoordLease.savedModel
+		} else if c.vibecodeWorkflowLease == nil {
+			c.vibecodeWorkflowLease = c.vibecodeCoordLease
+		} else {
+			releaseCoord = c.vibecodeCoordLease
+		}
+		c.vibecodeCoordLease = nil
+	}
+	return nil, releaseCoord
+}
+
+func (c *Controller) tryAcquireVibecodeCoordLease(cfg VibecodeConfig, ui extension.UIContext) {
+	coordSpec := cfg.ModelFor("coordinator")
+	if coordSpec == "" {
+		return
+	}
+	lease := c.acquireVibecodeModelLease(coordSpec, ui)
+	if lease == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.effectiveVibecodeModeLocked() != "off" && c.activeMode == "" && !c.vibecodeStartingWorkflow && c.vibecodeCoordLease == nil {
+		c.vibecodeCoordLease = lease
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	c.releaseModelLease(lease)
+}
+
 // setVibecodeMode changes the session-local Vibecode mode in memory (never mutates settings.json).
 func (c *Controller) setVibecodeMode(newMode string, ui extension.UIContext) {
 	norm := strings.ToLower(strings.TrimSpace(newMode))
@@ -219,28 +293,11 @@ func (c *Controller) setVibecodeMode(newMode string, ui extension.UIContext) {
 	c.vibecodeModeSet = true
 	c.vibecodeDeclinedThisTurn = false
 	cfg := c.configLocked().Vibecode
-	activeWf := c.activeMode
 	var releaseWf, releaseCoord *vibecodeModelLease
 	needAcquireCoord := false
 	if norm == "off" {
-		if activeWf == "" {
-			releaseWf = c.vibecodeWorkflowLease
-			c.vibecodeWorkflowLease = nil
-			releaseCoord = c.vibecodeCoordLease
-			c.vibecodeCoordLease = nil
-		} else if c.vibecodeCoordLease != nil {
-			// Active workflow is still running: fold coordLease into workflowLease so
-			// endWorkflow restores the original base model instead of coordModel.
-			if c.vibecodeWorkflowLease != nil && sameAIModel(c.vibecodeWorkflowLease.savedModel, c.vibecodeCoordLease.switchedModel) {
-				c.vibecodeWorkflowLease.savedModel = c.vibecodeCoordLease.savedModel
-			} else if c.vibecodeWorkflowLease == nil {
-				c.vibecodeWorkflowLease = c.vibecodeCoordLease
-			} else {
-				releaseCoord = c.vibecodeCoordLease
-			}
-			c.vibecodeCoordLease = nil
-		}
-	} else if prev == "off" && activeWf == "" && c.vibecodeCoordLease == nil {
+		releaseWf, releaseCoord = c.detachVibecodeLeasesForOffLocked()
+	} else if prev == "off" && c.activeMode == "" && !c.vibecodeStartingWorkflow && c.vibecodeCoordLease == nil {
 		needAcquireCoord = true
 	}
 	c.mu.Unlock()
@@ -252,22 +309,9 @@ func (c *Controller) setVibecodeMode(newMode string, ui extension.UIContext) {
 		c.releaseModelLease(releaseCoord)
 	}
 	if needAcquireCoord {
-		if coordSpec := cfg.ModelFor("coordinator"); coordSpec != "" {
-			if lease := c.acquireVibecodeModelLease(coordSpec, ui); lease != nil {
-				c.mu.Lock()
-				if c.effectiveVibecodeModeLocked() != "off" && c.vibecodeCoordLease == nil {
-					c.vibecodeCoordLease = lease
-				} else {
-					c.mu.Unlock()
-					c.releaseModelLease(lease)
-					goto syncAndNotify
-				}
-				c.mu.Unlock()
-			}
-		}
+		c.tryAcquireVibecodeCoordLease(cfg, ui)
 	}
 
-syncAndNotify:
 	c.syncActiveWorkflowTools()
 	c.notify()
 }
@@ -311,6 +355,7 @@ func vibecodeDispatchTool(pi extension.API) extension.ToolDefinition {
 		PromptSnippet: "Dispatch an autonomous workflow (hydra, goal, teamwork, swarm) in Vibecode mode.",
 		Parameters:    vibecodeDispatchParamsSchema,
 		ExecutionMode: "sequential",
+		DefaultActive: new(false),
 		Execute: func(ctx context.Context, _ string, raw json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
@@ -348,6 +393,9 @@ func (c *Controller) validateVibecodeDispatchLocked(wf string) (mode string, cfg
 	}
 	if c.activeMode != "" {
 		return mode, cfg, fmt.Sprintf("vibecode_dispatch rejected: workflow %q is already active (nesting is not allowed).", c.activeMode)
+	}
+	if c.vibecodeStartingWorkflow {
+		return mode, cfg, "vibecode_dispatch rejected: another workflow dispatch is already starting (nesting is not allowed)."
 	}
 	if c.vibecodeDeclinedThisTurn {
 		return mode, cfg, "vibecode_dispatch rejected: user already declined a Vibecode proposal in this turn; continue normally."
@@ -422,38 +470,37 @@ func (c *Controller) executeVibecodeDispatch(ctx context.Context, wf, reason, ta
 		}
 
 		// Atomicity Assumption 1 (`formal/Correspondence.md`): re-verify state under c.mu
-		// after the blocking UI dialog returns before starting the workflow.
+		// after the blocking UI dialog returns before acquiring the model lease.
 		c.mu.Lock()
 		_, cfg, reject = c.validateVibecodeDispatchLocked(wf)
-		if reject != "" {
-			c.mu.Unlock()
-			return vibecodeRejectResult(reject)
-		}
-		if switchToAuto {
-			c.vibecodeMode = "auto"
-			c.vibecodeModeSet = true
-		}
 		c.mu.Unlock()
-		if switchToAuto {
-			c.notify()
+		if reject != "" {
+			return vibecodeRejectResult(reject)
 		}
 	}
 
 	// Acquire per-workflow model lease (warns & falls back cleanly if unavailable).
 	lease := c.acquireVibecodeModelLease(cfg.ModelFor(wf), ui)
 
-	// Commit dispatch counters + lease atomically before starting the workflow.
+	// Commit mode transition, dispatch counters, and lease atomically before starting the workflow.
 	c.mu.Lock()
 	if _, _, reject = c.validateVibecodeDispatchLocked(wf); reject != "" {
 		c.mu.Unlock()
 		c.releaseModelLease(lease)
 		return vibecodeRejectResult(reject)
 	}
+	if switchToAuto {
+		c.vibecodeMode = "auto"
+		c.vibecodeModeSet = true
+	}
 	c.vibecodeDispatchesThisTurn++
 	c.vibecodeDispatchesSession++
 	c.vibecodeWorkflowLease = lease
 	c.vibecodeStartingWorkflow = true
 	c.mu.Unlock()
+	if switchToAuto {
+		c.notify()
+	}
 	defer func() {
 		c.mu.Lock()
 		c.vibecodeStartingWorkflow = false

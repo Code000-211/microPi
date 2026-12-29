@@ -459,3 +459,180 @@ func TestVibecodeGoalBlockedAutoDecidesNonDestructiveBeforePausing(t *testing.T)
 		t.Fatalf("expected goal paused after 2nd confirmed blocker, got ActiveMode=%q", snap.ActiveMode)
 	}
 }
+
+func TestVibecodeConfigNegativeCapsFallbackToDefaults(t *testing.T) {
+	neg1, neg5, zero := -1, -5, 0
+	cfg := VibecodeConfig{
+		MaxDispatchesPerTurn:    &neg1,
+		MaxDispatchesPerSession: &neg5,
+		Models:                  VibecodeModelsConfig{Coordinator: " (INHERIT) "},
+	}
+	if got := cfg.EffectiveMaxPerTurn(); got != DefaultVibecodeMaxPerTurn {
+		t.Fatalf("negative MaxDispatchesPerTurn = %d, want default %d (must not become 0/unlimited)", got, DefaultVibecodeMaxPerTurn)
+	}
+	if got := cfg.EffectiveMaxPerSession(); got != DefaultVibecodeMaxPerSession {
+		t.Fatalf("negative MaxDispatchesPerSession = %d, want default %d (must not become 0/unlimited)", got, DefaultVibecodeMaxPerSession)
+	}
+	if got := cfg.ModelFor("coordinator"); got != "" {
+		t.Fatalf("ModelFor('(INHERIT)') = %q, want empty", got)
+	}
+	unlimited := VibecodeConfig{
+		MaxDispatchesPerTurn:    &zero,
+		MaxDispatchesPerSession: &zero,
+	}
+	if got := unlimited.EffectiveMaxPerTurn(); got != 0 {
+		t.Fatalf("explicit 0 MaxDispatchesPerTurn = %d, want 0 (unlimited)", got)
+	}
+	if got := unlimited.EffectiveMaxPerSession(); got != 0 {
+		t.Fatalf("explicit 0 MaxDispatchesPerSession = %d, want 0 (unlimited)", got)
+	}
+}
+
+func TestVibecodeStartingWorkflowBlocksConcurrentDispatch(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, extensiontest.NewFake())
+	defer releaseSession(sess)
+
+	ctrl.setVibecodeMode("auto", nil)
+	ctrl.mu.Lock()
+	ctrl.vibecodeStartingWorkflow = true
+	ctrl.mu.Unlock()
+
+	if _, err := ctrl.executeVibecodeDispatch(sessionTestCtx(sess), "hydra", "race", "topic"); err == nil {
+		t.Fatal("expected dispatch rejected while another dispatch is already starting")
+	}
+}
+
+func TestVibecodeSettingsDrivenModeSyncsCoordLeaseAndTools(t *testing.T) {
+	pi := extensiontest.NewFake()
+	ui := newFakeAskUI()
+	sess, svcs := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, ui, map[string]any{
+		"vibecode": map[string]any{
+			"mode":   "auto",
+			"models": map[string]any{"coordinator": "coordprov/coord-model"},
+		},
+	})
+	ctrl := forSession(sess, pi)
+	defer releaseSession(sess)
+	ctrl.rememberUI(ui)
+
+	origModel := sess.Model()
+	coordModel := &ai.Model{
+		ID:          "coord-model",
+		DisplayName: "Coord Model",
+		Provider:    origModel.Provider,
+		ProviderMeta: ai.ProviderMetadata{
+			ProviderID: "coordprov",
+		},
+	}
+	if err := svcs.ModelRuntime().RegisterProvider("coordprov", coding.ProviderConfigInput{
+		BaseURL: "https://example.test/v1",
+		API:     ai.APIOpenAICompletions,
+		APIKey:  "test-key",
+		Models:  []ai.AnyModel{coordModel},
+	}); err != nil {
+		t.Fatalf("RegisterProvider: %v", err)
+	}
+
+	// First user turn with settings-driven vibecode.mode="auto" acquires coordLease and injects prompt.
+	delta := ctrl.onVibecodeUserTurnStart()
+	if !strings.Contains(delta, `<vibecode_mode mode="auto">`) {
+		t.Fatalf("expected auto prompt delta, got %q", delta)
+	}
+	if !sameAIModel(sess.Model(), coordModel) {
+		t.Fatalf("expected settings-driven coordinator model %q acquired on first turn, got %q", coordModel.ID, sess.Model().ID)
+	}
+
+	// Turning off via settings.json releases coordLease on next user turn.
+	if err := svcs.SettingsManager().SetExtraPath("off", "vibecode", "mode"); err != nil {
+		t.Fatalf("SetExtraPath off: %v", err)
+	}
+	removed := ctrl.onVibecodeUserTurnStart()
+	if removed != vibecodeRemovalNotice {
+		t.Fatalf("expected removal notice, got %q", removed)
+	}
+	if !sameAIModel(sess.Model(), origModel) {
+		t.Fatalf("expected origModel %q restored after settings-driven off, got %q", origModel.ID, sess.Model().ID)
+	}
+}
+
+func TestVibecodeGoalBlockedDestructivePausesImmediately(t *testing.T) {
+	if isDestructiveOrExternalGoalBlocker("[GOAL_BLOCKED]\nShould I take Option A (non-destructive) or Option B?") {
+		t.Fatal("non-destructive phrasing must not be misclassified as destructive")
+	}
+
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "[GOAL_BLOCKED]\nCannot proceed without running git push --force to main (destructive)."}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, extensiontest.NewFake())
+	defer releaseSession(sess)
+
+	if _, err := sess.Send(context.Background(), "work on goal"); err != nil {
+		t.Fatalf("sess.Send: %v", err)
+	}
+
+	ctrl.setVibecodeMode("auto", nil)
+	ctrl.startGoal("Deploy changes")
+
+	res, handled := ctrl.onGoalBeforeSettle(context.Background(), &extension.AgentBeforeSettleEvent{
+		Outcome: extension.AgentActivityCompleted,
+	})
+	if handled || (res.Continue != nil && *res.Continue) {
+		t.Fatalf("destructive [GOAL_BLOCKED] must pause immediately without auto-decide nudge, got handled=%v res=%+v", handled, res)
+	}
+	if snap := ctrl.Snapshot(); snap.ActiveMode != "" {
+		t.Fatalf("expected goal paused on destructive blocker, got ActiveMode=%q", snap.ActiveMode)
+	}
+}
+
+func TestVibecodeGoalBlockedRespectsGuardrailsAndPreventsAlternatingLoop(t *testing.T) {
+	turn := 0
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		turn++
+		if turn > 6 {
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "[GOAL_BLOCKED]\nsafety stop"}}
+		}
+		if turn%2 == 1 {
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "[GOAL_BLOCKED]\nShould I pick Option A or Option B?"}}
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "Still thinking about Option A..."}}
+	}, newFakeAskUI(), nil)
+	ctrl := forSession(sess, extensiontest.NewFake())
+	defer releaseSession(sess)
+
+	ctrl.setVibecodeMode("auto", nil)
+
+	// 1. Guardrail check: if MaxRounds is already reached, [GOAL_BLOCKED] must NOT auto-continue past MaxRounds.
+	if _, err := sess.Send(context.Background(), "turn 1"); err != nil {
+		t.Fatalf("sess.Send turn 1: %v", err)
+	}
+	ctrl.startGoal("Bounded goal")
+	ctrl.mu.Lock()
+	ctrl.goal.snap.MaxRounds = 1
+	ctrl.goal.snap.Round = 1
+	ctrl.mu.Unlock()
+	resCap, handledCap := ctrl.onGoalBeforeSettle(context.Background(), &extension.AgentBeforeSettleEvent{
+		Outcome: extension.AgentActivityCompleted,
+	})
+	if handledCap || (resCap.Continue != nil && *resCap.Continue) {
+		t.Fatalf("expected [GOAL_BLOCKED] at MaxRounds=1 to pause instead of bypassing guardrail, got handled=%v res=%+v", handledCap, resCap)
+	}
+
+	// 2. Alternating loop guard: [GOAL_BLOCKED] -> non-blocked turn -> [GOAL_BLOCKED] must pause on 2nd blocker
+	// instead of resetting vibeBlockerNudges on the intermediate non-blocked turn.
+	turn = 0
+	ctrl.startGoal("Alternating loop test")
+	if _, err := sess.Send(context.Background(), "work on alternating goal"); err != nil {
+		t.Fatalf("sess.Send alternating: %v", err)
+	}
+	if turn != 3 {
+		t.Fatalf("expected alternating [GOAL_BLOCKED] -> normal -> [GOAL_BLOCKED] to stop at turn 3, got turn=%d", turn)
+	}
+	if snap := ctrl.Snapshot(); snap.ActiveMode != "" {
+		t.Fatalf("expected goal paused after 2nd blocker, got ActiveMode=%q", snap.ActiveMode)
+	}
+}

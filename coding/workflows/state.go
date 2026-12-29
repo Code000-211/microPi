@@ -28,12 +28,10 @@ type Controller struct {
 	pi   extension.API
 
 	mu                 sync.Mutex
-	activeMode         string // "" | "grill" | "plan" | "architect" | "formal-design" | "verify" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
+	activeMode         string // "" | "grill" | "plan" | "formal-design" | "verify" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
 	grillTopic         string
 	hydraTopic         string
 	hydraPeers         int
-	architectPeers     int
-	architectFast      bool
 	formalDesignPeers  int
 	formalDesignOrigin bool
 	formalGraph        *FormalDesignGraph
@@ -429,8 +427,6 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 		c.stopGrill()
 	case "plan":
 		c.exitPlan()
-	case "architect":
-		c.exitArchitect()
 	case "formal-design":
 		c.exitFormalDesign()
 	case "verify":
@@ -450,7 +446,7 @@ func (c *Controller) deactivateOtherModes(keepMode string) {
 
 func modeDisablesUpdateSteps(mode string) bool {
 	switch mode {
-	case "plan", "architect", "formal-design", "verify", "goal", "teamwork", "swarm", "autoresearch":
+	case "plan", "formal-design", "verify", "goal", "teamwork", "swarm", "autoresearch":
 		return true
 	default:
 		return false
@@ -474,7 +470,7 @@ func (c *Controller) syncActiveWorkflowTools() {
 		want["tournament_solve"] = true
 	}
 	switch mode {
-	case "plan", "architect":
+	case "plan":
 		want["plan_update"] = true
 	case "formal-design":
 		// µPi: formal-design tools are injected ONLY while /formal-design is active.
@@ -718,21 +714,6 @@ func formatStatusPill(s coding.WorkflowSnapshot) string {
 			parts = append(parts, "plan (awaiting approval)")
 		default:
 			parts = append(parts, "plan (read-only)")
-		}
-	case "architect":
-		switch {
-		case s.Plan != nil && s.Plan.Executing:
-			done := 0
-			for _, st := range s.Plan.Steps {
-				if st.Completed {
-					done++
-				}
-			}
-			parts = append(parts, fmt.Sprintf("architect %d/%d", done, len(s.Plan.Steps)))
-		case s.Plan != nil && s.Plan.AwaitApprove:
-			parts = append(parts, "architect (awaiting approval)")
-		default:
-			parts = append(parts, "architect (read-only)")
 		}
 	case "formal-design":
 		switch {

@@ -58,10 +58,6 @@ func Factory() extension.ExtensionFactory {
 				if pm := ctrl.planContextMessage(); pm != "" {
 					parts = append(parts, pm)
 				}
-			case "architect":
-				if am := ctrl.architectContextMessage(); am != "" {
-					parts = append(parts, am)
-				}
 			case "formal-design":
 				if fm := ctrl.formalDesignContextMessage(); fm != "" {
 					parts = append(parts, fm)
@@ -238,7 +234,6 @@ func Factory() extension.ExtensionFactory {
 		// Register workflow slash commands.
 		registerGrillCommand(pi)
 		registerPlanCommand(pi)
-		registerArchitectCommand(pi)
 		registerFormalDesignCommand(pi)
 		registerVerifyCommand(pi)
 		registerGoalCommand(pi)

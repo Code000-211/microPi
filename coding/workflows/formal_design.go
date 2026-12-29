@@ -30,9 +30,10 @@ func buildFormalDesignPrompt(peers int) string {
 	var b strings.Builder
 	b.WriteString(formalDesignPromptBase)
 
-	b.WriteString("\n\nPhase 1 — Ground Dom & Build Composition Graph:")
+	b.WriteString("\n\nPhase 1 — Ground Dom (Hydra Parallel Research) & Build Composition Graph:")
 	if peers >= 2 {
-		fmt.Fprintf(&b, "\n- Launch %d parallel read-only peers via invoke_subagent (research / architect) to inspect existing code, invariants, interfaces, and tests.", peers)
+		fmt.Fprintf(&b, "\n- Launch %d parallel read-only Hydra peers via invoke_subagent (research / architect) covering distinct angles (codebase ground truth, invariants/contracts, edge cases & tests, external docs/API specs if relevant).", peers)
+		b.WriteString("\n- Hydra peer-to-peer cross-checking: once peers report initial findings, instruct them to cross-check and challenge each other's assumptions via send_message (1-2 bounded rounds, citing exact file:line evidence) before you synthesize.")
 	} else {
 		b.WriteString("\n- Inspect the codebase read-only to gather existing types, invariants, auth/state rules, and tests.")
 	}
@@ -117,7 +118,11 @@ func (c *Controller) startFormalDesign(task string, peers int) {
 	c.plan.Executing = false
 	c.plan.AwaitApprove = false
 	if task != "" {
+		// Starting /formal-design with a new task clears any previous session plan so
+		// stale steps or markdown never leak into the new approval prompt.
 		c.plan.Title = task
+		c.plan.Steps = nil
+		c.plan.Markdown = ""
 	}
 	g := c.ensureFormalGraphLocked()
 	if task != "" && g.Objective == "" {

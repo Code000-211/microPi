@@ -1,6 +1,7 @@
 package codingagent
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,12 +18,13 @@ const (
 	upiSettingBool upiSettingKind = iota
 	upiSettingChoice
 	upiSettingText
+	upiSettingAction
 )
 
 // upiSettingItem describes one setting row in UpiSettingsMenu.
 type upiSettingItem struct {
 	ID           string
-	Category     int // 0..7
+	Category     int // 0..8
 	Label        string
 	JSONKey      string
 	Description  string
@@ -32,7 +34,8 @@ type upiSettingItem struct {
 	Get          func() string
 	Set          func(val string) error
 	Reset        func() error
-	OnPreview    func(val string) // optional live preview (e.g. theme)
+	Action       func() (string, bool, error) // for upiSettingAction: returns statusMsg, rebuildItems, err
+	OnPreview    func(val string)             // optional live preview (e.g. theme)
 }
 
 var upiSettingsCategories = []string{
@@ -44,11 +47,14 @@ var upiSettingsCategories = []string{
 	"Input",
 	"Privacy",
 	"Vibecode",
+	"Extensions",
 }
 
 // UpiSettingsMenu is µPi's OMP-inspired fullscreen categorized settings menu.
 // Stock PiG's SettingsSelectorComponent remains untouched for upstream parity tests.
 type UpiSettingsMenu struct {
+	mode          *InteractiveMode
+	sm            *SettingsManager
 	items         []upiSettingItem
 	activeCat     int
 	selected      int
@@ -77,6 +83,8 @@ func NewUpiSettingsMenu(m *InteractiveMode, sm *SettingsManager, rowsFn func() i
 		reqRender = m.requestRender
 	}
 	menu := &UpiSettingsMenu{
+		mode:          m,
+		sm:            sm,
 		rowsFn:        rowsFn,
 		onClose:       onClose,
 		requestRender: reqRender,
@@ -293,11 +301,14 @@ func (u *UpiSettingsMenu) HandleInput(data string) {
 		u.activeCat = (u.activeCat - 1 + len(upiSettingsCategories)) % len(upiSettingsCategories)
 		u.selected = 0
 		u.scrollOffset = 0
-	case len(data) == 1 && data[0] >= '1' && data[0] <= '8':
-		u.searchQuery = ""
-		u.activeCat = int(data[0] - '1')
-		u.selected = 0
-		u.scrollOffset = 0
+	case len(data) == 1 && data[0] >= '1' && data[0] <= '9':
+		idx := int(data[0] - '1')
+		if idx < len(upiSettingsCategories) {
+			u.searchQuery = ""
+			u.activeCat = idx
+			u.selected = 0
+			u.scrollOffset = 0
+		}
 	case tui.MatchesKeyID(data, "up"), data == "k":
 		if u.selected > 0 {
 			u.selected--
@@ -398,6 +409,21 @@ func (u *UpiSettingsMenu) activateCurrentItem(indices []int) {
 		u.editBuf = cur
 		u.statusMsg = "Editing " + it.JSONKey + " — Enter to save, Esc to cancel"
 		u.statusIsError = false
+	case upiSettingAction:
+		if it.Action == nil {
+			return
+		}
+		msg, rebuild, err := it.Action()
+		if err != nil {
+			u.statusMsg = err.Error()
+			u.statusIsError = true
+		} else {
+			u.statusMsg = msg
+			u.statusIsError = false
+		}
+		if rebuild {
+			u.items = buildUpiSettingsItems(u.mode, u.sm)
+		}
 	}
 }
 
@@ -711,7 +737,7 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 		}
 	}
 
-	return []upiSettingItem{
+	items := []upiSettingItem{
 		// ==================== 1. DISPLAY ====================
 		{
 			ID:           "theme",
@@ -1661,6 +1687,83 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			"vibecode", "maxDispatchesPerSession",
 		),
 	}
+
+	// ==================== 9. EXTENSIONS (microPi-Plugins) ====================
+	items = append(items,
+		upiSettingItem{
+			ID:           "plugins-sync",
+			Category:     8,
+			Label:        "Sync / Update plugin repo",
+			JSONKey:      "plugins.sync",
+			Description:  "Clone or git-pull the microPi-Plugins repository into your agent plugins folder and refresh available plugins.",
+			DefaultValue: "not installed",
+			Kind:         upiSettingAction,
+			Get: func() string {
+				if IsPluginRepoInstalled(sm) {
+					return "installed (Enter to update)"
+				}
+				return "not installed (Enter to download)"
+			},
+			Action: func() (string, bool, error) {
+				msg, err := SyncPluginRepo(context.Background(), sm)
+				if err != nil {
+					return "", false, err
+				}
+				return msg, true, nil
+			},
+		},
+		upiSettingItem{
+			ID:           "plugins-repo-url",
+			Category:     8,
+			Label:        "Plugin repository URL",
+			JSONKey:      "upi.pluginRepoUrl",
+			Description:  "Git repository URL used to download extensions and skill packs (default: Code000-211/microPi-Plugins).",
+			DefaultValue: DefaultPluginRepoURL,
+			Kind:         upiSettingText,
+			Get:          func() string { return PluginRepoURL(sm) },
+			Set: func(v string) error {
+				v = strings.TrimSpace(v)
+				if v == "" || v == DefaultPluginRepoURL {
+					return sm.SetExtraPath(nil, "upi", "pluginRepoUrl")
+				}
+				return sm.SetExtraPath(v, "upi", "pluginRepoUrl")
+			},
+			Reset: func() error { return sm.SetExtraPath(nil, "upi", "pluginRepoUrl") },
+		},
+	)
+
+	for _, entry := range DiscoverPluginCatalog(sm) {
+		e := entry
+		jsonKey := "extensions"
+		if e.Kind == UpiPluginKindSkillPack {
+			jsonKey = "skills"
+		}
+		items = append(items, upiSettingItem{
+			ID:           "plugin-" + e.ID,
+			Category:     8,
+			Label:        e.Name,
+			JSONKey:      jsonKey + ":" + e.RelPath,
+			Description:  e.Description + " Press Enter to install & toggle on/off.",
+			DefaultValue: "disabled",
+			Kind:         upiSettingAction,
+			Get:          func() string { return PluginEntryStatus(sm, e) },
+			Action: func() (string, bool, error) {
+				wasInstalled := IsPluginRepoInstalled(sm)
+				enable := PluginEntryStatus(sm, e) != "enabled"
+				msg, err := SetPluginEntryEnabled(context.Background(), sm, e, enable)
+				if err != nil {
+					return "", false, err
+				}
+				return msg, !wasInstalled, nil
+			},
+			Reset: func() error {
+				_, err := SetPluginEntryEnabled(context.Background(), sm, e, false)
+				return err
+			},
+		})
+	}
+
+	return items
 }
 
 func availableSettingsThemes() []string {

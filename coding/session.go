@@ -1257,6 +1257,9 @@ func (s *Session) ReplaceRunner(runner *inproc.Runner) {
 	s.runnerMu.Lock()
 	s.runner = runner
 	s.runnerMu.Unlock()
+	if runner != nil {
+		runner.BindHostSession(func() any { return s })
+	}
 	s.bindExtensionCommandActions(runner)
 }
 

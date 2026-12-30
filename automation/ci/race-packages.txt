@@ -156,9 +156,7 @@ shared  ./internal/jsstring
 shared  ./internal/jsstring/localecompare
 shared  ./internal/latex
 shared  ./internal/lazyregexp
-shared  ./internal/lineadmission
 shared  ./internal/linkerexec
-shared  ./internal/lockorder
 shared  ./internal/managementhttp
 shared  ./internal/mermaid
 shared  ./internal/minimatch

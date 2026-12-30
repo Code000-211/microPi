@@ -222,44 +222,8 @@ func (c *Controller) planContextMessage() string {
 }
 
 // parseReadOnlyBashInput folds command and tty keys with strings.EqualFold to align with
-// Go encoding/json Unicode case folding, failing closed on duplicate, missing, or ill-typed keys.
 func parseReadOnlyBashInput(input map[string]any) (cmd string, tty bool, errReason string) {
-	var (
-		cmdCount int
-		ttyCount int
-	)
-	for k, v := range input {
-		trimmed := strings.TrimSpace(k)
-		switch {
-		case strings.EqualFold(trimmed, "command"):
-			cmdCount++
-			s, ok := v.(string)
-			if !ok {
-				return "", false, "bash command must be a string"
-			}
-			cmd = s
-		case strings.EqualFold(trimmed, "tty"):
-			ttyCount++
-			if v == nil {
-				continue
-			}
-			b, ok := v.(bool)
-			if !ok {
-				return "", false, "bash tty must be a boolean"
-			}
-			tty = b
-		}
-	}
-	if cmdCount > 1 {
-		return "", false, "duplicate bash command keys"
-	}
-	if ttyCount > 1 {
-		return "", false, "duplicate bash tty keys"
-	}
-	if cmdCount == 0 {
-		return "", false, "missing bash command"
-	}
-	return cmd, tty, ""
+	return subagents.ParseReadOnlyBashInput(input)
 }
 
 func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (block bool, reason string) {

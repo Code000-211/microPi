@@ -292,7 +292,7 @@ func (m *Manager) IsRoleReadOnly(name string) bool {
 
 // parseReadOnlyBashInput folds command and tty keys with strings.EqualFold to align with
 // Go encoding/json Unicode case folding, failing closed on duplicate, missing, or ill-typed keys.
-func parseReadOnlyBashInput(input map[string]any) (cmd string, tty bool, errReason string) {
+func ParseReadOnlyBashInput(input map[string]any) (cmd string, tty bool, errReason string) {
 	var (
 		cmdCount int
 		ttyCount int
@@ -769,7 +769,7 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 					}
 					if evt.ToolName == "bash" {
 						// µPi: Item 10/11 — interactive PTY bash sessions can send arbitrary input and mutate state.
-						cmd, tty, errReason := parseReadOnlyBashInput(evt.Input)
+						cmd, tty, errReason := ParseReadOnlyBashInput(evt.Input)
 						if errReason != "" {
 							return extension.ToolCallEventResult{
 								Block:  true,

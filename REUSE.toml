@@ -29,17 +29,6 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "MIT"
 
-# The project banner contains an adapted Go gopher. The remaining composition
-# is PiG-authored artwork.
-[[annotations]]
-path = "docs/assets/pig-project-banner.png"
-precedence = "closest"
-SPDX-FileCopyrightText = [
-  "Copyright Michael Kinsy",
-  "Go gopher designed by Renee French",
-]
-SPDX-License-Identifier = "MIT AND CC-BY-4.0"
-
 # PiG core is a Go port of Pi. These paths contain translated or adapted Pi
 # implementation and generated data, with PiG changes under the same license.
 [[annotations]]

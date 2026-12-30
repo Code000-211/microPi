@@ -337,6 +337,10 @@ func (u *UpiSettingsMenu) HandleInput(data string) {
 			} else {
 				u.statusMsg = fmt.Sprintf("Reset %s -> %s", it.JSONKey, it.DefaultValue)
 				u.statusIsError = false
+				// µPi: rebuild items when resetting an action row (e.g. disabling a plugin) so its settings disappear live.
+				if it.Kind == upiSettingAction {
+					u.items = buildUpiSettingsItems(u.mode, u.sm)
+				}
 			}
 		}
 	}
@@ -1748,13 +1752,13 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Kind:         upiSettingAction,
 			Get:          func() string { return PluginEntryStatus(sm, e) },
 			Action: func() (string, bool, error) {
-				wasInstalled := IsPluginRepoInstalled(sm)
 				enable := PluginEntryStatus(sm, e) != "enabled"
 				msg, err := SetPluginEntryEnabled(context.Background(), sm, e, enable)
 				if err != nil {
 					return "", false, err
 				}
-				return msg, !wasInstalled, nil
+				// µPi: always rebuild so declarative plugin settings appear/disappear live.
+				return msg, true, nil
 			},
 			Reset: func() error {
 				_, err := SetPluginEntryEnabled(context.Background(), sm, e, false)
@@ -1762,6 +1766,9 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			},
 		})
 	}
+
+	// µPi: append generic declarative plugin settings declared via settings.schema.json.
+	items = append(items, BuildPluginSettingsItems(sm)...)
 
 	return items
 }

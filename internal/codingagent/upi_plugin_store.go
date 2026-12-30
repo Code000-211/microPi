@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/internal/toolchain"
 )
 
 const DefaultPluginRepoURL = "https://github.com/Code000-211/microPi-Plugins.git"
@@ -320,7 +322,21 @@ func SetPluginEntryEnabled(ctx context.Context, sm *SettingsManager, entry UpiPl
 		return "", err
 	}
 	if enable {
+		// µPi: warn immediately when enabling a Go extension on a machine without a Go toolchain.
+		if entry.Kind == UpiPluginKindExtension {
+			if info, statErr := os.Stat(filepath.Join(abs, "go.mod")); statErr == nil && !info.IsDir() {
+				if resolveGoToolchain() != nil {
+					return fmt.Sprintf("Enabled %s — Go toolchain not found; run 'upi setup go' before /reload", entry.Name), nil
+				}
+			}
+		}
 		return fmt.Sprintf("Enabled %s — run /reload to apply live", entry.Name), nil
 	}
 	return fmt.Sprintf("Disabled %s — run /reload to apply live", entry.Name), nil
+}
+
+// µPi: injectable Go toolchain check hook for deterministic unit testing.
+var resolveGoToolchain = func() error {
+	_, err := toolchain.ResolveGo()
+	return err
 }

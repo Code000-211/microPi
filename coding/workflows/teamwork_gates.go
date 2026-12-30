@@ -471,11 +471,10 @@ Finish by calling the verdict tool: decision "pass" (with optional hardening not
 
 			res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 				TypeName:      "auditor",
-				Role:          "Victory Auditor",
-				Prompt:        prompt.String(),
-				ThinkingLevel: "high",
-				OneShot:       true,
-				SilentParent:  true,
+				Role:         "Victory Auditor",
+				Prompt:       prompt.String(),
+				OneShot:      true,
+				SilentParent: true,
 				Verdict:       true,
 			})
 			if err != nil {

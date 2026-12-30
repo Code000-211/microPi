@@ -588,6 +588,12 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 	parentThinking := parentSess.ThinkingLevel()
 	var model *ai.Model
 	var thinking ai.ModelThinkingLevel
+	perModelThinkingFor := func(target *ai.Model) string {
+		if target == nil || rootSvcs == nil || rootSvcs.SettingsManager() == nil {
+			return ""
+		}
+		return string(rootSvcs.SettingsManager().GetModelThinkingLevel(target.ProviderID(), target.ID))
+	}
 	if spec.Fork {
 		// µPi: Item 10 — fork inherits parent model & thinking level unless explicitly overridden in spec.
 		if strings.TrimSpace(spec.Model) != "" {
@@ -596,13 +602,19 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 			model = parentModel
 		}
 		if strings.TrimSpace(spec.ThinkingLevel) != "" {
-			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model)
+			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model, perModelThinkingFor(model))
+		} else if strings.TrimSpace(spec.Model) != "" {
+			if pm := perModelThinkingFor(model); pm != "" {
+				thinking = ai.ClampThinkingLevel(model, ai.ModelThinkingLevel(pm))
+			} else {
+				thinking = ai.ClampThinkingLevel(model, parentThinking)
+			}
 		} else {
 			thinking = ai.ClampThinkingLevel(model, parentThinking)
 		}
 	} else {
 		model = ResolveModel(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, roleSpec.Model, m.rootSess.Model())
-		thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, roleSpec.ThinkingLevel, m.rootSess.ThinkingLevel(), model)
+		thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, roleSpec.ThinkingLevel, m.rootSess.ThinkingLevel(), model, perModelThinkingFor(model))
 	}
 	if model != nil {
 		inst.modelLabel = model.ProviderID() + "/" + model.ID

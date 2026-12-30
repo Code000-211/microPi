@@ -495,7 +495,7 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 				// µPi: Strict context isolation via shared RETRACE (arXiv:2608.08950) blind diff engine —
 				// the blind subagent sees ONLY the raw git diff, never the original user request,
 				// spec-graph, plan, or chat history.
-				blindSpec, invErr := runBlindDiffReconstruction(ctx, mgr, "", "", diffText, "Blind Diff-to-Spec Extractor", "medium")
+				blindSpec, invErr := runBlindDiffReconstruction(ctx, mgr, "", "", diffText, "Blind Diff-to-Spec Extractor", "")
 				if invErr != nil {
 					return extension.AgentToolResult{}, fmt.Errorf("blind diff-to-spec subagent failed: %w", invErr)
 				}
@@ -564,11 +564,10 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 				prompt.WriteString("\nOutput concrete boundary, negative, and happy-path test cases with exact expected inputs and outputs.")
 
 				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-					TypeName:      "research",
-					Role:          "Clean-Room Black-Box Test Author",
-					ThinkingLevel: "medium",
-					Prompt:        prompt.String(),
-					Fork:          false,
+					TypeName: "research",
+					Role:     "Clean-Room Black-Box Test Author",
+					Prompt:   prompt.String(),
+					Fork:     false,
 					SilentParent:  true,
 					OneShot:       true,
 				})
@@ -708,11 +707,10 @@ func verifyRoundtripTool(pi extension.API) extension.ToolDefinition {
 				prompt.WriteString("Finish by calling the verdict tool: decision \"pass\" (with optional hardening notes in advisory_findings) when every frozen spec clause is covered with no unrequested behavior drift, otherwise decision \"fail\" with clause-traced blocking_findings.")
 
 				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-					TypeName:      "auditor",
-					Role:          "Roundtrip Diff Auditor",
-					ThinkingLevel: "high",
-					Prompt:        prompt.String(),
-					Fork:          false,
+					TypeName: "auditor",
+					Role:     "Roundtrip Diff Auditor",
+					Prompt:   prompt.String(),
+					Fork:     false,
 					SilentParent:  true,
 					OneShot:       true,
 					Verdict:       true,

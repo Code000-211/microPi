@@ -153,6 +153,7 @@ func (u *ExtUIContext) BranchDiscuss(ctx context.Context, req extension.BranchDi
 	if err != nil {
 		return extension.BranchDiscussResponse{Cancelled: true}, err
 	}
+	u.m.applyBtwRoleModel(runner)
 
 	modal = NewBtwModalComponent(BtwModalOptions{
 		ModelName:     runner.ModelLabel(),

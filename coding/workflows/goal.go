@@ -678,11 +678,10 @@ func goalCompleteTool(pi extension.API) extension.ToolDefinition {
 				vp.WriteString("Audit checklist:\n1. Compare the workspace directly against EVERY requirement in the Original User Request and frozen plan (respecting explicit Out of Scope exclusions).\n2. Inspect git status, git diff, and modified/created files without editing source files.\n3. Check for shortcuts, stubs, TODO/FIXME placeholders, skipped/weakened tests, or scope shrinkage.\n4. Put optional hardening notes in advisory_findings (non-blocking) and record decision \"fail\" only with clause-traced blocking_findings.\nFinish by calling the verdict tool.")
 
 				res, vErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-					TypeName:      "auditor",
-					Role:          "Goal Auditor",
-					ThinkingLevel: "high",
-					Prompt:        vp.String(),
-					SilentParent:  true,
+					TypeName:     "auditor",
+					Role:         "Goal Auditor",
+					Prompt:       vp.String(),
+					SilentParent: true,
 					OneShot:       true,
 					Verdict:       true,
 				})

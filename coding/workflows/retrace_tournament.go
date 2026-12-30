@@ -508,11 +508,10 @@ func (c *Controller) executeTournamentSolve(ctx context.Context, mgr *subagents.
 
 		jRes, jErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 			TypeName:      "auditor",
-			Role:          "Tournament Judge",
-			Prompt:        jp.String(),
-			ThinkingLevel: "high",
-			OneShot:       true,
-			SilentParent:  true,
+			Role:         "Tournament Judge",
+			Prompt:       jp.String(),
+			OneShot:      true,
+			SilentParent: true,
 		})
 		if ctx.Err() != nil {
 			cleanupAll()

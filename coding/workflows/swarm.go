@@ -1438,11 +1438,10 @@ func swarmCollectTool(pi extension.API) extension.ToolDefinition {
 
 				ares, aErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 					TypeName:      "auditor",
-					Role:          "Swarm Auditor",
-					Prompt:        auditPrompt.String(),
-					ThinkingLevel: "high",
-					OneShot:       true,
-					SilentParent:  true,
+					Role:         "Swarm Auditor",
+					Prompt:       auditPrompt.String(),
+					OneShot:      true,
+					SilentParent: true,
 					Verdict:       true,
 				})
 				if aErr != nil {

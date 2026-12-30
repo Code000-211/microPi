@@ -56,6 +56,21 @@ func NewBtwRunner(parent *agent.Agent, callbacks BtwCallbacks) (*BtwRunner, erro
 	return NewBtwRunnerWithContext(parent, "", callbacks)
 }
 
+// SetModel overrides the side-conversation agent's model and clamps its thinking level
+// (used when modelRoles.btw or subagents.tiers.fast is configured).
+func (r *BtwRunner) SetModel(m *ai.Model, thinking ai.ThinkingLevel) {
+	if r == nil || r.sideAgent == nil || m == nil {
+		return
+	}
+	cp := *m
+	r.sideAgent.SetModel(&cp)
+	target := r.sideAgent.ThinkingLevel()
+	if thinking != "" {
+		target = ai.ModelThinkingLevel(thinking)
+	}
+	r.sideAgent.SetThinkingLevel(ai.ClampThinkingLevel(&cp, target))
+}
+
 // NewBtwRunnerWithContext creates a BtwRunner optionally seeded with branch-discussion context
 // injected into the first side-conversation turn (preserving KV-cache prefix reuse on the parent messages).
 func NewBtwRunnerWithContext(parent *agent.Agent, branchContext string, callbacks BtwCallbacks) (*BtwRunner, error) {

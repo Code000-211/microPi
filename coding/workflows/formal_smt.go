@@ -744,11 +744,10 @@ func formalRoundtripTool(pi extension.API) extension.ToolDefinition {
 					"- Section 3 (Not Enforced Here): 2-4 concise bullets noting what is left unconstrained or outside this formal check.")
 
 				res, invErr := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
-					TypeName:      "research",
-					Role:          "Blind Back-Translator",
-					ThinkingLevel: "medium",
-					Prompt:        prompt.String(),
-					Fork:          false,
+					TypeName: "research",
+					Role:     "Blind Back-Translator",
+					Prompt:   prompt.String(),
+					Fork:     false,
 					SilentParent:  true,
 					OneShot:       true,
 				})

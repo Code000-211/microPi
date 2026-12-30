@@ -999,7 +999,7 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Description:  "Global default reasoning effort when starting a new session.",
 			DefaultValue: "medium",
 			Kind:         upiSettingChoice,
-			Choices:      []string{"off", "minimal", "low", "medium", "high", "xhigh"},
+			Choices:      []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 			Get: func() string {
 				if lv := string(sm.GetDefaultThinkingLevel()); lv != "" {
 					return lv
@@ -1200,65 +1200,17 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			"subagents", "maxDepth",
 		),
 		extraBoolItem(
+			"subagents-wait-for-slot", 2,
+			"Wait for free slot (FIFO)", "subagents.waitForSlot",
+			"Queue new subagents when maxConcurrent is reached instead of failing fast (useful for vLLM/Radiance slot caps).",
+			false, "subagents", "waitForSlot",
+		),
+		extraBoolItem(
 			"subagents-cache-reuse", 2,
 			"Forked subagent cache reuse", "subagents.cacheReuse",
 			"Allow forked subagents to reuse the parent conversation prefix for provider KV-cache hits.",
 			true, "subagents", "cacheReuse",
 		),
-		{
-			ID:           "subagents-tier-fast",
-			Category:     2,
-			Label:        "Tier model: fast",
-			JSONKey:      "subagents.tiers.fast",
-			Description:  "Model used when a subagent requests the 'fast' tier (or inherit parent model).",
-			DefaultValue: "(inherit)",
-			Kind:         upiSettingChoice,
-			Choices:      modelChoices,
-			Get:          func() string { return sm.GetExtraString("(inherit)", "subagents", "tiers", "fast") },
-			Set: func(v string) error {
-				if v == "(inherit)" {
-					return sm.SetExtraPath(nil, "subagents", "tiers", "fast")
-				}
-				return sm.SetExtraPath(v, "subagents", "tiers", "fast")
-			},
-			Reset: func() error { return sm.SetExtraPath(nil, "subagents", "tiers", "fast") },
-		},
-		{
-			ID:           "subagents-tier-balanced",
-			Category:     2,
-			Label:        "Tier model: balanced",
-			JSONKey:      "subagents.tiers.balanced",
-			Description:  "Model used when a subagent requests the 'balanced' tier (or inherit parent model).",
-			DefaultValue: "(inherit)",
-			Kind:         upiSettingChoice,
-			Choices:      modelChoices,
-			Get:          func() string { return sm.GetExtraString("(inherit)", "subagents", "tiers", "balanced") },
-			Set: func(v string) error {
-				if v == "(inherit)" {
-					return sm.SetExtraPath(nil, "subagents", "tiers", "balanced")
-				}
-				return sm.SetExtraPath(v, "subagents", "tiers", "balanced")
-			},
-			Reset: func() error { return sm.SetExtraPath(nil, "subagents", "tiers", "balanced") },
-		},
-		{
-			ID:           "subagents-tier-strong",
-			Category:     2,
-			Label:        "Tier model: strong",
-			JSONKey:      "subagents.tiers.strong",
-			Description:  "Model used when a subagent requests the 'strong' tier (or inherit parent model).",
-			DefaultValue: "(inherit)",
-			Kind:         upiSettingChoice,
-			Choices:      modelChoices,
-			Get:          func() string { return sm.GetExtraString("(inherit)", "subagents", "tiers", "strong") },
-			Set: func(v string) error {
-				if v == "(inherit)" {
-					return sm.SetExtraPath(nil, "subagents", "tiers", "strong")
-				}
-				return sm.SetExtraPath(v, "subagents", "tiers", "strong")
-			},
-			Reset: func() error { return sm.SetExtraPath(nil, "subagents", "tiers", "strong") },
-		},
 
 		// ==================== 4. WORKFLOWS ====================
 		extraIntChoiceItem(

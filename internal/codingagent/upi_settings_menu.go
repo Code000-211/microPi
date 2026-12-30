@@ -893,18 +893,6 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Reset:        func() error { return sm.SetTuiMode(tui.TuiMode("regular")) },
 		},
 		{
-			ID:           "show-nyan-cat",
-			Category:     0,
-			Label:        "Show Nyan Cat widget",
-			JSONKey:      "showNyanCat",
-			Description:  "Display the animated Nyan Cat indicator during long autonomous runs.",
-			DefaultValue: "false",
-			Kind:         upiSettingBool,
-			Get:          boolGet(sm.GetShowNyanCat),
-			Set:          boolSet(sm.SetShowNyanCat),
-			Reset:        func() error { return sm.SetShowNyanCat(false) },
-		},
-		{
 			ID:           "quiet-startup",
 			Category:     0,
 			Label:        "Quiet startup",

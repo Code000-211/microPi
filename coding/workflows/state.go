@@ -67,12 +67,6 @@ type Controller struct {
 	swarmTickMu               sync.Mutex
 	teamworkToolsOnce         sync.Once
 	updateStepsDisabledByMode bool
-	pigMu                     sync.Mutex // serializes startPigWidget/stopPigWidget lifecycle
-	pigWidgetMu               sync.Mutex // serializes pigGen/disposed check + ui.SetWidget* calls
-	pigGen                    uint64
-	pigStop                   context.CancelFunc
-	pigDone                   chan struct{}
-	pigMeter                  *tokMeter
 	lastUI                    extension.UIContext
 	lastStatus                string
 	subscribers               map[int]func(coding.WorkflowSnapshot)
@@ -959,8 +953,8 @@ func (c *Controller) Dispose() {
 		return
 	}
 	c.disposed = true
-	var stop, swarmStop, pigStop context.CancelFunc
-	var done, swarmDone, pigDone chan struct{}
+	var stop, swarmStop context.CancelFunc
+	var done, swarmDone chan struct{}
 	if c.teamwork != nil {
 		stop = c.teamwork.watchdogStop
 		done = c.teamwork.watchdogDone
@@ -974,13 +968,6 @@ func (c *Controller) Dispose() {
 		c.swarm.schedStop = nil
 		c.swarm.board.Active = false
 	}
-	pigStop = c.pigStop
-	pigDone = c.pigDone
-	c.pigGen++
-	pigUI := c.lastUI
-	c.pigStop = nil
-	c.pigDone = nil
-	c.pigMeter = nil
 	wfLease := c.vibecodeWorkflowLease
 	coordLease := c.vibecodeCoordLease
 	c.vibecodeWorkflowLease = nil
@@ -1001,21 +988,13 @@ func (c *Controller) Dispose() {
 	if swarmStop != nil {
 		swarmStop()
 	}
-	if pigStop != nil {
-		pigStop()
-	}
-	for _, ch := range []chan struct{}{done, swarmDone, pigDone} {
+	for _, ch := range []chan struct{}{done, swarmDone} {
 		if ch != nil {
 			select {
 			case <-ch:
 			case <-time.After(2 * time.Second):
 			}
 		}
-	}
-	if isRealUI(pigUI) {
-		c.pigWidgetMu.Lock()
-		pigUI.SetWidget(pigWidgetKey, nil, &extension.ExtensionWidgetOptions{Placement: extension.WidgetPlacementAboveEditor})
-		c.pigWidgetMu.Unlock()
 	}
 
 	// Reconcile and persist orphaned workflow states after background loops have drained.

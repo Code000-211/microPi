@@ -151,31 +151,6 @@ func Factory() extension.ExtensionFactory {
 			return extension.AgentBeforeSettleEventResult{}, nil
 		})
 
-		pi.OnAgentStart(func(ctx context.Context, _ extension.AgentStartEvent) error {
-			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
-				ctrl.startPigWidget(ctx)
-			}
-			return nil
-		})
-
-		pi.OnMessageUpdate(func(ctx context.Context, evt extension.MessageUpdateEvent) error {
-			n := assistantDeltaBytes(evt.AssistantMessageEvent)
-			if n <= 0 {
-				return nil
-			}
-			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
-				ctrl.recordPigDelta(n)
-			}
-			return nil
-		})
-
-		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
-			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
-				ctrl.stopPigWidget()
-			}
-			return nil
-		})
-
 		pi.OnAgentSettled(func(ctx context.Context, evt extension.AgentSettledEvent) error {
 			if evt.Aborted {
 				return nil

@@ -45,9 +45,9 @@ type presentationTheme struct {
 	state            *interactiveThemeState
 	defaultThemeName string
 	getSetting       func() *string
-	output     func() io.Writer
-	renderer   func() tui.TUI
-	showError  func(string)
+	output           func() io.Writer
+	renderer         func() tui.TUI
+	showError        func(string)
 	// changed is onChanged: it runs after every applied theme, and the caller renders.
 	changed func()
 	// post queues fn on the owner loop; it fails when ctx ends first.

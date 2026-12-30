@@ -140,12 +140,12 @@ func TestJobHubHydraGridAndMessageBoard(t *testing.T) {
 	mgr := jobs.NewManager()
 	_ = mgr.Add(jobs.JobSpec{
 		IDPrefix: "sub", Kind: jobs.KindSubagent, Role: "Architect", Command: "Design API",
-		Output:         func() string { return "[assistant] Drafted token bucket interface.\n" },
+		Output:  func() string { return "[assistant] Drafted token bucket interface.\n" },
 		Deliver: func(jobs.HubMessage) error { return nil },
 	}, time.Time{})
 	_ = mgr.Add(jobs.JobSpec{
 		IDPrefix: "sub", Kind: jobs.KindSubagent, Role: "Coder", Command: "Implement API",
-		Output:         func() string { return "[assistant] Waiting for Architect spec.\n" },
+		Output:  func() string { return "[assistant] Waiting for Architect spec.\n" },
 		Deliver: func(jobs.HubMessage) error { return nil },
 	}, time.Time{})
 	if _, err := mgr.SendMessage("sub1", "sub2", "Token bucket design is ready for review."); err != nil {

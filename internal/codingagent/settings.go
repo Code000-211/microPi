@@ -559,7 +559,7 @@ type Settings struct {
 	WebSocketConnectTimeoutMs      *int            `json:"websocketConnectTimeoutMs,omitempty"`
 	webSocketConnectTimeoutInvalid any
 	webSocketConnectTimeoutNull    bool
-	HTTPIdleTimeoutMs              *int     `json:"httpIdleTimeoutMs,omitempty"`
+	HTTPIdleTimeoutMs              *int              `json:"httpIdleTimeoutMs,omitempty"`
 	EnabledModels                  []string          `json:"enabledModels,omitempty"`
 	ModelFallbacks                 []string          `json:"modelFallbacks,omitempty"`
 	ModelRoles                     map[string]string `json:"modelRoles,omitempty"`

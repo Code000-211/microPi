@@ -781,8 +781,8 @@ type InteractiveMode struct {
 	upiModalAbortStack []chan struct{}
 	upiModalUnwinding  bool
 	upiPendingTab      string
-	jobStatusUnsub  func()
-	commandExplorer *CommandExplorerComponent
+	jobStatusUnsub     func()
+	commandExplorer    *CommandExplorerComponent
 	// btwMu guards btwOpening, btwOpenDone, btwStopped, and btwClose for the active /btw side-conversation modal.
 	btwMu       sync.Mutex
 	btwOpening  bool

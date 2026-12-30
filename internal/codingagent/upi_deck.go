@@ -572,7 +572,7 @@ func (m *InteractiveMode) handleUpiDeckKey(data string) bool {
 type UpiPowerlineBar struct {
 	m *InteractiveMode
 
-	mu            sync.Mutex
+	mu               sync.Mutex
 	actStart, actEnd int
 	modStart, modEnd int
 }

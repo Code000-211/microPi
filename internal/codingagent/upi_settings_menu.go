@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/internal/memory"
 	"github.com/MichaelKinsy/PiG/tui"
 	"github.com/MichaelKinsy/PiG/tui/widthx"
 )
@@ -1371,18 +1370,6 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			6000, []string{"4000", "6000", "10000", "16000"},
 			"chatRecall", "defaultMaxChars",
 		),
-		{
-			ID:           "memory-enabled",
-			Category:     4,
-			Label:        "Persistent /memory enabled",
-			JSONKey:      "memory.json: enabled",
-			Description:  "Enable opt-in persistent cross-session memory extension (/memory; stored in memory.json).",
-			DefaultValue: "false",
-			Kind:         upiSettingBool,
-			Get:          func() string { return boolSettingValue(memory.LoadSettings().Enabled) },
-			Set:          func(v string) error { return memory.SaveEnabled(v == "true") },
-			Reset:        func() error { return memory.SaveEnabled(false) },
-		},
 		extraBoolItem(
 			"radiance-autodiscover", 4,
 			"Radiance local auto-discovery", "radiance.autoDiscover",

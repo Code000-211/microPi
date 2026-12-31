@@ -333,6 +333,10 @@ func IsRetryableAssistantError(message AssistantMessage) bool {
 	if message.StopReason != StopReasonError || message.ErrorMessage == "" {
 		return false
 	}
+	lowerErr := strings.ToLower(message.ErrorMessage)
+	if strings.HasPrefix(lowerErr, "provider request blocked") || strings.Contains(lowerErr, "provider request blocked (") {
+		return false
+	}
 	if nonRetryableProviderLimitErrorPattern.MatchString(message.ErrorMessage) {
 		return false
 	}

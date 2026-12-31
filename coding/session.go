@@ -186,6 +186,8 @@ type Session struct {
 	remoteChecksInFlight       int
 	remoteChecksSeq            uint64
 	skipDocsearch              bool
+	noProjectContext           bool
+	providerGuard              *ProviderGuard
 	// µPi: workflowController bridges built-in workflows (/plan, /goal, /teamwork, /deep) to desktop_facade observability & actions.
 	workflowCtrlMu      sync.RWMutex
 	workflowCtrl        WorkflowController
@@ -396,6 +398,9 @@ type SessionOptions struct {
 	// µPi: SkipDocsearchWarm disables eager background docsearch indexing at session start
 	// (used for temporary child subagent worktrees so spawning workers does not re-index).
 	SkipDocsearchWarm bool
+	// µPi: ProviderGuard delegates before_provider_request / before_provider_headers checks
+	// to a parent/root session when this session runs with NoExtensions: true.
+	ProviderGuard     *ProviderGuard
 	BackgroundChecks  *checks.BackgroundChecks
 	Remote            *remote.Manager
 	SharedRemote      bool
@@ -591,10 +596,14 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 	var initialRemoteChecksPaused bool
 	var initialRemoteChecksDesiredSet bool
 	var initialRemoteChecksDesiredEnabled bool
-	// µPi: M3↔M4 — respect --no-context-files (DefaultResourceLoaderOptions.NoContextFiles) for lazy nested instructions.
+	// µPi: M3↔M4 — respect --no-context-files (DefaultResourceLoaderOptions.NoContextFiles / NoProjectContextFiles) for lazy nested instructions.
 	noContextFiles := false
-	if rl, ok := resourceLoader.loader.(*DefaultResourceLoader); ok && rl != nil && rl.options.NoContextFiles {
-		noContextFiles = true
+	noProjectContext := false
+	if rl, ok := resourceLoader.loader.(*DefaultResourceLoader); ok && rl != nil {
+		if rl.options.NoContextFiles || rl.options.NoProjectContextFiles {
+			noContextFiles = true
+		}
+		noProjectContext = rl.options.NoProjectContextFiles
 	}
 	if opts.fileTracker == nil && svcs.CWD() != "" {
 		remoteMgr := opts.Remote
@@ -656,7 +665,7 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		}
 		opts.BackgroundChecks = ownedBackgroundChecks
 	}
-	if !opts.SkipDocsearchWarm && !initialRemote && svcs.CWD() != "" && !docsearch.IsDisabled() {
+	if !opts.SkipDocsearchWarm && !noProjectContext && !initialRemote && svcs.CWD() != "" && !docsearch.IsDisabled() {
 		warmCWD := svcs.CWD()
 		// µPi: the index builds at session start whenever there is something to index, also in a small project, where
 		// only auto-recall uses it (docsearch extension index.ts start).
@@ -982,7 +991,9 @@ func NewSession(svcs *AgentSessionServices, opts SessionOptions) (*Session, erro
 		modelRuntime:            svcs.ModelRuntime(),
 		modelRegistry:           svcs.Registry(),
 		sessionDir:              opts.SessionDir,
-		skipDocsearch:           opts.SkipDocsearchWarm,
+		skipDocsearch:           opts.SkipDocsearchWarm || noProjectContext,
+		noProjectContext:        noProjectContext,
+		providerGuard:           opts.ProviderGuard,
 		runner:                  opts.Runner,
 		extensionHost:           opts.extensionHost,
 		sharedRunner:            sharedRunner(opts),

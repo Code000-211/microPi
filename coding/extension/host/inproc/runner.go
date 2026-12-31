@@ -634,6 +634,15 @@ func (r *Runner) BindAbort(abort func()) {
 	r.contextActions.Abort = abort
 }
 
+// BindHostSession installs the live in-process host session getter (*coding.Session) on the
+// runner without replacing any other mode context actions (used by Session.ReplaceRunner on /reload).
+func (r *Runner) BindHostSession(hostSession func() any) {
+	if r == nil || hostSession == nil {
+		return
+	}
+	r.contextActions.HostSession = hostSession
+}
+
 // BindSystemPromptOptions installs a live Session options source when the mode has not supplied one. Bind before handler dispatch.
 func (r *Runner) BindSystemPromptOptions(get func() *extension.BuildSystemPromptOptions) {
 	if r.contextActions.GetSystemPromptOptions == nil {

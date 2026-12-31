@@ -741,6 +741,30 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 		}
 	}
 
+	keybindItem := func(id, label, action, defKey, desc string) upiSettingItem {
+		km := func() *KeybindingsManager {
+			if m != nil && m.keybindings != nil {
+				return m.keybindings
+			}
+			if sm != nil && sm.AgentDir() != "" {
+				return NewKeybindingsManager(sm.AgentDir())
+			}
+			return DefaultKeybindingsManager()
+		}
+		return upiSettingItem{
+			ID:           id,
+			Category:     5,
+			Label:        label,
+			JSONKey:      "keybindings." + action,
+			Description:  desc + " Type a key (e.g. alt+a, ctrl+j, f2, shift+tab), comma-separated keys, 'none' to disable, or 'r' to reset.",
+			DefaultValue: defKey,
+			Kind:         upiSettingText,
+			Get:          func() string { return km().GetActionKeysString(action) },
+			Set:          func(v string) error { return km().SetActionKeys(action, v) },
+			Reset:        func() error { return km().SetActionKeys(action, "default") },
+		}
+	}
+
 	items := []upiSettingItem{
 		// ==================== 1. DISPLAY ====================
 		{
@@ -1449,6 +1473,17 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Set:          func(v string) error { return sm.SetTreeFilterMode(v) },
 			Reset:        func() error { return sm.SetTreeFilterMode("default") },
 		},
+		keybindItem("kb-activity-toggle", "Keybind: Activity drawer", "app.activity.toggle", "alt+a", "Toggle the Live Activity drawer."),
+		keybindItem("kb-jobs-hub", "Keybind: Fullscreen Hub", "app.jobs.hub", "alt+j", "Open the Fullscreen Hydra Hub / background jobs view."),
+		keybindItem("kb-model-select", "Keybind: Model selector", "app.model.select", "ctrl+l", "Open the /model selector overlay."),
+		keybindItem("kb-thinking-cycle", "Keybind: Cycle thinking level", "app.thinking.cycle", "shift+tab", "Cycle the active thinking level."),
+		keybindItem("kb-model-cycle", "Keybind: Cycle next model", "app.model.cycleForward", "ctrl+p", "Cycle forward through scoped/enabled models."),
+		keybindItem("kb-tools-expand", "Keybind: Toggle tool output", "app.tools.expand", "ctrl+o", "Expand or collapse tool call outputs."),
+		keybindItem("kb-thinking-toggle", "Keybind: Toggle thinking blocks", "app.thinking.toggle", "ctrl+t", "Show or collapse reasoning/thinking blocks."),
+		keybindItem("kb-deck-chat", "Keybind: Deck tab 1 (Chat)", "app.deck.chat", "alt+1", "Switch focus to the Chat view."),
+		keybindItem("kb-deck-jobs", "Keybind: Deck tab 2 (Hub)", "app.deck.jobs", "alt+2", "Open the Fullscreen Hub tab."),
+		keybindItem("kb-deck-models", "Keybind: Deck tab 3 (Models)", "app.deck.models", "alt+3", "Open the /model panel."),
+		keybindItem("kb-deck-settings", "Keybind: Deck tab 4 (Settings)", "app.deck.settings", "alt+4", "Open the /settings menu."),
 		{
 			ID:           "autocomplete-max-visible",
 			Category:     5,

@@ -252,8 +252,10 @@ func (h *UpiLiveHUD) Render(width int) []string {
 	}
 
 	// Top border with embedded title & collapse hint (╭─ ... ─╮, overhead = 4)
+	hubKey := h.m.actionKeyLabel("app.jobs.hub", "alt+j")
+	actKey := h.m.actionKeyLabel("app.activity.toggle", "alt+a")
 	title := " " + goldLightFg + "\x1b[1mLive Activity" + reset + borderFg + " "
-	badge := dimFg + fmt.Sprintf(" %d agents · %d jobs · alt+j hub [▾ alt+a] ", runningAgents, runningJobs)
+	badge := dimFg + fmt.Sprintf(" %d agents · %d jobs · %s hub [▾ %s] ", runningAgents, runningJobs, hubKey, actKey)
 	titleW := widthx.VisibleWidth(title)
 	badgeW := widthx.VisibleWidth(badge)
 	var topInner string
@@ -286,7 +288,7 @@ func (h *UpiLiveHUD) Render(width int) []string {
 	if len(activeJobs) == 0 {
 		msg := "No active agents or background jobs. Try /swarm, /teamwork, or !cmd."
 		if finishedCount > 0 {
-			msg = fmt.Sprintf("No active agents or jobs (%d in alt+j hub history).", finishedCount)
+			msg = fmt.Sprintf("No active agents or jobs (%d in %s hub history).", finishedCount, hubKey)
 		}
 		lines = append(lines, boxRow(dimFg+msg))
 	} else {
@@ -333,7 +335,7 @@ func (h *UpiLiveHUD) Render(width int) []string {
 	// Live inter-agent message ticker when agents are actively talking (teamwork / swarm).
 	if len(activeJobs) > 0 && h.m.opts.BackgroundJobs != nil {
 		if msgs := h.m.opts.BackgroundJobs.Messages(""); len(msgs) > 0 {
-			divTitle := dimFg + "Messages (" + fmt.Sprintf("%d", len(msgs)) + ", f in alt+j for full feed)" + borderFg + " "
+			divTitle := dimFg + "Messages (" + fmt.Sprintf("%d", len(msgs)) + ", f in " + hubKey + " for full feed)" + borderFg + " "
 			divTrim := widthx.TruncateToWidth(divTitle, innerBudget, "…", false)
 			divFill := max(0, innerBudget-widthx.VisibleWidth(divTrim))
 			lines = append(lines, borderFg+"├─ "+divTrim+borderFg+strings.Repeat("─", divFill)+"┤"+reset)
@@ -536,26 +538,43 @@ func (m *InteractiveMode) activateUpiDeckTab(tabID string) {
 	}
 }
 
-// handleUpiDeckKey intercepts µPi Deck shortcuts (Alt+A for Live Activity drawer,
-// Alt+1..Alt+4 for Chat/Hub/Models/Settings) before normal editor input when MicroPiUI is active.
+func (m *InteractiveMode) actionKeyLabel(action, fallback string) string {
+	if m != nil && m.keybindings != nil {
+		if keys := m.keybindings.GetKeys(action); len(keys) > 0 {
+			return string(keys[0])
+		}
+		return "off"
+	}
+	return fallback
+}
+
+func (m *InteractiveMode) matchesDeckAction(data, action, fallbackKey string) bool {
+	if m != nil && m.keybindings != nil {
+		return m.keybindings.Matches(data, action)
+	}
+	return tui.MatchesKeyID(data, fallbackKey)
+}
+
+// handleUpiDeckKey intercepts µPi Deck shortcuts (configurable via keybindings.json and
+// /settings Tab 6: app.activity.toggle, app.deck.chat/jobs/models/settings) before normal editor input.
 func (m *InteractiveMode) handleUpiDeckKey(data string) bool {
 	if !m.opts.MicroPiUI {
 		return false
 	}
 	switch {
-	case tui.MatchesKeyID(data, "alt+a"):
+	case m.matchesDeckAction(data, "app.activity.toggle", "alt+a"):
 		m.scheduleUpiDeckAction(func() { m.toggleUpiActivityDrawer() })
 		return true
-	case tui.MatchesKeyID(data, "alt+1"):
+	case m.matchesDeckAction(data, "app.deck.chat", "alt+1"):
 		m.requestUpiDeckTab("chat")
 		return true
-	case tui.MatchesKeyID(data, "alt+2"):
+	case m.matchesDeckAction(data, "app.deck.jobs", "alt+2"):
 		m.requestUpiDeckTab("jobs")
 		return true
-	case tui.MatchesKeyID(data, "alt+3"):
+	case m.matchesDeckAction(data, "app.deck.models", "alt+3"):
 		m.requestUpiDeckTab("models")
 		return true
-	case tui.MatchesKeyID(data, "alt+4"):
+	case m.matchesDeckAction(data, "app.deck.settings", "alt+4"):
 		m.requestUpiDeckTab("settings")
 		return true
 	}
@@ -700,7 +719,7 @@ func (p *UpiPowerlineBar) Render(width int) []string {
 	if len(actParts) == 0 {
 		actParts = append(actParts, emeraldFg+"● "+mutedFg+"ready")
 	}
-	actSeg := strings.Join(actParts, dimFg+" · ") + " " + dimFg + "[alt+a]"
+	actSeg := strings.Join(actParts, dimFg+" · ") + " " + dimFg + "[" + p.m.actionKeyLabel("app.activity.toggle", "alt+a") + "]"
 	left.WriteString(actSeg)
 	col += widthx.VisibleWidth(actSeg)
 	actEnd := col

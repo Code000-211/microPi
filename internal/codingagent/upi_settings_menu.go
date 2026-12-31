@@ -124,6 +124,26 @@ func (u *UpiSettingsMenu) clampSelection(visible int) {
 	if u.selected >= visible {
 		u.selected = visible - 1
 	}
+	if u.scrollOffset < 0 {
+		u.scrollOffset = 0
+	}
+	if u.scrollOffset > u.selected {
+		u.scrollOffset = u.selected
+	}
+}
+
+func (u *UpiSettingsMenu) rebuildKeepingSelection(selectedID string) {
+	u.items = buildUpiSettingsItems(u.mode, u.sm)
+	indices := u.filteredItems()
+	if selectedID != "" {
+		for pos, idx := range indices {
+			if u.items[idx].ID == selectedID {
+				u.selected = pos
+				break
+			}
+		}
+	}
+	u.clampSelection(len(indices))
 }
 
 func (u *UpiSettingsMenu) currentItem(indices []int) *upiSettingItem {
@@ -331,12 +351,28 @@ func (u *UpiSettingsMenu) HandleInput(data string) {
 		u.activateCurrentItem(indices)
 	case data == "r":
 		if it := u.currentItem(indices); it != nil && it.Reset != nil {
+			selectedID := it.ID
+			wasKind := it.Kind
+			beforeVal := ""
+			if it.Get != nil {
+				beforeVal = it.Get()
+			}
 			if err := it.Reset(); err != nil {
 				u.statusMsg = "Reset failed: " + err.Error()
 				u.statusIsError = true
 			} else {
-				u.statusMsg = fmt.Sprintf("Reset %s -> %s", it.JSONKey, it.DefaultValue)
-				u.statusIsError = false
+				if wasKind == upiSettingAction {
+					if beforeVal == "not installed" {
+						u.statusMsg = fmt.Sprintf("%s is not installed", it.Label)
+					} else {
+						u.statusMsg = fmt.Sprintf("Disabled %s — run /reload to apply live", it.Label)
+					}
+					u.statusIsError = false
+					u.rebuildKeepingSelection(selectedID)
+				} else {
+					u.statusMsg = fmt.Sprintf("Reset %s -> %s", it.JSONKey, it.DefaultValue)
+					u.statusIsError = false
+				}
 			}
 		}
 	}
@@ -422,7 +458,7 @@ func (u *UpiSettingsMenu) activateCurrentItem(indices []int) {
 			u.statusIsError = false
 		}
 		if rebuild {
-			u.items = buildUpiSettingsItems(u.mode, u.sm)
+			u.rebuildKeepingSelection(it.ID)
 		}
 	}
 }
@@ -1783,13 +1819,13 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			Kind:         upiSettingAction,
 			Get:          func() string { return PluginEntryStatus(sm, e) },
 			Action: func() (string, bool, error) {
-				wasInstalled := IsPluginRepoInstalled(sm)
 				enable := PluginEntryStatus(sm, e) != "enabled"
 				msg, err := SetPluginEntryEnabled(context.Background(), sm, e, enable)
 				if err != nil {
 					return "", false, err
 				}
-				return msg, !wasInstalled, nil
+				// µPi: always rebuild so declarative plugin settings appear/disappear live.
+				return msg, true, nil
 			},
 			Reset: func() error {
 				_, err := SetPluginEntryEnabled(context.Background(), sm, e, false)
@@ -1797,6 +1833,9 @@ func buildUpiSettingsItems(m *InteractiveMode, sm *SettingsManager) []upiSetting
 			},
 		})
 	}
+
+	// µPi: append generic declarative plugin settings declared via settings.schema.json.
+	items = append(items, BuildPluginSettingsItems(sm)...)
 
 	return items
 }

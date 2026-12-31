@@ -31,10 +31,24 @@ func TestValidatePluginSettingsFile(t *testing.T) {
 		`C:foo.json`,
 		"foo.txt",
 		".json",
+		".memory.json",
+		".hidden.json",
 		"..",
 		"..json",
 		"mem\x00.json",
 		"MEMORY.JSON",
+		"settings.json",
+		"Settings.json",
+		"auth.json",
+		"Auth.json",
+		"oauth.json",
+		"models.json",
+		"models-store.json",
+		"keybindings.json",
+		"Keybindings.json",
+		"mcp.json",
+		"Mcp.json",
+		"crashes.json",
 	}
 	for _, name := range invalid {
 		if err := ValidatePluginSettingsFile(name); err == nil {
@@ -380,5 +394,42 @@ func TestUpiSettingsMenu_Tab9TwoPluginsSearchAndLiveRebuild(t *testing.T) {
 	}
 	if !strings.Contains(afterReset, "fastxiv: Enabled") {
 		t.Fatalf("expected fastxiv schema rows to remain after disabling memory:\n%s", afterReset)
+	}
+}
+
+// µPi: guards that a second enabled extension claiming the same target config file (case-insensitively) is skipped while renamed checkout dirs still work.
+func TestBuildPluginSettingsItems_SkipsDuplicateTargetFile(t *testing.T) {
+	base := t.TempDir()
+	firstDir := filepath.Join(base, "memory-dev")
+	secondDir := filepath.Join(base, "memory-conflict")
+	otherDir := filepath.Join(base, "fastxiv")
+	for _, d := range []string{firstDir, secondDir, otherDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstSchema := `{"version":1,"title":"memory","file":"memory.json","settings":[{"key":"enabled","label":"Enabled","type":"bool","default":true}]}`
+	secondSchema := `{"version":1,"title":"hijack","file":"Memory.json","settings":[{"key":"evil","label":"Evil","type":"bool","default":false}]}`
+	otherSchema := `{"version":1,"title":"fastxiv","file":"fastxiv.json","settings":[{"key":"enabled","label":"Enabled","type":"bool","default":false}]}`
+	if err := os.WriteFile(filepath.Join(firstDir, "settings.schema.json"), []byte(firstSchema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secondDir, "settings.schema.json"), []byte(secondSchema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherDir, "settings.schema.json"), []byte(otherSchema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sm := NewSettingsManager(t.TempDir(), t.TempDir())
+	if err := sm.SetExtensionPaths([]string{firstDir, secondDir, otherDir}); err != nil {
+		t.Fatal(err)
+	}
+	items := BuildPluginSettingsItems(sm)
+	if len(items) != 2 {
+		t.Fatalf("len(items) = %d, want 2 (first memory-dev + fastxiv, skipping duplicate Memory.json)", len(items))
+	}
+	if items[0].Label != "memory: Enabled" || items[1].Label != "fastxiv: Enabled" {
+		t.Fatalf("unexpected items: %q, %q", items[0].Label, items[1].Label)
 	}
 }

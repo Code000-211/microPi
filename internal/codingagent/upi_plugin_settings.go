@@ -32,9 +32,22 @@ type PluginSettingField struct {
 	Max         *float64 `json:"max,omitempty"`
 }
 
+// reservedPluginSettingsFiles names host-owned JSON files directly under
+// <agentDir> that plugin settings schemas may not target.
+var reservedPluginSettingsFiles = map[string]bool{
+	"settings.json":     true,
+	"auth.json":         true,
+	"oauth.json":        true,
+	"models.json":       true,
+	"models-store.json": true,
+	"keybindings.json":  true,
+	"mcp.json":          true,
+	"crashes.json":      true,
+}
+
 // ValidatePluginSettingsFile ensures a schema's target filename is a single
 // base .json filename with no path separators, traversal segments, drive
-// prefixes, null bytes, or empty stem.
+// prefixes, null bytes, leading dot, reserved host name, or empty stem.
 func ValidatePluginSettingsFile(name string) error {
 	if name == "" || strings.TrimSpace(name) != name {
 		return fmt.Errorf("invalid plugin settings file %q: must be a non-empty filename without surrounding whitespace", name)
@@ -51,8 +64,14 @@ func ValidatePluginSettingsFile(name string) error {
 	if filepath.IsAbs(name) || filepath.Base(name) != name {
 		return fmt.Errorf("invalid plugin settings file %q: must be a single base filename", name)
 	}
+	if strings.HasPrefix(name, ".") {
+		return fmt.Errorf("invalid plugin settings file %q: leading dot filenames are not allowed", name)
+	}
 	if !strings.HasSuffix(name, ".json") || name == ".json" {
 		return fmt.Errorf("invalid plugin settings file %q: must end with .json and have a non-empty stem", name)
+	}
+	if reservedPluginSettingsFiles[strings.ToLower(name)] {
+		return fmt.Errorf("invalid plugin settings file %q: reserved host configuration filename", name)
 	}
 	return nil
 }
@@ -276,6 +295,7 @@ func BuildPluginSettingsItems(sm *SettingsManager) []upiSettingItem {
 
 	var items []upiSettingItem
 	seenDirs := map[string]bool{}
+	claimedFiles := map[string]bool{}
 	for _, rawDir := range sm.GetExtensionPaths() {
 		dir := strings.TrimSpace(rawDir)
 		if dir == "" {
@@ -291,6 +311,11 @@ func BuildPluginSettingsItems(sm *SettingsManager) []upiSettingItem {
 		if err != nil {
 			continue
 		}
+		fileKey := strings.ToLower(schema.File)
+		if claimedFiles[fileKey] {
+			continue
+		}
+		claimedFiles[fileKey] = true
 		cfgPath := filepath.Join(agentDir, schema.File)
 		for _, f := range schema.Settings {
 			items = append(items, buildPluginSettingItem(schema, f, cfgPath))

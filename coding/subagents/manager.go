@@ -1973,14 +1973,20 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		close(inst.done)
 	}()
 
-	runPrompt := func(promptText string, notifyOnFinish bool) bool {
-		inst.mu.Lock()
-		inst.running = true
-		inst.inFlightTools = 0
-		inst.steerInterrupted = false
-		// A verdict belongs to one turn: a judge woken for another turn records a new one.
-		inst.verdict = nil
-		inst.mu.Unlock()
+	runPrompt := func(promptText string, notifyOnFinish bool, acquireSlot bool) bool {
+		if acquireSlot {
+			if err := inst.mgr.acquireTurnSlot(ctx, inst); err != nil {
+				return false
+			}
+		} else {
+			inst.mu.Lock()
+			inst.running = true
+			inst.inFlightTools = 0
+			inst.steerInterrupted = false
+			// A verdict belongs to one turn: a judge woken for another turn records a new one.
+			inst.verdict = nil
+			inst.mu.Unlock()
+		}
 		inst.handle.Update(func(j *jobs.Job) {
 			j.Status = jobs.StatusRunning
 			j.StateDetail = "thinking"
@@ -2068,7 +2074,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		return true
 	}
 
-	if !runPrompt(initialPrompt, true) {
+	if !runPrompt(initialPrompt, true, false) {
 		return
 	}
 
@@ -2114,7 +2120,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 					return
 				}
 				formatted := hubMessageText(msg)
-				if !runPrompt(formatted, true) {
+				if !runPrompt(formatted, true, true) {
 					return
 				}
 				idleTimer.Reset(idleTTL)
@@ -2132,7 +2138,7 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 				}
 			}
 			formatted := hubMessageText(msg)
-			if !runPrompt(formatted, true) {
+			if !runPrompt(formatted, true, true) {
 				return
 			}
 			idleTimer.Reset(idleTTL)

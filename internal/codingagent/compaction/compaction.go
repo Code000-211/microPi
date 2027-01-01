@@ -105,7 +105,7 @@ type StreamFn func(ctx context.Context, model *ai.Model, systemPrompt string, me
 // ─── Summarization Prompts ────────────────────────────────────────────────────
 
 // SUMMARIZATION_PROMPT is the prompt for initial context summarization.
-// Verbatim from upstream compaction.ts:454.
+// Based on upstream compaction.ts:454, hardened with exact-command/verification and grounding rules.
 const SUMMARIZATION_PROMPT = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
 
 Use this EXACT format:
@@ -125,7 +125,7 @@ Use this EXACT format:
 - [ ] [Current work]
 
 ### Blocked
-- [Issues preventing progress, if any]
+- [Issues preventing progress, if any, or "(none)"]
 
 ## Key Decisions
 - **[Decision]**: [Brief rationale]
@@ -137,18 +137,20 @@ Use this EXACT format:
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`
+Keep each section concise. Preserve exact file paths, function names, commands, flags, exit codes, error messages, and explicit verification status (verified / failing / unverified). Only summarize facts explicitly shown above; do not infer outcomes or missing details.`
 
 // UPDATE_SUMMARIZATION_PROMPT is the prompt used when updating an existing summary.
-// Verbatim from upstream compaction.ts:487.
+// Based on upstream compaction.ts:487, hardened with checkpoint-strip, superseding, verification, and grounding rules.
 const UPDATE_SUMMARIZATION_PROMPT = `The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 Update the existing structured summary with new information. RULES:
-- PRESERVE all existing information from the previous summary
+- PRESERVE all existing information from the previous summary unless superseded by newer messages (newer messages override contradictory earlier facts)
 - ADD new progress, decisions, and context from the new messages
 - UPDATE the Progress section: move items from "In Progress" to "Done" when completed
 - UPDATE "Next Steps" based on what was accomplished
-- PRESERVE exact file paths, function names, and error messages
+- PRESERVE exact file paths, function names, commands, flags, exit codes, error messages, and explicit verification status (verified / failing / unverified)
+- Do NOT copy synthetic XML checkpoint blocks (<active-background-jobs>, <subagents>, <restored-active-files>, <compaction-archive>) into your summary
+- Only summarize facts explicitly shown above; do not infer outcomes or missing details
 - If something is no longer relevant, you may remove it
 
 Use this EXACT format:
@@ -158,6 +160,7 @@ Use this EXACT format:
 
 ## Constraints & Preferences
 - [Preserve existing, add new ones discovered]
+- [Or "(none)" if none were mentioned]
 
 ## Progress
 ### Done
@@ -167,7 +170,7 @@ Use this EXACT format:
 - [ ] [Current work - update based on progress]
 
 ### Blocked
-- [Current blockers - remove if resolved]
+- [Current blockers - remove if resolved, or "(none)"]
 
 ## Key Decisions
 - **[Decision]**: [Brief rationale] (preserve all previous, add new)
@@ -177,11 +180,12 @@ Use this EXACT format:
 
 ## Critical Context
 - [Preserve important context, add new if needed]
+- [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`
+Keep each section concise. Preserve exact file paths, function names, commands, flags, exit codes, error messages, and explicit verification status (verified / failing / unverified).`
 
 // turnPrefixSummarizationPrompt instructs the summary of a split user-message
-// span's prefix. Byte-identical to upstream TURN_PREFIX_SUMMARIZATION_PROMPT.
+// span's prefix. Based on upstream TURN_PREFIX_SUMMARIZATION_PROMPT with verification and grounding rules.
 const turnPrefixSummarizationPrompt = `The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
 
 Create a concise checkpoint of the user's request and the progress shown above. This checkpoint will be placed before the later messages so the conversation can continue with the necessary context.
@@ -195,7 +199,7 @@ Create a concise checkpoint of the user's request and the progress shown above. 
 ## Context Needed to Continue
 - [Information from these messages needed to understand the later work]
 
-Only summarize information explicitly present above. Do not infer or recreate later messages.`
+Preserve exact file paths, function names, commands, flags, exit codes, error messages, and explicit verification status (verified / failing / unverified). Only summarize facts explicitly shown above; do not infer outcomes, missing details, or later messages.`
 
 // ─── Token Calculation ────────────────────────────────────────────────────────
 
@@ -217,10 +221,84 @@ func GetLastAssistantUsage(entries []codingagent.SessionEntry) *ai.Usage {
 	return nil
 }
 
+// shouldAutoCompact reports whether contextTokens exceeds contextWindow - reserveTokens
+// without integer overflow or underflow. Equivalent to contextTokens + reserveTokens > contextWindow
+// over unbounded natural numbers (preserving zero/small-window trigger behavior).
+func shouldAutoCompact(contextTokens, contextWindow, reserveTokens uint64) bool {
+	if reserveTokens > contextWindow {
+		return true
+	}
+	return contextTokens > contextWindow-reserveTokens
+}
+
+// percentCapU64 returns floor(value * percent / 100) for percent in 1..100
+// using overflow-free quotient/remainder arithmetic, or 0 otherwise.
+func percentCapU64(value, percent uint64) uint64 {
+	if percent == 0 || percent > 100 || value == 0 {
+		return 0
+	}
+	q := value / 100
+	r := value % 100
+	return q*percent + (r*percent)/100
+}
+
+// clampCompactionThreshold applies optional positive percentage and absolute
+// token caps (0 = disabled) so the compaction threshold can only decrease.
+func clampCompactionThreshold(threshold, pctCap, maxContextTokens uint64) uint64 {
+	if pctCap > 0 && pctCap < threshold {
+		if maxContextTokens > 0 && maxContextTokens < pctCap {
+			return maxContextTokens
+		}
+		return pctCap
+	}
+	if maxContextTokens > 0 && maxContextTokens < threshold {
+		return maxContextTokens
+	}
+	return threshold
+}
+
+// compactionThresholdBaseU64 returns max(0, contextWindow - reserveTokens)
+// without integer underflow.
+func compactionThresholdBaseU64(contextWindow, reserveTokens uint64) uint64 {
+	if reserveTokens >= contextWindow {
+		return 0
+	}
+	return contextWindow - reserveTokens
+}
+
+// compactionThresholdU64 returns the non-negative compaction threshold:
+// max(0, contextWindow - reserveTokens) capped by positive percentage (1..100)
+// and absolute maxContextTokens limits, using overflow-free arithmetic.
+func compactionThresholdU64(contextWindow, reserveTokens, maxContextTokens, maxContextPercent uint64) uint64 {
+	base := compactionThresholdBaseU64(contextWindow, reserveTokens)
+	pctCap := percentCapU64(contextWindow, maxContextPercent)
+	return clampCompactionThreshold(base, pctCap, maxContextTokens)
+}
+
+// clampSummaryMaxTokens bounds budget by maxOutputTokens when maxOutputTokens > 0.
+func clampSummaryMaxTokens(budget, maxOutputTokens uint64) uint64 {
+	if maxOutputTokens > 0 && budget > maxOutputTokens {
+		return maxOutputTokens
+	}
+	return budget
+}
+
+// explicitSummaryBudget returns summaryMaxTokens, or ceil(summaryMaxTokens/2)
+// for a split turn's prefix, using overflow-free arithmetic.
+func explicitSummaryBudget(summaryMaxTokens uint64, turnPrefix bool) uint64 {
+	if turnPrefix {
+		return summaryMaxTokens/2 + summaryMaxTokens%2
+	}
+	return summaryMaxTokens
+}
+
 // GetCompactionThreshold is the context size above which compaction triggers: contextWindow - reserveTokens, or maxContextTokens
 // when that is lower (compaction.ts getCompactionThreshold). µPi (710e4993): maxContextTokens caps the threshold, not the window, so
 // an overflow is still the window's.
 func GetCompactionThreshold(contextWindow int, s CompactionSettings) int {
+	if contextWindow >= 0 && s.ReserveTokens >= 0 && s.MaxContextTokens >= 0 && s.MaxContextPercent >= 0 && contextWindow >= s.ReserveTokens {
+		return int(compactionThresholdU64(uint64(contextWindow), uint64(s.ReserveTokens), uint64(s.MaxContextTokens), uint64(s.MaxContextPercent)))
+	}
 	threshold := contextWindow - s.ReserveTokens
 	// µPi: optional percentage cap (1..100) of the active model's context window.
 	if s.MaxContextPercent > 0 && s.MaxContextPercent <= 100 && contextWindow > 0 {
@@ -239,6 +317,12 @@ func GetCompactionThreshold(contextWindow int, s CompactionSettings) int {
 func ShouldCompact(contextTokens, contextWindow int, s CompactionSettings) bool {
 	if !s.Enabled {
 		return false
+	}
+	if contextTokens >= 0 && contextWindow >= 0 && s.ReserveTokens >= 0 && s.MaxContextTokens >= 0 && s.MaxContextPercent >= 0 {
+		if s.ReserveTokens > contextWindow || (s.MaxContextTokens == 0 && (s.MaxContextPercent == 0 || s.MaxContextPercent > 100)) {
+			return shouldAutoCompact(uint64(contextTokens), uint64(contextWindow), uint64(s.ReserveTokens))
+		}
+		return uint64(contextTokens) > compactionThresholdU64(uint64(contextWindow), uint64(s.ReserveTokens), uint64(s.MaxContextTokens), uint64(s.MaxContextPercent))
 	}
 	return contextTokens > GetCompactionThreshold(contextWindow, s)
 }
@@ -436,6 +520,19 @@ func ownedMessages(messages []agent.AgentMessage) []agent.AgentMessage {
 	return messages
 }
 
+// stripSyntheticCheckpoints removes previously appended synthetic XML checkpoint blocks
+// (<compaction-archive>, <active-background-jobs>, <subagents>, <restored-active-files>)
+// so follow-up summarization never copies stale snapshot metadata into new summaries.
+func stripSyntheticCheckpoints(summary string) string {
+	if summary == "" {
+		return ""
+	}
+	summary = StripArchiveHint(summary)
+	summary = StripActiveJobsCheckpoint(summary)
+	summary = StripActiveFilesRestoration(summary)
+	return strings.TrimRight(summary, "\n")
+}
+
 // PrepareCompaction selects what a compaction of pathEntries, a root-to-leaf
 // branch, summarizes and keeps (compaction.ts prepareCompaction). It works on
 // the canonical session projection, so context edits, omissions, and the
@@ -462,7 +559,7 @@ func PrepareCompaction(
 	if prevCompactionIndex >= 0 {
 		var previous codingagent.CompactionEntry
 		_ = json.Unmarshal(entries[prevCompactionIndex].SourceEntry.Raw(), &previous)
-		previousSummary = previous.Summary
+		previousSummary = stripSyntheticCheckpoints(previous.Summary)
 		// The projection has already selected the previous compaction's kept range.
 		boundaryStart = prevCompactionIndex + 1
 	}
@@ -680,7 +777,7 @@ func capMaxTokens(budget int, model *ai.Model) int {
 		budget = 0
 	}
 	if model != nil && model.Capabilities.MaxOutputTokens > 0 {
-		return min(budget, model.Capabilities.MaxOutputTokens)
+		return int(clampSummaryMaxTokens(uint64(budget), uint64(model.Capabilities.MaxOutputTokens)))
 	}
 	return budget
 }
@@ -699,10 +796,7 @@ const minSummaryOutputTokens = 4096
 func GetSummaryMaxTokens(model *ai.Model, settings CompactionSettings, turnPrefix bool) int {
 	var budget int
 	if settings.SummaryMaxTokens > 0 {
-		budget = settings.SummaryMaxTokens
-		if turnPrefix {
-			budget = (settings.SummaryMaxTokens + 1) / 2
-		}
+		budget = int(explicitSummaryBudget(uint64(settings.SummaryMaxTokens), turnPrefix))
 	} else {
 		share := 0.8
 		if turnPrefix {
@@ -715,7 +809,7 @@ func GetSummaryMaxTokens(model *ai.Model, settings CompactionSettings, turnPrefi
 				perMille = 16
 			}
 			if settings.MaxContextPercent > 0 && settings.MaxContextPercent <= 100 {
-				if pctCap := (window * settings.MaxContextPercent) / 100; pctCap > 0 {
+				if pctCap := int(percentCapU64(uint64(window), uint64(settings.MaxContextPercent))); pctCap > 0 {
 					window = min(window, pctCap)
 				}
 			}
@@ -726,7 +820,7 @@ func GetSummaryMaxTokens(model *ai.Model, settings CompactionSettings, turnPrefi
 		}
 	}
 	if model != nil && model.Capabilities.MaxOutputTokens > 0 {
-		return min(budget, model.Capabilities.MaxOutputTokens)
+		return int(clampSummaryMaxTokens(uint64(budget), uint64(model.Capabilities.MaxOutputTokens)))
 	}
 	return budget
 }

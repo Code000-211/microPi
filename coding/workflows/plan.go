@@ -91,8 +91,13 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		c.mu.Unlock()
 		return errors.New("no plan has been drafted yet; run /plan <task> first")
 	}
+	if err := c.validateFormalDesignApprovalLocked(c.hasUILocked()); err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	planTitle := c.plan.Title
 	planPath := c.plan.ArtifactPath
+	fromFormal := c.activeMode == "formal-design"
 	steps := append([]coding.PlanStepSnapshot(nil), c.plan.Steps...)
 	c.plan.Active = false
 	c.plan.AwaitApprove = false
@@ -115,6 +120,11 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 			obj = "Execute approved plan (" + planPath + ")"
 		}
 		c.startGoalWithCriteria(obj, criteria, nil)
+		if fromFormal {
+			c.mu.Lock()
+			c.formalDesignOrigin = true
+			c.mu.Unlock()
+		}
 		if c.pi != nil {
 			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan autonomously under /goal mode. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
@@ -128,7 +138,13 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 		if obj == "" {
 			obj = "Execute approved plan (" + planPath + ")"
 		}
-		return c.startTeamwork(ctx, obj, steps, planPath)
+		err := c.startTeamwork(ctx, obj, steps, planPath)
+		if err == nil && fromFormal {
+			c.mu.Lock()
+			c.formalDesignOrigin = true
+			c.mu.Unlock()
+		}
+		return err
 
 	case "swarm":
 		c.plan.Executing = false
@@ -139,6 +155,11 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 			obj = "Execute approved plan (" + planPath + ")"
 		}
 		c.startSwarm(obj)
+		if fromFormal {
+			c.mu.Lock()
+			c.formalDesignOrigin = true
+			c.mu.Unlock()
+		}
 		if c.pi != nil {
 			c.pi.SendUserMessage(fmt.Sprintf("Plan approved. Execute the plan in parallel under /swarm mode using swarm_dispatch, then synthesize with swarm_collect. Plan artifact: %s\n\n%s", planPath, formatPlanSteps(steps)), &extension.SendUserMessageOptions{DeliverAs: extension.DeliverAsFollowUp})
 		}
@@ -147,6 +168,7 @@ func (c *Controller) approvePlan(ctx context.Context, mode string) error {
 	default: // "execute"
 		c.plan.Executing = true
 		c.activeMode = "plan"
+		c.formalDesignOrigin = fromFormal
 		c.persistPlanLocked()
 		c.mu.Unlock()
 		c.syncActiveWorkflowTools()
@@ -173,7 +195,7 @@ func formatPlanSteps(steps []coding.PlanStepSnapshot) string {
 func (c *Controller) isPlanReadOnly() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.activeMode == "plan" && c.plan != nil && c.plan.Active && !c.plan.Executing
+	return (c.activeMode == "plan" || c.activeMode == "formal-design") && c.plan != nil && c.plan.Active && !c.plan.Executing
 }
 
 func (c *Controller) planContextMessage() string {
@@ -199,16 +221,21 @@ func (c *Controller) planContextMessage() string {
 	return ""
 }
 
+// parseReadOnlyBashInput folds command and tty keys with strings.EqualFold to align with
+func parseReadOnlyBashInput(input map[string]any) (cmd string, tty bool, errReason string) {
+	return subagents.ParseReadOnlyBashInput(input)
+}
+
 func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (block bool, reason string) {
 	if !c.isPlanReadOnly() {
 		return false, ""
 	}
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "edit", "write", "powershell":
+	case "edit", "write", "powershell", "write_stdin":
 		return true, fmt.Sprintf("Tool %q is blocked while /plan read-only mode is active. Finalize your plan with plan_update and wait for user approval.", toolName)
 	case "define_subagent":
 		// µPi: allow defining strictly read-only ad-hoc subagent roles during /plan (and /plan + /deep);
-		// match keys case-insensitively to align with Go json.Unmarshal struct tag matching and block
+		// match keys with strings.EqualFold to align with Go json.Unmarshal Unicode case folding and block
 		// any role requesting write, nested-subagent, or MCP tool permissions.
 		for k, v := range input {
 			if v == nil {
@@ -218,17 +245,24 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 			if isBool && !b {
 				continue
 			}
-			switch strings.ToLower(strings.TrimSpace(k)) {
-			case "enable_write_tools":
+			trimmed := strings.TrimSpace(k)
+			switch {
+			case strings.EqualFold(trimmed, "enable_write_tools"):
 				return true, "Defining write-capable subagent roles (enable_write_tools: true) is blocked while /plan read-only mode is active. Omit enable_write_tools (or set it to false) to define a read-only subagent."
-			case "enable_subagent_tools":
+			case strings.EqualFold(trimmed, "enable_subagent_tools"):
 				return true, "Defining subagent-spawning roles (enable_subagent_tools: true) is blocked while /plan read-only mode is active."
-			case "enable_mcp_tools":
+			case strings.EqualFold(trimmed, "enable_mcp_tools"):
 				return true, "Defining MCP-enabled subagent roles (enable_mcp_tools: true) is blocked while /plan read-only mode is active."
 			}
 		}
 	case "bash":
-		cmd, _ := input["command"].(string)
+		cmd, tty, errReason := parseReadOnlyBashInput(input)
+		if errReason != "" {
+			return true, fmt.Sprintf("Invalid bash call (%s) is blocked while /plan read-only mode is active.", errReason)
+		}
+		if tty {
+			return true, "Interactive PTY sessions (bash tty:true) are blocked while /plan read-only mode is active. Only read-only inspection commands are allowed."
+		}
 		if !subagents.IsSafeReadOnlyBash(cmd) {
 			return true, fmt.Sprintf("Mutating bash command %q is blocked in /plan read-only mode. Only read-only inspection commands are allowed.", cmd)
 		}
@@ -237,30 +271,169 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 			return true, reason
 		}
 	case "send_message":
-		recipient, _ := input["recipient"].(string)
+		var (
+			recipientCount int
+			recipient      string
+			recipientBad   bool
+		)
+		for k, v := range input {
+			if strings.EqualFold(strings.TrimSpace(k), "recipient") {
+				recipientCount++
+				s, ok := v.(string)
+				if !ok {
+					recipientBad = true
+					continue
+				}
+				recipient = s
+			}
+		}
+		if recipientCount > 1 {
+			return true, "Duplicate send_message recipient keys are blocked while /plan read-only mode is active."
+		}
+		if recipientBad {
+			return true, "Invalid send_message recipient value is blocked while /plan read-only mode is active."
+		}
 		if recipient != "" && !strings.EqualFold(strings.TrimSpace(recipient), "root") {
 			mgr := subagents.ForSession(c.sess)
 			if mgr == nil || !mgr.IsSubagentReadOnly(recipient) {
 				return true, fmt.Sprintf("Sending messages to write-capable subagent %q is blocked while /plan read-only mode is active.", recipient)
 			}
 		}
+	case "manage_subagents":
+		// Match action, id, and ids with strings.EqualFold to align with Go json.Unmarshal Unicode case folding.
+		var (
+			hasAction      bool
+			firstAction    string
+			actionConflict bool
+			isMigrate      bool
+			idCount        int
+			idInvalid      bool
+			targetID       string
+			idsCount       int
+			idsInvalid     bool
+			idsFirst       string
+		)
+		for k, v := range input {
+			trimmed := strings.TrimSpace(k)
+			switch {
+			case strings.EqualFold(trimmed, "action"):
+				s, ok := v.(string)
+				if !ok {
+					actionConflict = true
+					continue
+				}
+				norm := strings.ToLower(strings.TrimSpace(s))
+				if !hasAction {
+					hasAction = true
+					firstAction = norm
+				} else if norm != firstAction {
+					actionConflict = true
+				}
+				if norm == "migrate" {
+					isMigrate = true
+				}
+			case strings.EqualFold(trimmed, "id"):
+				idCount++
+				s, ok := v.(string)
+				if !ok {
+					idInvalid = true
+					continue
+				}
+				targetID = strings.TrimSpace(s)
+			case strings.EqualFold(trimmed, "ids"):
+				idsCount++
+				var first string
+				var ok bool
+				if rawIDs, isAny := v.([]any); isAny {
+					if len(rawIDs) > 0 {
+						first, ok = rawIDs[0].(string)
+					} else {
+						ok = true
+					}
+				} else if strIDs, isStr := v.([]string); isStr {
+					if len(strIDs) > 0 {
+						first, ok = strIDs[0], true
+					} else {
+						ok = true
+					}
+				}
+				if !ok {
+					idsInvalid = true
+					continue
+				}
+				idsFirst = strings.TrimSpace(first)
+			}
+		}
+		if actionConflict {
+			return true, "Ambiguous or invalid manage_subagents action keys are blocked while /plan read-only mode is active."
+		}
+		if isMigrate {
+			if idCount > 1 || idsCount > 1 {
+				return true, "Duplicate manage_subagents id/ids keys are blocked while /plan read-only mode is active."
+			}
+			if idInvalid || idsInvalid {
+				return true, "Invalid manage_subagents id/ids value is blocked while /plan read-only mode is active."
+			}
+			effectiveID := targetID
+			if effectiveID == "" {
+				effectiveID = idsFirst
+			} else if idsFirst != "" && idsFirst != effectiveID {
+				return true, "Conflicting manage_subagents id and ids values are blocked while /plan read-only mode is active."
+			}
+			mgr := subagents.ForSession(c.sess)
+			if mgr == nil || effectiveID == "" || !mgr.IsSubagentReadOnly(effectiveID) {
+				return true, fmt.Sprintf("Migrating write-capable subagent %q is blocked while /plan read-only mode is active.", effectiveID)
+			}
+		}
 	case "invoke_subagent":
 		mgr := subagents.ForSession(c.sess)
-		if list, ok := input["subagents"].([]any); ok {
-			for _, raw := range list {
-				if m, ok := raw.(map[string]any); ok {
-					roleName, _ := m["type_name"].(string)
-					if mgr != nil {
-						if !mgr.IsRoleReadOnly(roleName) {
-							return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only strictly read-only roles are allowed).", roleName)
-						}
-					} else {
-						switch strings.ToLower(strings.TrimSpace(roleName)) {
-						case "research", "architect", "challenger":
-						default:
-							return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only research, architect, challenger are allowed).", roleName)
-						}
+		var subagentsVal any
+		subagentsCount := 0
+		for k, v := range input {
+			if strings.EqualFold(strings.TrimSpace(k), "subagents") {
+				subagentsCount++
+				subagentsVal = v
+			}
+		}
+		if subagentsCount > 1 {
+			return true, "Duplicate invoke_subagent subagents keys are blocked while /plan read-only mode is active."
+		}
+		if subagentsCount == 0 {
+			return false, ""
+		}
+		list, ok := subagentsVal.([]any)
+		if !ok {
+			return true, "Malformed invoke_subagent subagents parameter is blocked while /plan read-only mode is active."
+		}
+		for _, raw := range list {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return true, "Malformed invoke_subagent entry is blocked while /plan read-only mode is active."
+			}
+			var roleName string
+			typeNameCount := 0
+			typeNameValid := false
+			for k, v := range m {
+				if strings.EqualFold(strings.TrimSpace(k), "type_name") {
+					typeNameCount++
+					if s, ok := v.(string); ok {
+						roleName = s
+						typeNameValid = true
 					}
+				}
+			}
+			if typeNameCount != 1 || !typeNameValid {
+				return true, "Malformed or duplicate invoke_subagent type_name is blocked while /plan read-only mode is active."
+			}
+			if mgr != nil {
+				if !mgr.IsRoleReadOnly(roleName) {
+					return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only strictly read-only roles are allowed).", roleName)
+				}
+			} else {
+				switch strings.ToLower(strings.TrimSpace(roleName)) {
+				case "research", "architect", "challenger":
+				default:
+					return true, fmt.Sprintf("Subagent role %q is blocked in /plan read-only mode (only research, architect, challenger are allowed).", roleName)
 				}
 			}
 		}
@@ -270,8 +443,14 @@ func (c *Controller) checkPlanToolCall(toolName string, input map[string]any) (b
 
 func (c *Controller) onPlanAgentSettled(ctx context.Context) {
 	c.mu.Lock()
-	shouldPrompt := c.activeMode == "plan" && c.plan != nil && c.plan.Active && !c.plan.Executing && !c.plan.AwaitApprove &&
+	shouldPrompt := (c.activeMode == "plan" || c.activeMode == "formal-design") && c.plan != nil && c.plan.Active && !c.plan.Executing && !c.plan.AwaitApprove &&
 		(len(c.plan.Steps) > 0 || strings.TrimSpace(c.plan.Markdown) != "")
+	if shouldPrompt && c.activeMode == "formal-design" {
+		// µPi: never offer approval for /formal-design until all SMT and roundtrip gates pass.
+		if c.validateFormalDesignApprovalLocked(c.hasUILocked()) != nil {
+			shouldPrompt = false
+		}
+	}
 	title := ""
 	stepCount := 0
 	if shouldPrompt {
@@ -417,6 +596,8 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 				}
 			}
 			modeCleared := false
+			verifyStarted := false
+			verifyObjective := ""
 			if ctrl.plan.Executing && len(ctrl.plan.Steps) > 0 {
 				allDone := true
 				for _, st := range ctrl.plan.Steps {
@@ -427,7 +608,11 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 				}
 				if allDone {
 					ctrl.plan.Executing = false
-					if ctrl.activeMode == "plan" {
+					if started, obj := ctrl.triggerPostFormalVerifyLocked(); started {
+						verifyStarted = true
+						verifyObjective = obj
+						modeCleared = true
+					} else if ctrl.activeMode == "plan" || ctrl.activeMode == "formal-design" {
 						ctrl.activeMode = ""
 						modeCleared = true
 					}
@@ -440,6 +625,9 @@ func planUpdateTool(pi extension.API) extension.ToolDefinition {
 				ctrl.syncActiveWorkflowTools()
 			}
 			ctrl.notify()
+			if verifyStarted {
+				ctrl.sendPostFormalVerifyFollowUp(verifyObjective)
+			}
 
 			return textResult(fmt.Sprintf("Updated plan artifact (%s): %d steps.\n%s", snap.ArtifactPath, len(snap.Steps), formatPlanSteps(snap.Steps)), snap), nil
 		},

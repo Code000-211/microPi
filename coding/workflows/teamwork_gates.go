@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
@@ -51,13 +50,34 @@ type TeamworkGateLedger struct {
 	Verdicts []TeamworkGateVerdict `json:"verdicts"`
 }
 
+// effectiveGateIteration normalizes a 0 iteration to 1 so gate evaluations are always 1-indexed.
+func effectiveGateIteration(iter uint32) uint32 {
+	if iter == 0 {
+		return 1
+	}
+	return iter
+}
+
+// teamworkGatePassed reports whether the unanimous 3-role gate passed with zero blockers.
+func teamworkGatePassed(hasReviewer, hasChallenger, hasAuditor bool, blockerCount uint32) bool {
+	return hasReviewer && hasChallenger && hasAuditor && blockerCount == 0
+}
+
+func normalizeGateIteration(iter int) int {
+	if iter <= 0 {
+		return int(effectiveGateIteration(0))
+	}
+	if uint64(iter) > math.MaxUint32 {
+		return iter
+	}
+	return int(effectiveGateIteration(uint32(iter)))
+}
+
 // EvaluateMilestoneGate checks whether (milestone, iteration) satisfies the unanimous 3-role gate:
 // at least one reviewer APPROVE, one challenger APPROVE, and one auditor CLEAN, with zero REJECT/FAIL.
 func (l *TeamworkGateLedger) EvaluateMilestoneGate(milestone string, iteration int) TeamworkGateEvaluation {
 	milestone = strings.TrimSpace(milestone)
-	if iteration <= 0 {
-		iteration = 1
-	}
+	iteration = normalizeGateIteration(iteration)
 	eval := TeamworkGateEvaluation{
 		Milestone: milestone,
 		Iteration: iteration,
@@ -68,7 +88,8 @@ func (l *TeamworkGateLedger) EvaluateMilestoneGate(milestone string, iteration i
 	}
 	var blockers []string
 	for _, v := range l.Verdicts {
-		if !strings.EqualFold(v.Milestone, milestone) || v.Iteration != iteration {
+		vIter := normalizeGateIteration(v.Iteration)
+		if !strings.EqualFold(strings.TrimSpace(v.Milestone), milestone) || vIter != iteration {
 			continue
 		}
 		eval.VerdictCount++
@@ -106,34 +127,36 @@ func (l *TeamworkGateLedger) EvaluateMilestoneGate(milestone string, iteration i
 		blockers = append(blockers, "missing auditor CLEAN")
 	}
 	eval.BlockingReasons = blockers
-	eval.Passed = len(blockers) == 0
+	eval.Passed = teamworkGatePassed(eval.HasReviewer, eval.HasChallenger, eval.HasAuditor, uint32(len(blockers)))
 	return eval
 }
 
-// HasPassedGate reports whether the ledger has a unanimous passed 3-role gate
-// for the given milestone (or for any milestone when milestone is empty).
+// HasPassedGate reports whether the ledger's latest recorded iteration satisfies
+// the unanimous 3-role gate for the given milestone (or for any milestone when
+// milestone is empty). Earlier passed iterations do not satisfy the gate if a
+// newer iteration was recorded and has not passed.
 // µPi: backs Option A skip_verify enforcement in team_merge_worktree.
 func (l *TeamworkGateLedger) HasPassedGate(milestone string) bool {
 	if l == nil || len(l.Verdicts) == 0 {
 		return false
 	}
 	target := strings.TrimSpace(milestone)
-	type key struct {
-		milestone string
-		iteration int
-	}
-	seen := make(map[key]struct{})
+	latestIter := make(map[string]int)
+	latestName := make(map[string]string)
 	for _, v := range l.Verdicts {
 		ms := strings.TrimSpace(v.Milestone)
 		if target != "" && !strings.EqualFold(ms, target) {
 			continue
 		}
-		k := key{milestone: strings.ToUpper(ms), iteration: v.Iteration}
-		if _, ok := seen[k]; ok {
-			continue
+		iter := normalizeGateIteration(v.Iteration)
+		key := strings.ToUpper(ms)
+		if iter >= latestIter[key] {
+			latestIter[key] = iter
+			latestName[key] = ms
 		}
-		seen[k] = struct{}{}
-		if l.EvaluateMilestoneGate(ms, v.Iteration).Passed {
+	}
+	for key, iter := range latestIter {
+		if l.EvaluateMilestoneGate(latestName[key], iter).Passed {
 			return true
 		}
 	}
@@ -190,7 +213,8 @@ func renderGateStatusMarkdown(ledger *TeamworkGateLedger) string {
 	seen := map[key]struct{}{}
 	var keys []key
 	for _, v := range ledger.Verdicts {
-		k := key{milestone: strings.ToUpper(strings.TrimSpace(v.Milestone)), iteration: v.Iteration}
+		vIter := normalizeGateIteration(v.Iteration)
+		k := key{milestone: strings.ToUpper(strings.TrimSpace(v.Milestone)), iteration: vIter}
 		if _, ok := seen[k]; !ok {
 			seen[k] = struct{}{}
 			keys = append(keys, k)
@@ -210,7 +234,8 @@ func renderGateStatusMarkdown(ledger *TeamworkGateLedger) string {
 		}
 		fmt.Fprintf(&b, "## %s — Iteration %d (%s)\n\n", k.milestone, k.iteration, status)
 		for _, v := range ledger.Verdicts {
-			if !strings.EqualFold(strings.TrimSpace(v.Milestone), k.milestone) || v.Iteration != k.iteration {
+			vIter := normalizeGateIteration(v.Iteration)
+			if !strings.EqualFold(strings.TrimSpace(v.Milestone), k.milestone) || vIter != k.iteration {
 				continue
 			}
 			line := fmt.Sprintf("- **%s**: `%s`", v.Role, v.Verdict)
@@ -323,40 +348,6 @@ func (c *Controller) makeTeamGateRecordTool(agentID string) extension.ToolDefini
 	}
 }
 
-func hasWordPrefix(s, prefix string) bool {
-	if !strings.HasPrefix(s, prefix) {
-		return false
-	}
-	if len(s) == len(prefix) {
-		return true
-	}
-	r, _ := utf8.DecodeRuneInString(s[len(prefix):])
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-}
-
-// parseVictoryAuditVerdict inspects the independent auditor's final output for an explicit confirmation line.
-// Only lines starting with VERDICT: (ignoring leading markdown/list punctuation) are considered; the last such line
-// decides and must begin with VICTORY CONFIRMED or CLEAN on a word boundary with no negation/failure tokens.
-func parseVictoryAuditVerdict(text string) (confirmed bool, verdictLine string) {
-	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		cleaned := strings.TrimLeft(strings.ToUpper(trimmed), "*_`#-> \t")
-		if !strings.HasPrefix(cleaned, "VERDICT:") {
-			continue
-		}
-		verdictLine = trimmed
-		confirmed = false
-		after := strings.TrimLeft(strings.TrimSpace(cleaned[len("VERDICT:"):]), "*_` \t")
-		if strings.Contains(after, "FAIL") || strings.Contains(after, "REJECT") || strings.Contains(after, "NOT ") {
-			continue
-		}
-		if hasWordPrefix(after, "VICTORY CONFIRMED") || hasWordPrefix(after, "CLEAN") {
-			confirmed = true
-		}
-	}
-	return confirmed, verdictLine
-}
-
 const maxVictoryAuditContextBytes = 16 * 1024
 
 func capAuditPromptSnippet(b []byte) string {
@@ -437,59 +428,76 @@ func (c *Controller) makeTeamVictoryAuditTool() extension.ToolDefinition {
 
 			origPath := filepath.Join(runDir, "ORIGINAL_REQUEST.md")
 			gatePath := filepath.Join(runDir, "GATE_STATUS.md")
+			ledgerPath := filepath.Join(runDir, "AUDIT_LEDGER.json")
 			origText, _ := os.ReadFile(origPath)
 			gateText, _ := os.ReadFile(gatePath)
+			ledger := loadAuditLedger(ledgerPath, "teamwork")
+			planRubric := c.loadSessionPlanRubric()
+			_, diffHash, _ := c.captureWorkspaceDiff(ctx, "")
 
 			var prompt strings.Builder
-			prompt.WriteString("Perform an independent adversarial Victory Audit before this /teamwork run is reported complete.\n")
-			prompt.WriteString("Assume the Orchestrator may have missed an edge case, left something half-wired, or narrowed scope until you verify it directly.\n\n")
+			prompt.WriteString("Perform an independent scoped Victory Audit before this /teamwork run is reported complete.\n")
+			prompt.WriteString("Verify the delivered work against the frozen scope and real build/test results.\n\n")
 			fmt.Fprintf(&prompt, "Original Objective (immutable): %s\n", origObjective)
 			if len(origText) > 0 {
 				fmt.Fprintf(&prompt, "\nORIGINAL_REQUEST.md (%s):\n%s\n", origPath, capAuditPromptSnippet(origText))
 			}
+			prompt.WriteString("\n")
+			prompt.WriteString(formatAuditContinuitySection(ledger, planRubric))
 			if len(gateText) > 0 {
 				fmt.Fprintf(&prompt, "\nGATE_STATUS.md (%s):\n%s\n", gatePath, capAuditPromptSnippet(gateText))
 			}
 			if boardCtx := formatBoardNotesContext(boardNotes, 20); boardCtx != "" {
 				fmt.Fprintf(&prompt, "\nShared Agent Board Notes:\n%s\n", boardCtx)
 			}
-			fmt.Fprintf(&prompt, "\nOrchestrator completion claim:\n%s\n", strings.TrimSpace(input.Summary))
+			fmt.Fprintf(&prompt, "\nOrchestrator completion claim (informational summary — audit against the Frozen Contract / ORIGINAL_REQUEST.md):\n%s\n", strings.TrimSpace(input.Summary))
 			if len(input.VerifyCommands) > 0 {
 				prompt.WriteString("\nIndependently re-run these verification commands:\n")
 				for _, cmd := range input.VerifyCommands {
 					fmt.Fprintf(&prompt, "- %s\n", cmd)
 				}
 			}
+			if c.config().RetraceAuditEnabled() && c.sess != nil {
+				if retraceSummary := runRetraceBlindDiffSummary(ctx, mgr, c.sess.CWD()); retraceSummary != "" {
+					fmt.Fprintf(&prompt, "\nRETRACE Blind Backward Diff Reconstruction (produced without seeing the original objective — reconcile against the true objective to catch confirmation bias or hidden drift):\n%s\n", retraceSummary)
+				}
+			}
 			prompt.WriteString(`
 Audit phases:
-- Phase A (Scope & Completeness): Compare every deliverable against ORIGINAL_REQUEST.md and the immutable Original Objective. Reject if any requested part was dropped or deferred.
-- Phase B (Integrity & Hygiene): Run git status / git diff; verify zero unintended edits, no weakened/fake tests, no untracked clutter.
+- Phase A (Scope & Completeness): Compare delivered work against ORIGINAL_REQUEST.md and the frozen rubric (respecting explicit Out of Scope exclusions).
+- Phase B (Integrity & Hygiene): Run git status / git diff; verify no weakened/fake tests or untracked clutter.
 - Phase C (Independent Re-Verification): Independently run the build/test checks and confirm they pass.
-End with a clear verdict line: VERDICT: VICTORY CONFIRMED or VERDICT: FAIL.`)
+Finish by calling the verdict tool: decision "pass" (with optional hardening notes in advisory_findings) when victory is confirmed, otherwise "fail" with clause-traced blocking_findings.`)
 
 			res, err := mgr.InvokeAndWait(ctx, subagents.InvokeSpec{
 				TypeName:      "auditor",
-				Role:          "Victory Auditor",
-				Prompt:        prompt.String(),
-				ThinkingLevel: "high",
-				OneShot:       true,
-				SilentParent:  true,
+				Role:         "Victory Auditor",
+				Prompt:       prompt.String(),
+				OneShot:      true,
+				SilentParent: true,
+				Verdict:       true,
 			})
 			if err != nil {
 				return extension.AgentToolResult{}, fmt.Errorf("victory auditor failed: %w", err)
 			}
+			recordAuditRound(ledger, res.ID, diffHash, res.Verdict)
+			saveAuditLedger(ledgerPath, ledger)
 
-			confirmed, verdictLine := parseVictoryAuditVerdict(res.Output)
+			confirmed := res.Verdict.Passed()
+			verdictText := "none recorded"
+			if res.Verdict != nil {
+				verdictText = res.Verdict.Decision
+			}
 			auditPath := filepath.Join(runDir, "VICTORY_AUDIT.md")
 			report := fmt.Sprintf("# Victory Audit\n\nAuditor ID: %s\nConfirmed: %v\nVerdict: %s\n\n%s\n",
-				res.ID, confirmed, verdictLine, strings.TrimSpace(res.Output))
+				res.ID, confirmed, verdictText, res.VerdictExplanation())
 			_ = writeAtomicFile(auditPath, []byte(report))
 
 			details := map[string]any{
-				"auditorId":   res.ID,
-				"confirmed":   confirmed,
-				"verdictLine": verdictLine,
-				"reportPath":  auditPath,
+				"auditorId":  res.ID,
+				"confirmed":  confirmed,
+				"verdict":    res.Verdict,
+				"reportPath": auditPath,
 			}
 			status := "FAIL — do NOT claim completion; send blocking findings back to the Orchestrator."
 			if confirmed {
@@ -501,21 +509,39 @@ End with a clear verdict line: VERDICT: VICTORY CONFIRMED or VERDICT: FAIL.`)
 				c.mu.Unlock()
 				// µPi: conclude /teamwork cleanly on verified victory, matching goal_complete.
 				c.stopTeamworkWatchdog()
+				var orchID string
 				c.mu.Lock()
 				if !c.disposed && c.teamwork == twPtr && c.teamwork != nil && c.teamwork.snap.Active {
+					orchID = c.teamwork.snap.OrchestratorID
 					c.teamwork.victoryConfirmed = true
+					c.teamwork.snap.VictoryConfirmed = true
 					c.teamwork.snap.Active = false
+					c.teamwork.snap.Paused = false
+					c.teamwork.snap.OrchestratorID = ""
 					c.persistTeamworkLocked()
 				}
+				verifyStarted := false
+				verifyObj := ""
 				if c.activeMode == "teamwork" && c.teamwork == twPtr {
-					c.activeMode = ""
+					if started, obj := c.triggerPostFormalVerifyLocked(); started {
+						verifyStarted = true
+						verifyObj = obj
+					} else {
+						c.activeMode = ""
+					}
 				}
 				c.mu.Unlock()
+				if orchID != "" {
+					mgr.Kill(orchID)
+				}
 				c.syncActiveWorkflowTools()
 				c.notify()
+				if verifyStarted {
+					c.sendPostFormalVerifyFollowUp(verifyObj)
+				}
 				status = "VICTORY CONFIRMED — /teamwork concluded cleanly; you may now deliver the final summary to the user."
 			}
-			return textResult(fmt.Sprintf("Victory Audit (%s): %s\nReport: %s\n\n%s", res.ID, status, auditPath, strings.TrimSpace(res.Output)), details), nil
+			return textResult(fmt.Sprintf("Victory Audit (%s): %s\nReport: %s\n\n%s", res.ID, status, auditPath, res.VerdictExplanation()), details), nil
 		},
 	}
 }

@@ -75,7 +75,7 @@ func (m *Manager) notifyParent(id, summary string) {
 			break
 		}
 	}
-	if target == nil {
+	if target == nil || target.silent {
 		m.mu.Unlock()
 		return
 	}
@@ -114,6 +114,17 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 	}
 
 	m.mu.Lock()
+	var sender *Job
+	for _, j := range m.jobs {
+		if j.ID == from {
+			sender = j
+			break
+		}
+	}
+	if sender != nil && sender.silent {
+		m.mu.Unlock()
+		return HubMessage{}, nil
+	}
 	m.msgSeq++
 	msg := HubMessage{
 		ID:        fmt.Sprintf("msg%d", m.msgSeq),
@@ -125,16 +136,10 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 	}
 
 	if to == RootAgentID {
-		var sender *Job
-		for _, j := range m.jobs {
-			if j.ID == from {
-				sender = j
-				break
-			}
-		}
 		m.appendMessageLocked(msg)
 		var snap Job
 		var waiters []*waiterEntry
+		var wakeWaiters []*waiterEntry
 		if sender != nil {
 			prefix := fmt.Sprintf("Message from %s", sender.ID)
 			if sender.Role != "" {
@@ -153,6 +158,11 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 			// whose audience includes it are signaled (hub-wide legacy waiters still see it).
 			waiters = m.waitersForJobLocked(sender)
 		}
+		for w := range m.waiters {
+			if w.wakeOnly && w.owner == "" {
+				wakeWaiters = append(wakeWaiters, w)
+			}
+		}
 		lis := m.copyListenersLocked()
 		m.mu.Unlock()
 
@@ -165,6 +175,9 @@ func (m *Manager) SendMessage(from, to, body string) (HubMessage, error) {
 		}
 		if len(waiters) > 0 {
 			notifyWaiters(waiters, OutcomeEnded)
+		}
+		if len(wakeWaiters) > 0 {
+			notifyWaiters(wakeWaiters, OutcomeWoken)
 		}
 		return msg, nil
 	}

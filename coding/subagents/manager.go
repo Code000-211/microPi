@@ -39,13 +39,20 @@ type InvokeSpec struct {
 	// µPi: optional execution host ("inherit", "local", "auto", configured host name, or SSH target user@host[:/dir]).
 	Host string `json:"host,omitempty"`
 	// µPi: Item 10 — fork mode seeds the child with the parent's completed-turn prefix for KV-cache reuse.
-	Fork         bool   `json:"fork,omitempty"`
-	ParentID     string `json:"-"`
-	Depth        int    `json:"-"`
-	KeepWorktree bool   `json:"-"`
-	SilentParent bool   `json:"-"` // when true (e.g. internal InvokeAndWait), skip automatic parent JobReporter steer
-	OneShot      bool   `json:"-"` // when true, close the child actor cleanly after its first turn settles
-	CWD          string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
+	Fork            bool   `json:"fork,omitempty"`
+	WaitForSlot     *bool  `json:"waitForSlot,omitempty"` // optional per-call override for subagents.waitForSlot
+	ParentID        string `json:"-"`
+	Depth           int    `json:"-"`
+	KeepWorktree    bool   `json:"-"`
+	SilentParent    bool   `json:"-"` // when true (e.g. internal InvokeAndWait), skip automatic parent JobReporter steer
+	InterruptOnWake bool   `json:"-"` // when true (invoke_subagent wait: true), return early if a user/hub message wakes the caller
+	OneShot         bool   `json:"-"` // when true, close the child actor cleanly after its first turn settles
+	CWD             string `json:"-"` // optional explicit working directory override (e.g. verifier auditing a worktree)
+	// Verdict makes the subagent a judge: it gets the verdict tool, its turn ends with a recorded pass/fail
+	// decision, and InvokeAndWait returns that decision as InvokeResult.Verdict.
+	Verdict             bool   `json:"verdict,omitempty"`
+	reuseWorktreePath   string // internal: reuse an existing preserved worktree on local Migrate
+	reuseWorktreeBranch string // internal: branch paired with reuseWorktreePath
 }
 
 // InvokeResult is returned when a subagent is launched (and optionally waited on).
@@ -61,8 +68,13 @@ type InvokeResult struct {
 	WorktreeBranch string `json:"worktreeBranch,omitempty"`
 	TranscriptPath string `json:"transcriptPath,omitempty"`
 	Status         string `json:"status"`
+	Interrupted    bool   `json:"interrupted,omitempty"`
 	Output         string `json:"output,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// Verdict is the decision a judge (InvokeSpec.Verdict) recorded in its first turn; nil when it recorded none.
+	Verdict *Verdict `json:"verdict,omitempty"`
+	// VerdictNudges is how often the judge was asked again for ending its turn without a verdict.
+	VerdictNudges int `json:"verdictNudges,omitempty"`
 	// µPi: Item 10 — KV-cache fork metadata.
 	CachePrefixShared    bool `json:"cache_prefix_shared,omitempty"`
 	ForkedPrefixMessages int  `json:"forked_prefix_messages,omitempty"`
@@ -94,6 +106,7 @@ type Manager struct {
 	instances      map[string]*subagentInstance
 	inFlight       int
 	hostInFlight   map[string]int
+	slotWaiters    []*slotWaiter
 	hostRemotes    map[string]*remote.Manager
 	customRoles    map[string]RoleSpec
 	extraProviders []ExtraChildToolProvider
@@ -118,6 +131,7 @@ type subagentInstance struct {
 	keepWorktree   bool
 	silentParent   bool
 	oneShot        bool
+	verdictTool    bool
 	transcriptPath string
 
 	mgr    *Manager
@@ -128,16 +142,23 @@ type subagentInstance struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu               sync.Mutex
-	running          bool
-	closed           bool
-	killed           bool
-	inFlightTools    int  // µPi: #96 active tool executions; 0 means safe to interrupt model generation
-	steerInterrupted bool // µPi: #96 true when deliver() aborted active generation to steer immediately
-	transcript       []jobs.TranscriptEntry
-	lastOutput       string
-	lastErr          string
-	turnWaiter       chan struct{}
+	mu                   sync.Mutex
+	running              bool
+	migrating            bool
+	closed               bool
+	killed               bool
+	suppressParentNotify bool // µPi: C0 — skip parent reports & hub notifications on user pause/stop
+	inFlightTools        int  // µPi: #96 active tool executions; 0 means safe to interrupt model generation
+	steerInterrupted     bool // µPi: #96 true when deliver() aborted active generation to steer immediately
+	transcript           []jobs.TranscriptEntry
+	lastOutput           string
+	lastErr              string
+	// verdict is what the verdict tool recorded in the running turn; lastVerdict is the verdict at the end of
+	// the last completed turn, which InvokeAndWait returns.
+	verdict     *Verdict
+	lastVerdict *Verdict
+	lastNudges  int
+	turnWaiter  chan struct{}
 }
 
 var (
@@ -271,6 +292,48 @@ func (m *Manager) IsRoleReadOnly(name string) bool {
 	return isSpecStrictlyReadOnly(spec)
 }
 
+// parseReadOnlyBashInput folds command and tty keys with strings.EqualFold to align with
+// Go encoding/json Unicode case folding, failing closed on duplicate, missing, or ill-typed keys.
+func ParseReadOnlyBashInput(input map[string]any) (cmd string, tty bool, errReason string) {
+	var (
+		cmdCount int
+		ttyCount int
+	)
+	for k, v := range input {
+		trimmed := strings.TrimSpace(k)
+		switch {
+		case strings.EqualFold(trimmed, "command"):
+			cmdCount++
+			s, ok := v.(string)
+			if !ok {
+				return "", false, "bash command must be a string"
+			}
+			cmd = s
+		case strings.EqualFold(trimmed, "tty"):
+			ttyCount++
+			if v == nil {
+				continue
+			}
+			b, ok := v.(bool)
+			if !ok {
+				return "", false, "bash tty must be a boolean"
+			}
+			tty = b
+		}
+	}
+	if cmdCount > 1 {
+		return "", false, "duplicate bash command keys"
+	}
+	if ttyCount > 1 {
+		return "", false, "duplicate bash tty keys"
+	}
+	if cmdCount == 0 {
+		return "", false, "missing bash command"
+	}
+	return cmd, tty, ""
+}
+
+// isSpecStrictlyReadOnly reports whether a role grants zero mutation, test-bash, subagent, or MCP privileges.
 func isSpecStrictlyReadOnly(spec RoleSpec) bool {
 	return !spec.EnableWrite && spec.ReadOnlyBash && !spec.AllowTestBash && !spec.EnableSubagents && !spec.EnableMCP
 }
@@ -359,9 +422,12 @@ func (m *Manager) tryCloseOnIdle(inst *subagentInstance) bool {
 	}
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
-	if inst.closed {
-		delete(m.instances, inst.id)
-		return true
+	if inst.closed || inst.migrating {
+		if inst.closed {
+			delete(m.instances, inst.id)
+			return true
+		}
+		return false
 	}
 	if len(inst.inbox) > 0 {
 		return false
@@ -408,11 +474,16 @@ func (m *Manager) AvailableRoles() []RoleSpec {
 
 // Invoke starts a new background subagent registered on the root hub and returns immediately.
 func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, error) {
+	res, _, err := m.invoke(ctx, spec)
+	return res, err
+}
+
+func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *subagentInstance, error) {
 	if m == nil || m.rootSess == nil || m.hub == nil {
-		return InvokeResult{}, errors.New("subagent manager is not initialized")
+		return InvokeResult{}, nil, errors.New("subagent manager is not initialized")
 	}
 	if strings.TrimSpace(spec.Prompt) == "" {
-		return InvokeResult{}, errors.New("subagent prompt is required")
+		return InvokeResult{}, nil, errors.New("subagent prompt is required")
 	}
 	cfg := m.Config()
 	nextDepth := spec.Depth
@@ -420,50 +491,20 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		nextDepth = 1
 	}
 	if nextDepth > cfg.MaxDepth {
-		return InvokeResult{}, fmt.Errorf("subagent depth limit reached (depth %d > maxDepth %d)", nextDepth, cfg.MaxDepth)
+		return InvokeResult{}, nil, fmt.Errorf("subagent depth limit reached (depth %d > maxDepth %d)", nextDepth, cfg.MaxDepth)
 	}
 
 	// Atomically check disposal, resolve host capacity, and reserve global + per-host concurrency slots under m.mu.
-	m.mu.Lock()
-	if m.disposed {
-		m.mu.Unlock()
-		return InvokeResult{}, errors.New("subagent manager is disposed")
+	// When waitForSlot is enabled (config or spec override), park in a FIFO waiter queue until a slot opens,
+	// with deadlock detection for nested subagents and immediate wake on ctx cancel or Dispose.
+	waitForSlot := cfg.WaitForSlot
+	if spec.WaitForSlot != nil {
+		waitForSlot = *spec.WaitForSlot
 	}
-	runningCount := m.inFlight
-	for _, inst := range m.instances {
-		inst.mu.Lock()
-		if inst.running && !inst.closed {
-			runningCount++
-		}
-		inst.mu.Unlock()
+	chosenHost, hostKey, extraProviders, slotErr := m.acquireInvokeSlot(ctx, cfg, spec, waitForSlot)
+	if slotErr != nil {
+		return InvokeResult{}, nil, slotErr
 	}
-	if runningCount >= cfg.MaxConcurrent {
-		m.mu.Unlock()
-		return InvokeResult{}, fmt.Errorf("subagent concurrency limit reached (%d/%d running)", runningCount, cfg.MaxConcurrent)
-	}
-	chosenHost, hostErr := m.resolveHostLocked(cfg, spec.Host)
-	if hostErr != nil {
-		m.mu.Unlock()
-		return InvokeResult{}, hostErr
-	}
-	hostKey := strings.ToLower(strings.TrimSpace(chosenHost.name))
-	if hostKey == "" {
-		if rootRemote := m.rootSess.Remote(); rootRemote != nil {
-			if t, ok := rootRemote.Target(); ok {
-				hostKey = strings.ToLower(strings.TrimSpace(t.Host))
-			}
-		}
-		if hostKey == "" {
-			hostKey = "local"
-		}
-	}
-	m.inFlight++
-	if m.hostInFlight == nil {
-		m.hostInFlight = make(map[string]int)
-	}
-	m.hostInFlight[hostKey]++
-	extraProviders := append([]ExtraChildToolProvider(nil), m.extraProviders...)
-	m.mu.Unlock()
 
 	slotReserved := true
 	releaseSlot := func() {
@@ -477,6 +518,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		if m.hostInFlight[hostKey] <= 0 {
 			delete(m.hostInFlight, hostKey)
 		}
+		m.notifySlotWaitersLocked()
 		m.mu.Unlock()
 	}
 	defer releaseSlot()
@@ -484,7 +526,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	// µPi: Item 10 — check subagent cache-reuse setting/kill-switch and default omitted type_name to "self".
 	if spec.Fork {
 		if !SubagentCacheReuseEnabled() || !cfg.CacheReuseEnabled() {
-			return InvokeResult{}, errors.New("subagent cache reuse is disabled (subagents.cacheReuse=false or MICROPI_SUBAGENT_CACHE_REUSE=0)")
+			return InvokeResult{}, nil, errors.New("subagent cache reuse is disabled (subagents.cacheReuse=false or MICROPI_SUBAGENT_CACHE_REUSE=0)")
 		}
 		if strings.TrimSpace(spec.TypeName) == "" {
 			spec.TypeName = "self"
@@ -493,7 +535,10 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 
 	roleSpec, ok := m.ResolveRole(spec.TypeName)
 	if !ok {
-		return InvokeResult{}, fmt.Errorf("unknown subagent type %q (define it with define_subagent or use a built-in role: research, architect, implementer, challenger, verifier, orchestrator, sentinel, self)", spec.TypeName)
+		return InvokeResult{}, nil, fmt.Errorf("unknown subagent type %q (define it with define_subagent or use a built-in role: %s)", spec.TypeName, BuiltinRoleList())
+	}
+	if spec.Fork && roleSpec.NoProjectContext {
+		return InvokeResult{}, nil, fmt.Errorf("subagent role %q disables project context (inheritProjectContext: false) and cannot be launched with fork: true", roleSpec.Name)
 	}
 	roleLabel := strings.TrimSpace(spec.Role)
 	if roleLabel == "" {
@@ -502,7 +547,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 
 	rootSvcs := m.rootSess.Services()
 	if rootSvcs == nil {
-		return InvokeResult{}, errors.New("root session services unavailable")
+		return InvokeResult{}, nil, errors.New("root session services unavailable")
 	}
 
 	parentSess := m.rootSess
@@ -534,6 +579,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		keepWorktree: spec.KeepWorktree,
 		silentParent: spec.SilentParent,
 		oneShot:      spec.OneShot,
+		verdictTool:  spec.Verdict,
 		mgr:          m,
 		inbox:        make(chan jobs.HubMessage, 32),
 		done:         make(chan struct{}),
@@ -545,21 +591,41 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	parentThinking := parentSess.ThinkingLevel()
 	var model *ai.Model
 	var thinking ai.ModelThinkingLevel
+	perModelThinkingFor := func(target *ai.Model) string {
+		if target == nil || rootSvcs == nil || rootSvcs.SettingsManager() == nil {
+			return ""
+		}
+		return string(rootSvcs.SettingsManager().GetModelThinkingLevel(target.ProviderID(), target.ID))
+	}
 	if spec.Fork {
 		// µPi: Item 10 — fork inherits parent model & thinking level unless explicitly overridden in spec.
 		if strings.TrimSpace(spec.Model) != "" {
-			model = ResolveModel(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, "", parentModel)
+			var modelErr error
+			model, modelErr = ResolveModelChecked(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, "", parentModel)
+			if modelErr != nil {
+				return InvokeResult{}, nil, modelErr
+			}
 		} else {
 			model = parentModel
 		}
 		if strings.TrimSpace(spec.ThinkingLevel) != "" {
-			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model)
+			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model, perModelThinkingFor(model))
+		} else if strings.TrimSpace(spec.Model) != "" {
+			if pm := perModelThinkingFor(model); pm != "" {
+				thinking = ai.ClampThinkingLevel(model, ai.ModelThinkingLevel(pm))
+			} else {
+				thinking = ai.ClampThinkingLevel(model, parentThinking)
+			}
 		} else {
 			thinking = ai.ClampThinkingLevel(model, parentThinking)
 		}
 	} else {
-		model = ResolveModel(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, roleSpec.Model, m.rootSess.Model())
-		thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, roleSpec.ThinkingLevel, m.rootSess.ThinkingLevel(), model)
+		var modelErr error
+		model, modelErr = ResolveModelChecked(rootSvcs.ModelRuntime(), cfg, roleSpec.Name, spec.Model, roleSpec.Model, m.rootSess.Model())
+		if modelErr != nil {
+			return InvokeResult{}, nil, modelErr
+		}
+		thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, roleSpec.ThinkingLevel, m.rootSess.ThinkingLevel(), model, perModelThinkingFor(model))
 	}
 	if model != nil {
 		inst.modelLabel = model.ProviderID() + "/" + model.ID
@@ -602,12 +668,25 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		remoteMgr, connErr = m.getOrConnectRemote(ctx, chosenHost.target)
 		if connErr != nil {
 			m.cleanupFailedStart(inst, connErr)
-			return InvokeResult{}, connErr
+			return InvokeResult{}, nil, connErr
 		}
 		inst.hostName = chosenHost.name
 	}
 	remoteTarget, remoteActive := remoteMgr.Target()
-	if !remoteActive && strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
+	if !remoteActive && spec.reuseWorktreePath != "" {
+		wtPath, wtBranch = spec.reuseWorktreePath, spec.reuseWorktreeBranch
+		childCWD = wtPath
+		workspaceMode = "worktree"
+		inst.mu.Lock()
+		inst.worktreePath = wtPath
+		inst.worktreeBranch = wtBranch
+		inst.mu.Unlock()
+		handle.Update(func(j *jobs.Job) {
+			j.CWD = childCWD
+			j.WorktreePath = wtPath
+			j.WorktreeBranch = wtBranch
+		})
+	} else if !remoteActive && strings.EqualFold(strings.TrimSpace(spec.Workspace), "worktree") {
 		wtBase := ""
 		if agentDir := rootSvcs.AgentDir(); agentDir != "" {
 			sessKey := sanitizeBranchSegment(m.rootSess.ID())
@@ -619,9 +698,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 			// instead of silently degrading to shared-checkout edits (BugLedger finding d).
 			m.cleanupFailedStart(inst, wtErr)
 			if errors.Is(wtErr, ErrNotGitRepo) {
-				return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: workspace=worktree requires a git repository (CWD %q is not a git repo); use workspace=inherit or launch from inside the git repository", inst.id, m.rootSess.CWD())
+				return InvokeResult{}, nil, fmt.Errorf("create worktree for subagent %s: workspace=worktree requires a git repository (CWD %q is not a git repo); use workspace=inherit or launch from inside the git repository", inst.id, m.rootSess.CWD())
 			}
-			return InvokeResult{}, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
+			return InvokeResult{}, nil, fmt.Errorf("create worktree for subagent %s: %w", inst.id, wtErr)
 		} else {
 			wtPath, wtBranch = p, br
 			childCWD = wtPath
@@ -638,33 +717,6 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		}
 	}
 	inst.cwd = childCWD
-
-	// Build persisted child session manager under <session-dir>/subagents/<root-id>/<sub-id>.jsonl
-	var childSM *coding.SessionManager
-	if rootPath := m.rootSess.Path(); rootPath != "" {
-		subDir := filepath.Join(filepath.Dir(rootPath), "subagents", m.rootSess.ID())
-		if mkErr := os.MkdirAll(subDir, 0o700); mkErr == nil {
-			if sm, smErr := coding.SessionManagerFor(rootSvcs, coding.SessionStartOptions{
-				SessionDir: subDir,
-				SessionID:  inst.id,
-			}); smErr == nil {
-				childSM = sm
-				inst.transcriptPath = sm.Path()
-				handle.Update(func(j *jobs.Job) {
-					j.TranscriptPath = inst.transcriptPath
-					j.OutputFile = inst.transcriptPath
-				})
-			}
-		}
-	}
-	if childSM == nil {
-		sm, smErr := coding.NewInMemorySessionManager(childCWD)
-		if smErr != nil {
-			m.cleanupFailedStart(inst, smErr)
-			return InvokeResult{}, smErr
-		}
-		childSM = sm
-	}
 
 	// Build inline guards & optional MCP extension.
 	var inlineExts []extension.InlineExtension
@@ -686,18 +738,108 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 					}
 					if evt.ToolName == "bash" {
 						// µPi: Item 10/11 — interactive PTY bash sessions can send arbitrary input and mutate state.
-						if tty, _ := evt.Input["tty"].(bool); tty {
+						cmd, tty, errReason := ParseReadOnlyBashInput(evt.Input)
+						if errReason != "" {
+							return extension.ToolCallEventResult{
+								Block:  true,
+								Reason: fmt.Sprintf("Subagent role %q is read-only: invalid bash call (%s).", roleSpec.Name, errReason),
+							}, nil
+						}
+						if tty {
 							return extension.ToolCallEventResult{
 								Block:  true,
 								Reason: fmt.Sprintf("Subagent role %q is read-only: interactive tty bash is disabled.", roleSpec.Name),
 							}, nil
 						}
-						cmd, _ := evt.Input["command"].(string)
 						if !IsSafeReadOnlyBash(cmd) {
 							return extension.ToolCallEventResult{
 								Block:  true,
 								Reason: fmt.Sprintf("Subagent role %q is read-only: mutating bash command blocked (%s).", roleSpec.Name, oneLineSummary(cmd, 80)),
 							}, nil
+						}
+					}
+					if evt.ToolName == "bash_chain" {
+						// Match steps, command, and on_fail with strings.EqualFold to align with Go json.Unmarshal Unicode case folding.
+						var (
+							stepsCount  int
+							rawStepsVal any
+						)
+						for k, v := range evt.Input {
+							if strings.EqualFold(strings.TrimSpace(k), "steps") {
+								stepsCount++
+								rawStepsVal = v
+							}
+						}
+						if stepsCount > 1 {
+							return extension.ToolCallEventResult{
+								Block:  true,
+								Reason: fmt.Sprintf("Subagent role %q is read-only: bash_chain has duplicate steps keys.", roleSpec.Name),
+							}, nil
+						}
+						rawSteps, ok := rawStepsVal.([]any)
+						if stepsCount == 0 || !ok || len(rawSteps) == 0 {
+							return extension.ToolCallEventResult{
+								Block:  true,
+								Reason: fmt.Sprintf("Subagent role %q is read-only: bash_chain steps could not be validated.", roleSpec.Name),
+							}, nil
+						}
+						for _, raw := range rawSteps {
+							m, ok := raw.(map[string]any)
+							if !ok {
+								return extension.ToolCallEventResult{
+									Block:  true,
+									Reason: fmt.Sprintf("Subagent role %q is read-only: bash_chain step could not be validated.", roleSpec.Name),
+								}, nil
+							}
+							var (
+								cmdCount    int
+								cmdVal      any
+								onFailCount int
+							)
+							for k, v := range m {
+								trimmed := strings.TrimSpace(k)
+								switch {
+								case strings.EqualFold(trimmed, "command"):
+									cmdCount++
+									cmdVal = v
+									cmd, ok := v.(string)
+									if !ok || strings.TrimSpace(cmd) == "" || !IsSafeReadOnlyBash(cmd) {
+										return extension.ToolCallEventResult{
+											Block:  true,
+											Reason: fmt.Sprintf("Subagent role %q is read-only: mutating bash_chain command blocked (%s).", roleSpec.Name, oneLineSummary(fmt.Sprint(v), 80)),
+										}, nil
+									}
+								case strings.EqualFold(trimmed, "on_fail"):
+									onFailCount++
+									if v != nil {
+										onFail, ok := v.(string)
+										if !ok || (strings.TrimSpace(onFail) != "" && !IsSafeReadOnlyBash(onFail)) {
+											return extension.ToolCallEventResult{
+												Block:  true,
+												Reason: fmt.Sprintf("Subagent role %q is read-only: mutating bash_chain on_fail command blocked (%s).", roleSpec.Name, oneLineSummary(fmt.Sprint(v), 80)),
+											}, nil
+										}
+									}
+								}
+							}
+							if cmdCount == 0 || cmdVal == nil {
+								return extension.ToolCallEventResult{
+									Block:  true,
+									Reason: fmt.Sprintf("Subagent role %q is read-only: bash_chain step command is missing.", roleSpec.Name),
+								}, nil
+							}
+							if cmdCount > 1 {
+								return extension.ToolCallEventResult{
+									Block:  true,
+									Reason: fmt.Sprintf("Subagent role %q is read-only: bash_chain step has duplicate command keys.", roleSpec.Name),
+								}, nil
+							}
+							if onFailCount > 1 {
+								return extension.ToolCallEventResult{
+									Block:  true,
+									Reason: fmt.Sprintf("Subagent role %q is read-only: bash_chain step has duplicate on_fail keys.", roleSpec.Name),
+								}, nil
+							}
 						}
 					}
 					return extension.ToolCallEventResult{}, nil
@@ -721,7 +863,24 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 						}, nil
 					}
 					if roleSpec.ReadOnlyBash && evt.ToolName == "bash" {
-						if tty, _ := evt.Input["tty"].(bool); tty {
+						ttyCount := 0
+						tty := false
+						ttyBad := false
+						for k, v := range evt.Input {
+							if strings.EqualFold(strings.TrimSpace(k), "tty") {
+								ttyCount++
+								if v == nil {
+									continue
+								}
+								b, ok := v.(bool)
+								if !ok {
+									ttyBad = true
+									continue
+								}
+								tty = b
+							}
+						}
+						if ttyCount > 1 || ttyBad || tty {
 							return extension.ToolCallEventResult{
 								Block:  true,
 								Reason: fmt.Sprintf("Subagent role %q is read-only: interactive tty bash is disabled.", roleSpec.Name),
@@ -736,8 +895,9 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	}
 	// µPi: Item 10 — fork mode preserves parent tool schemas for KV-cache prefix reuse, so
 	// role-level subagent and explicit tool allowlist restrictions must be enforced at execution time.
-	if spec.Fork && (!roleSpec.EnableSubagents || nextDepth >= cfg.MaxDepth || len(roleSpec.Tools) > 0) {
+	if spec.Fork && (!roleSpec.EnableSubagents || nextDepth >= cfg.MaxDepth || roleSpec.ToolsSpecified || len(roleSpec.Tools) > 0) {
 		blockSubagents := !roleSpec.EnableSubagents || nextDepth >= cfg.MaxDepth
+		enforceZeroTools := roleSpec.ToolsSpecified && len(roleSpec.Tools) == 0
 		allowedTools := slices.Clone(roleSpec.Tools)
 		inlineExts = append(inlineExts, extension.NamedInlineExtension{
 			Name: "subagent-fork-role-guard",
@@ -747,16 +907,40 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 					if !ok {
 						return extension.ToolCallEventResult{}, nil
 					}
+					if enforceZeroTools {
+						return extension.ToolCallEventResult{
+							Block:  true,
+							Reason: fmt.Sprintf("Subagent role %q does not allow any tools (blocked %q).", roleSpec.Name, evt.ToolName),
+						}, nil
+					}
 					if blockSubagents && (evt.ToolName == "invoke_subagent" || evt.ToolName == "manage_subagents" || evt.ToolName == "define_subagent") {
 						return extension.ToolCallEventResult{
 							Block:  true,
 							Reason: fmt.Sprintf("Subagent role %q cannot use %s (subagents disabled or max depth reached).", roleSpec.Name, evt.ToolName),
 						}, nil
 					}
-					if len(allowedTools) > 0 && evt.ToolName != "send_message" && !slices.Contains(allowedTools, evt.ToolName) {
+					if len(allowedTools) > 0 && evt.ToolName != "send_message" && !(spec.Verdict && evt.ToolName == "verdict") && !slices.Contains(allowedTools, evt.ToolName) {
 						return extension.ToolCallEventResult{
 							Block:  true,
 							Reason: fmt.Sprintf("Subagent role %q does not allow tool %q.", roleSpec.Name, evt.ToolName),
+						}, nil
+					}
+					return extension.ToolCallEventResult{}, nil
+				})
+				return nil
+			},
+		})
+	}
+	if spec.Verdict {
+		// Block further tool calls in the same turn once a judge has recorded a verdict.
+		inlineExts = append(inlineExts, extension.NamedInlineExtension{
+			Name: "subagent-verdict-guard",
+			Factory: func(pi extension.API) error {
+				extension.OnReadOnlyTransparentToolCall(pi, func(_ context.Context, _ extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+					if inst.hasVerdict() {
+						return extension.ToolCallEventResult{
+							Block:  true,
+							Reason: "Verdict already recorded; judge turn has ended.",
 						}, nil
 					}
 					return extension.ToolCallEventResult{}, nil
@@ -797,10 +981,15 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		parentSysPrompt = parentSess.SystemPrompt()
 		parentActiveTools = parentSess.ActiveToolNames()
 		initialPrompt = buildForkUserPrompt(inst.id, roleLabel, roleSpec, spec.ParentID, wtBranch, wtPath, spec.Prompt)
+		if spec.Verdict {
+			// The fork keeps the parent's system prompt, so judge mode is stated in the appended user message.
+			initialPrompt += "\n\n" + judgeInstructions
+		}
 		resLoaderOpts = &coding.DefaultResourceLoaderOptions{
 			NoExtensions:             true,
 			NoThemes:                 true,
 			NoPromptTemplates:        true,
+			NoSkills:                 roleSpec.NoSkills,
 			ExtensionFactories:       inlineExts,
 			AdditionalExtensionPaths: extraExtPaths,
 		}
@@ -815,10 +1004,17 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 			fmt.Fprintf(&sysPrompt, "- Remote SSH target: %s:%s (file and shell tools execute on the remote host)\n", remoteTarget.Host, remoteTarget.Dir)
 		}
 		sysPrompt.WriteString("- Use send_message to communicate asynchronously with your parent or peers. Your final reply automatically reports back to your parent.\n")
+		if spec.Verdict {
+			// Judge mode gets its own system-prompt section: the role prompt is shared with plain invocations
+			// and must not tie the role to a verdict format.
+			sysPrompt.WriteString("\n" + judgeInstructions + "\n")
+		}
 		resLoaderOpts = &coding.DefaultResourceLoaderOptions{
 			NoExtensions:             true,
 			NoThemes:                 true,
 			NoPromptTemplates:        true,
+			NoProjectContextFiles:    roleSpec.NoProjectContext,
+			NoSkills:                 roleSpec.NoSkills,
 			AppendSystemPrompt:       []string{sysPrompt.String()},
 			ExtensionFactories:       inlineExts,
 			AdditionalExtensionPaths: extraExtPaths,
@@ -834,11 +1030,48 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	})
 	if err != nil {
 		m.cleanupFailedStart(inst, err)
-		return InvokeResult{}, fmt.Errorf("create subagent services: %w", err)
+		return InvokeResult{}, nil, fmt.Errorf("create subagent services: %w", err)
+	}
+
+	// Build persisted child session manager from childSvcs (not rootSvcs) so worktree children stamp childCWD as Session.CWD().
+	var childSM *coding.SessionManager
+	if rootPath := m.rootSess.Path(); rootPath != "" {
+		subDir := filepath.Join(filepath.Dir(rootPath), "subagents", m.rootSess.ID())
+		if mkErr := os.MkdirAll(subDir, 0o700); mkErr == nil {
+			if sm, smErr := coding.SessionManagerFor(childSvcs, coding.SessionStartOptions{
+				SessionDir: subDir,
+				SessionID:  inst.id,
+			}); smErr == nil {
+				childSM = sm
+				inst.transcriptPath = sm.Path()
+				handle.Update(func(j *jobs.Job) {
+					j.TranscriptPath = inst.transcriptPath
+					j.OutputFile = inst.transcriptPath
+				})
+			}
+		}
+	}
+	if childSM == nil {
+		sm, smErr := coding.NewInMemorySessionManager(childCWD)
+		if smErr != nil {
+			childSvcs.Close()
+			m.cleanupFailedStart(inst, smErr)
+			return InvokeResult{}, nil, smErr
+		}
+		childSM = sm
 	}
 
 	// Assemble child custom tools: always send_message, plus subagent tools if allowed (or present in parent for fork KV-cache parity).
-	customTools := []extension.ToolDefinition{m.makeSendMessageTool(inst.id)}
+	var sendTool extension.ToolDefinition
+	if spec.Fork {
+		sendTool = m.makeForkSendMessageTool(inst.id)
+	} else {
+		sendTool = m.makeSendMessageTool(inst.id, spec.ParentID)
+	}
+	customTools := []extension.ToolDefinition{sendTool}
+	if spec.Verdict {
+		customTools = append(customTools, m.makeVerdictTool(inst))
+	}
 	includeSubagentTools := roleSpec.EnableSubagents && nextDepth < cfg.MaxDepth
 	if spec.Fork && (slices.Contains(parentActiveTools, "invoke_subagent") || slices.Contains(parentActiveTools, "manage_subagents") || slices.Contains(parentActiveTools, "define_subagent")) {
 		includeSubagentTools = true
@@ -866,17 +1099,47 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		HubAgentID:        inst.id,
 		Remote:            remoteMgr,
 		SharedRemote:      remoteMgr != nil,
-		SkipDocsearchWarm: workspaceMode == "worktree" || remoteActive,
+		SkipDocsearchWarm: workspaceMode == "worktree" || remoteActive || roleSpec.NoProjectContext,
+	}
+	if m.rootSess != nil {
+		guardCWD := childCWD
+		createOpts.ProviderGuard = &coding.ProviderGuard{
+			CheckRequest: func(ctx context.Context, payload any, reqModel *ai.Model, cwd string) (any, error) {
+				if guardCWD != "" {
+					cwd = guardCWD
+				}
+				return m.rootSess.CheckProviderRequest(ctx, payload, reqModel, cwd)
+			},
+			CheckHeaders: func(ctx context.Context, headers ai.ProviderHeaders, reqModel *ai.Model, cwd string) (ai.ProviderHeaders, error) {
+				if guardCWD != "" {
+					cwd = guardCWD
+				}
+				return m.rootSess.CheckProviderHeaders(ctx, headers, reqModel, cwd)
+			},
+		}
 	}
 	if spec.Fork {
 		// µPi: preserve parent's exact tool declarations and SystemPrompt when forking; restricted
 		// roles remain enforced at execution time by the inline read-only/no-write tool call hooks.
+		// A forked judge additionally gets the verdict tool, which costs it the shared cache prefix.
 		if len(parentActiveTools) > 0 {
 			createOpts.Tools = slices.Clone(parentActiveTools)
+			if spec.Verdict {
+				createOpts.Tools = append(createOpts.Tools, "verdict")
+			}
 		}
 	} else {
-		if len(roleSpec.Tools) > 0 {
-			createOpts.Tools = slices.Clone(roleSpec.Tools)
+		if roleSpec.ToolsSpecified && len(roleSpec.Tools) == 0 {
+			createOpts.Tools = []string{}
+		} else if len(roleSpec.Tools) > 0 {
+			tools := slices.Clone(roleSpec.Tools)
+			if !slices.Contains(tools, "send_message") {
+				tools = append(tools, "send_message")
+			}
+			if spec.Verdict && !slices.Contains(tools, "verdict") {
+				tools = append(tools, "verdict")
+			}
+			createOpts.Tools = tools
 		} else if !roleSpec.EnableWrite {
 			createOpts.ExcludeTools = []string{"edit", "write", "powershell"}
 		}
@@ -892,11 +1155,25 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	if err != nil {
 		childSvcs.Close()
 		m.cleanupFailedStart(inst, err)
-		return InvokeResult{}, fmt.Errorf("create subagent session: %w", err)
+		return InvokeResult{}, nil, fmt.Errorf("create subagent session: %w", err)
 	}
 	_ = created.Session.BindExtensions(context.Background(), coding.ExtensionBindings{
 		Mode: extension.ModePrint,
 	})
+	if spec.Verdict {
+		// End the judge's turn immediately once verdict is recorded, even when verdict was batched
+		// with other tool calls whose own Terminate flag is false.
+		prevFinish := created.Session.Agent().FinishTurnHook()
+		created.Session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
+			if inst.hasVerdict() {
+				return &agent.AgentTurnDecision{Action: agent.AgentTurnEnd}, nil
+			}
+			if prevFinish != nil {
+				return prevFinish(ctx, turn)
+			}
+			return nil, nil
+		})
+	}
 
 	if spec.Fork && len(forkPrefix) > 0 {
 		if len(created.Session.Messages()) == 0 {
@@ -917,13 +1194,17 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 	// so Dispose never leaks a child and a child can never slip under a terminal/closing parent (BugLedger f).
 	m.mu.Lock()
 	parentDead := false
+	parentSuppressed := false
+	parentKeepWT := false
 	if spec.ParentID != "" && !strings.EqualFold(spec.ParentID, jobs.RootAgentID) {
 		parent, ok := m.instances[spec.ParentID]
 		if !ok {
 			parentDead = true
 		} else {
 			parent.mu.Lock()
-			parentDead = parent.closed
+			parentSuppressed = parent.suppressParentNotify
+			parentKeepWT = parent.keepWorktree
+			parentDead = parent.closed || parent.killed || parentSuppressed
 			parent.mu.Unlock()
 		}
 	}
@@ -934,7 +1215,19 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 			delete(m.hostInFlight, hostKey)
 		}
 		slotReserved = false
+		m.notifySlotWaitersLocked()
 		m.mu.Unlock()
+		if parentDead && !parentSuppressed && spec.ParentID != "" && !strings.EqualFold(spec.ParentID, jobs.RootAgentID) && m.hub != nil {
+			parentSuppressed = m.hub.IsSilent(spec.ParentID)
+		}
+		if parentSuppressed && inst.handle != nil {
+			inst.handle.SetSilent()
+		}
+		if parentKeepWT {
+			inst.mu.Lock()
+			inst.keepWorktree = true
+			inst.mu.Unlock()
+		}
 		cancel()
 		_ = created.Session.Close()
 		childSvcs.Close()
@@ -943,7 +1236,7 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 			errMsg = fmt.Sprintf("parent subagent %s is no longer active", spec.ParentID)
 		}
 		m.cleanupFailedStart(inst, errors.New(errMsg))
-		return InvokeResult{}, errors.New(errMsg)
+		return InvokeResult{}, nil, errors.New(errMsg)
 	}
 	unsub := created.Session.Subscribe(inst.onAgentEvent)
 	m.instances[inst.id] = inst
@@ -971,16 +1264,29 @@ func (m *Manager) Invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, er
 		Status:               string(jobs.StatusRunning),
 		CachePrefixShared:    cachePrefixShared,
 		ForkedPrefixMessages: len(forkPrefix),
-	}, nil
+	}, inst, nil
 }
 
-// InvokeAndWait launches a subagent and blocks until its first turn settles (idle/done/failed/killed) or ctx cancels.
+// InvokeAndWait launches a subagent and blocks until its first turn settles (idle/done/failed/killed),
+// an incoming message wakes the caller (when spec.InterruptOnWake is true), or ctx cancels.
 func (m *Manager) InvokeAndWait(ctx context.Context, spec InvokeSpec) (InvokeResult, error) {
-	res, err := m.Invoke(ctx, spec)
+	// Register wake listener before m.invoke so a message arriving during worktree/session
+	// setup is never missed before we enter the select below.
+	var wakeCh <-chan struct{}
+	if spec.InterruptOnWake && m.hub != nil {
+		owner := spec.ParentID
+		if owner == jobs.RootAgentID {
+			owner = ""
+		}
+		var unregister func()
+		wakeCh, unregister = m.hub.RegisterWake(owner)
+		defer unregister()
+	}
+
+	res, inst, err := m.invoke(ctx, spec)
 	if err != nil {
 		return res, err
 	}
-	inst := m.lookup(res.ID)
 	if inst == nil {
 		return res, nil
 	}
@@ -991,6 +1297,29 @@ func (m *Manager) InvokeAndWait(ctx context.Context, spec InvokeSpec) (InvokeRes
 	select {
 	case <-waitCh:
 	case <-inst.done:
+	case <-wakeCh:
+		inst.mu.Lock()
+		select {
+		case <-waitCh:
+			res.Output = inst.lastOutput
+			res.Error = inst.lastErr
+			res.Verdict = inst.lastVerdict
+			res.VerdictNudges = inst.lastNudges
+			inst.mu.Unlock()
+			if job, ok := m.hub.Get(res.ID); ok {
+				res.Status = string(job.Status)
+			}
+		default:
+			// Leave the subagent running in the background and re-enable parent notification
+			// so its eventual completion is reported to the caller.
+			inst.silentParent = false
+			res.Output = inst.lastOutput
+			res.Error = inst.lastErr
+			res.Interrupted = true
+			res.Status = string(jobs.StatusRunning)
+			inst.mu.Unlock()
+		}
+		return res, nil
 	case <-ctx.Done():
 		m.Kill(res.ID)
 		return res, ctx.Err()
@@ -999,6 +1328,8 @@ func (m *Manager) InvokeAndWait(ctx context.Context, spec InvokeSpec) (InvokeRes
 	inst.mu.Lock()
 	res.Output = inst.lastOutput
 	res.Error = inst.lastErr
+	res.Verdict = inst.lastVerdict
+	res.VerdictNudges = inst.lastNudges
 	inst.mu.Unlock()
 	if job, ok := m.hub.Get(res.ID); ok {
 		res.Status = string(job.Status)
@@ -1010,10 +1341,11 @@ func (m *Manager) cleanupFailedStart(inst *subagentInstance, err error) {
 	inst.mu.Lock()
 	wtPath := inst.worktreePath
 	wtBranch := inst.worktreeBranch
+	keepWT := inst.keepWorktree
 	inst.closed = true
 	inst.running = false
 	inst.mu.Unlock()
-	if wtPath != "" || wtBranch != "" {
+	if !keepWT && (wtPath != "" || wtBranch != "") {
 		RemoveWorktree(context.Background(), inst.repoCWD, wtPath, wtBranch)
 	}
 	if inst.handle != nil {
@@ -1090,7 +1422,28 @@ func (m *Manager) collectDescendants(rootID string) []string {
 // killTree terminates inst id and all of its descendants without re-entering m.hub.Kill(id).
 // Used as the JobSpec.Kill callback so killing via TUI Hub or Desktop KillJob cascades cleanly.
 func (m *Manager) killTree(id string) {
+	parentSuppressed := false
+	parentKeepWT := false
+	if inst := m.lookup(id); inst != nil {
+		inst.mu.Lock()
+		parentSuppressed = inst.suppressParentNotify
+		parentKeepWT = inst.keepWorktree
+		inst.mu.Unlock()
+	}
 	for _, cid := range m.collectDescendants(id) {
+		if parentSuppressed {
+			m.hub.SetSilent(cid)
+		}
+		if cinst := m.lookup(cid); cinst != nil && (parentSuppressed || parentKeepWT) {
+			cinst.mu.Lock()
+			if parentSuppressed {
+				cinst.suppressParentNotify = true
+			}
+			if parentKeepWT {
+				cinst.keepWorktree = true
+			}
+			cinst.mu.Unlock()
+		}
 		m.hub.Kill(cid)
 	}
 	if inst := m.lookup(id); inst != nil {
@@ -1107,6 +1460,111 @@ func (m *Manager) Kill(id string) bool {
 		m.hub.Kill(cid)
 	}
 	return m.hub.Kill(id)
+}
+
+// silentDrainOwner is a sentinel owner ID that matches no real subagent so
+// WaitAndTakeUnreportedScoped claims only the job IDs explicitly listed in scope.
+const silentDrainOwner = "__silent_kill__"
+
+// drainHubReports marks pending or unreported terminal hub reports for ids as already
+// reported so the root session's JobReporter cannot wake a turn for them.
+func (m *Manager) drainHubReports(ids []string) {
+	if m == nil || m.hub == nil || len(ids) == 0 {
+		return
+	}
+	scope := make(jobs.JobScope, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			scope[id] = true
+		}
+	}
+	if len(scope) == 0 {
+		return
+	}
+	_, _ = m.hub.WaitAndTakeUnreportedScoped(context.Background(), 0, jobs.ReportedMessage, silentDrainOwner, scope)
+}
+
+func (m *Manager) killSilentIDs(ids []string, preserveWorktrees bool) error {
+	if m == nil || m.hub == nil {
+		return errors.New("subagent manager is not initialized")
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var waitChs []chan struct{}
+	for _, id := range ids {
+		// Permanently silence on the hub before setting suppressParentNotify, draining,
+		// or canceling so an in-flight NotifyParent/SendMessage cannot reopen a report.
+		m.hub.SetSilent(id)
+		if inst := m.lookup(id); inst != nil {
+			inst.mu.Lock()
+			inst.suppressParentNotify = true
+			if preserveWorktrees {
+				inst.keepWorktree = true
+			}
+			done := inst.done
+			inst.mu.Unlock()
+			if done != nil {
+				waitChs = append(waitChs, done)
+			}
+		}
+	}
+	// Drain any pre-existing PendingReport or already-terminal report before canceling.
+	m.drainHubReports(ids)
+	for _, id := range ids {
+		m.hub.Kill(id)
+	}
+	if len(waitChs) > 0 {
+		timer := time.NewTimer(3 * time.Second)
+		for _, ch := range waitChs {
+			select {
+			case <-ch:
+			case <-timer.C:
+				goto drainedWait
+			}
+		}
+	drainedWait:
+		timer.Stop()
+	}
+	// Drain again now that runLoop defers have transitioned killed jobs to StatusKilled.
+	m.drainHubReports(ids)
+	return nil
+}
+
+// KillSilent terminates subagent id and all of its descendants without waking the parent
+// session or leaving unreported hub/job reports behind.
+// µPi: C0 — used by /teamwork stop and /swarm stop.
+func (m *Manager) KillSilent(id string) error {
+	if m == nil || m.hub == nil {
+		return errors.New("subagent manager is not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("subagent id is required")
+	}
+	descendants := m.collectDescendants(id)
+	allIDs := make([]string, 0, len(descendants)+1)
+	allIDs = append(allIDs, descendants...)
+	allIDs = append(allIDs, id)
+	return m.killSilentIDs(allIDs, false)
+}
+
+// KillPreservingWorktreesSilent terminates subagent id and all of its descendants while
+// preserving their git worktrees and suppressing parent wake-up notifications.
+// µPi: C0 — used by /teamwork pause and /swarm pause.
+func (m *Manager) KillPreservingWorktreesSilent(id string) error {
+	if m == nil || m.hub == nil {
+		return errors.New("subagent manager is not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("subagent id is required")
+	}
+	descendants := m.collectDescendants(id)
+	allIDs := make([]string, 0, len(descendants)+1)
+	allIDs = append(allIDs, descendants...)
+	allIDs = append(allIDs, id)
+	return m.killSilentIDs(allIDs, true)
 }
 
 // KillPreservingWorktrees terminates subagent id and all of its descendants while marking
@@ -1129,7 +1587,11 @@ func (m *Manager) KillAll() {
 	if m == nil || m.hub == nil {
 		return
 	}
-	for _, sub := range m.hub.ActiveSubagents() {
+	active := m.hub.ActiveSubagents()
+	if len(active) == 0 {
+		return
+	}
+	for _, sub := range active {
 		m.hub.Kill(sub.ID)
 	}
 }
@@ -1194,6 +1656,7 @@ func (m *Manager) Dispose() {
 		remotes = append(remotes, rm)
 	}
 	m.hostRemotes = nil
+	m.notifySlotWaitersLocked()
 	m.mu.Unlock()
 
 	for _, inst := range all {
@@ -1305,6 +1768,10 @@ func (inst *subagentInstance) deliver(msg jobs.HubMessage) error {
 		inst.mu.Unlock()
 		return fmt.Errorf("subagent %s is closed", inst.id)
 	}
+	if inst.migrating {
+		inst.mu.Unlock()
+		return fmt.Errorf("subagent %s is migrating", inst.id)
+	}
 	isRunning := inst.running
 	inFlightTools := inst.inFlightTools
 	sess := inst.sess
@@ -1352,12 +1819,30 @@ func (inst *subagentInstance) kill() {
 	sess := inst.sess
 	inst.mu.Unlock()
 
+	if inst.mgr != nil {
+		inst.mgr.notifySlotWaiters()
+	}
 	if cancel != nil {
 		cancel()
 	}
 	if sess != nil {
 		sess.RequestAbort()
 	}
+}
+
+// sendTurn delivers text to the subagent session, then runs any steering message that queued up while it ran.
+func (inst *subagentInstance) sendTurn(ctx context.Context, text string) error {
+	_, sendErr := inst.sess.Send(ctx, text)
+	// Drain any steering message that raced into the session's pending queue right as Send exited.
+	for ctx.Err() == nil && inst.sess.HasPendingMessages() {
+		if _, err := inst.sess.Agent().ContinueMessages(ctx); err != nil {
+			if sendErr == nil {
+				sendErr = err
+			}
+			break
+		}
+	}
+	return sendErr
 }
 
 // extractTurnOutcome inspects messages appended during a Send() call so provider/LLM errors
@@ -1406,6 +1891,52 @@ func extractTurnOutcome(sess *coding.Session, prevMsgCount int, sendErr error) (
 	return reply, turnErr
 }
 
+// runTurnWithSteer runs one turn and pivots cleanly if deliver() aborted an active
+// model-generation stream to deliver a steering message. Shared by runPrompt and nudgeForVerdict.
+func (inst *subagentInstance) runTurnWithSteer(ctx context.Context, promptText string, resetVerdictOnSteer bool) (prevCount int, sendErr error) {
+	currentPrompt := promptText
+	for {
+		inst.appendTranscript(jobs.TranscriptEntry{Role: "user", Text: currentPrompt})
+
+		prevCount = 0
+		if inst.sess != nil {
+			prevCount = len(inst.sess.Messages())
+		}
+		sendErr = inst.sendTurn(ctx, currentPrompt)
+
+		// µPi: #96 if deliver() intentionally aborted an active model-generation stream
+		// to deliver a steering message, pivot immediately to the queued steering message
+		// without reporting a spurious abort error or flickering idle.
+		inst.mu.Lock()
+		wasSteerInterrupted := inst.steerInterrupted
+		inst.steerInterrupted = false
+		inst.inFlightTools = 0
+		inst.mu.Unlock()
+
+		if wasSteerInterrupted && ctx.Err() == nil {
+			select {
+			case nextMsg := <-inst.inbox:
+				if resetVerdictOnSteer {
+					inst.mu.Lock()
+					inst.verdict = nil
+					inst.mu.Unlock()
+				}
+				currentPrompt = hubMessageText(nextMsg)
+				sendErr = nil
+				inst.handle.Update(func(j *jobs.Job) {
+					j.Status = jobs.StatusRunning
+					j.StateDetail = "steered"
+				})
+				continue
+			default:
+			}
+		}
+
+		break
+	}
+	return prevCount, sendErr
+}
+
 func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string, unsub func()) {
 	defer func() {
 		if unsub != nil {
@@ -1419,7 +1950,6 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		if tail == "" && inst.lastErr != "" {
 			tail = inst.lastErr
 		}
-		keepWT := inst.keepWorktree
 		wtPath := inst.worktreePath
 		wtBranch := inst.worktreeBranch
 		if inst.turnWaiter != nil {
@@ -1452,6 +1982,10 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		if inst.svcs != nil {
 			inst.svcs.Close()
 		}
+		// Re-read keepWorktree right before removal so a late KillPreservingWorktreesSilent / PreserveWorktree cannot lose its worktree.
+		inst.mu.Lock()
+		keepWT := inst.keepWorktree
+		inst.mu.Unlock()
 		if !keepWT && (wtPath != "" || wtBranch != "") {
 			RemoveWorktree(context.Background(), inst.repoCWD, wtPath, wtBranch)
 		}
@@ -1459,79 +1993,65 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 		if wasKilled {
 			finalStatus = jobs.StatusKilled
 		}
-		inst.handle.End(finalStatus, nil, tail)
+		inst.mu.Lock()
+		suppressed := inst.suppressParentNotify
+		silentParent := inst.silentParent
+		inst.mu.Unlock()
+		// µPi: SilentParent subagents (e.g. InvokeAndWait auditors/back-translators) must also end
+		// silently so they do not leak background-job completion steers into the parent's steering queue.
+		if suppressed || silentParent {
+			inst.handle.EndSilent(finalStatus, nil, tail)
+			inst.mgr.drainHubReports([]string{inst.id})
+		} else {
+			inst.handle.End(finalStatus, nil, tail)
+		}
 
 		inst.mgr.mu.Lock()
 		delete(inst.mgr.instances, inst.id)
+		inst.mgr.notifySlotWaitersLocked()
 		inst.mgr.mu.Unlock()
 
 		close(inst.done)
 	}()
 
-	runPrompt := func(promptText string, notifyOnFinish bool) {
-		inst.mu.Lock()
-		inst.running = true
-		inst.inFlightTools = 0
-		inst.steerInterrupted = false
-		inst.mu.Unlock()
+	runPrompt := func(promptText string, notifyOnFinish bool, acquireSlot bool) bool {
+		if acquireSlot {
+			if err := inst.mgr.acquireTurnSlot(ctx, inst); err != nil {
+				return false
+			}
+		} else {
+			inst.mu.Lock()
+			inst.running = true
+			inst.inFlightTools = 0
+			inst.steerInterrupted = false
+			// A verdict belongs to one turn: a judge woken for another turn records a new one.
+			inst.verdict = nil
+			inst.mu.Unlock()
+		}
 		inst.handle.Update(func(j *jobs.Job) {
 			j.Status = jobs.StatusRunning
 			j.StateDetail = "thinking"
 		})
 
-		currentPrompt := promptText
-		var prevCount int
-		var sendErr error
-		for {
-			inst.appendTranscript(jobs.TranscriptEntry{Role: "user", Text: currentPrompt})
-
-			prevCount = 0
-			if inst.sess != nil {
-				prevCount = len(inst.sess.Messages())
-			}
-			_, sendErr = inst.sess.Send(ctx, currentPrompt)
-
-			// µPi: #96 if deliver() intentionally aborted an active model-generation stream
-			// to deliver a steering message, pivot immediately to the queued steering message
-			// without reporting a spurious abort error or flickering idle.
-			inst.mu.Lock()
-			wasSteerInterrupted := inst.steerInterrupted
-			inst.steerInterrupted = false
-			inst.inFlightTools = 0
-			inst.mu.Unlock()
-
-			if wasSteerInterrupted && ctx.Err() == nil {
-				select {
-				case nextMsg := <-inst.inbox:
-					currentPrompt = hubMessageText(nextMsg)
-					sendErr = nil
-					inst.handle.Update(func(j *jobs.Job) {
-						j.Status = jobs.StatusRunning
-						j.StateDetail = "steered"
-					})
-					continue
-				default:
-				}
-			}
-
-			// Drain any steering message that raced into the session's pending queue right as Send exited.
-			for ctx.Err() == nil && inst.sess != nil && inst.sess.HasPendingMessages() {
-				if _, err := inst.sess.Agent().ContinueMessages(ctx); err != nil {
-					if sendErr == nil {
-						sendErr = err
-					}
-					break
-				}
-			}
-			break
-		}
-
+		prevCount, sendErr := inst.runTurnWithSteer(ctx, promptText, true)
 		reply, turnErr := extractTurnOutcome(inst.sess, prevCount, sendErr)
+
+		// µPi: a judge that ended without a verdict is asked for it before its turn counts as verdict-less.
+		var nudges int
+		if inst.verdictTool {
+			reply, turnErr, nudges = inst.nudgeForVerdict(ctx, reply, turnErr)
+		}
 
 		inst.mu.Lock()
 		inst.running = false
-		inst.lastOutput = reply
 		inst.lastErr = turnErr
+		inst.lastVerdict = inst.verdict
+		inst.lastNudges = nudges
+		if inst.verdict != nil {
+			reply = inst.verdict.report()
+		}
+		inst.lastOutput = reply
+		suppressed := inst.suppressParentNotify
 		if inst.turnWaiter != nil {
 			select {
 			case <-inst.turnWaiter:
@@ -1540,9 +2060,10 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			}
 		}
 		inst.mu.Unlock()
+		inst.mgr.notifySlotWaiters()
 
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() != nil || suppressed {
+			return false
 		}
 
 		if turnErr != "" {
@@ -1563,13 +2084,23 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 
 		// µPi: always notify parent on turn completion even when the worker ended with tool calls
 		// and empty final text so parent orchestrators never stall waiting for a silent worker.
-		if notifyOnFinish && !inst.silentParent {
+		inst.mu.Lock()
+		suppressed = inst.suppressParentNotify
+		silentParent := inst.silentParent
+		inst.mu.Unlock()
+		if suppressed {
+			return false
+		}
+		if notifyOnFinish && !silentParent {
 			reportBody := reply
 			if reportBody == "" && turnErr != "" {
 				reportBody = "Error: " + turnErr
 			}
 			if reportBody == "" {
 				reportBody = "(subagent finished turn with no text output)"
+			}
+			if inst.verdictTool && inst.verdict == nil {
+				reportBody = "[verdict: none] " + reportBody
 			}
 			if inst.parentID == "" || inst.parentID == jobs.RootAgentID {
 				inst.handle.NotifyParent(reportBody)
@@ -1581,9 +2112,12 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 				_, _ = inst.mgr.hub.SendMessage(inst.id, inst.parentID, reportBody)
 			}
 		}
+		return true
 	}
 
-	runPrompt(initialPrompt, true)
+	if !runPrompt(initialPrompt, true, false) {
+		return
+	}
 
 	// One-shot actors (e.g. internal verifiers and challengers) exit cleanly after Turn 1.
 	if inst.oneShot {
@@ -1597,7 +2131,17 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 	idleTimer := time.NewTimer(idleTTL)
 	defer idleTimer.Stop()
 
+	isSuppressed := func() bool {
+		inst.mu.Lock()
+		s := inst.suppressParentNotify
+		inst.mu.Unlock()
+		return s
+	}
+
 	for {
+		if isSuppressed() {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -1607,20 +2151,25 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 			if inst.mgr.tryCloseOnIdle(inst) {
 				return
 			}
+			if isSuppressed() {
+				return
+			}
 			// Either an active descendant exists or a message is already queued in inst.inbox.
 			select {
 			case msg := <-inst.inbox:
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || isSuppressed() {
 					return
 				}
 				formatted := hubMessageText(msg)
-				runPrompt(formatted, true)
+				if !runPrompt(formatted, true, true) {
+					return
+				}
 				idleTimer.Reset(idleTTL)
 			default:
 				idleTimer.Reset(idleTTL)
 			}
 		case msg := <-inst.inbox:
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || isSuppressed() {
 				return
 			}
 			if !idleTimer.Stop() {
@@ -1630,7 +2179,9 @@ func (inst *subagentInstance) runLoop(ctx context.Context, initialPrompt string,
 				}
 			}
 			formatted := hubMessageText(msg)
-			runPrompt(formatted, true)
+			if !runPrompt(formatted, true, true) {
+				return
+			}
 			idleTimer.Reset(idleTTL)
 		}
 	}

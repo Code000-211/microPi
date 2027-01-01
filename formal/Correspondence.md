@@ -78,7 +78,7 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 | SwarmNoOrphanedUnits | `SwarmNoOrphanedUnits` | `swarm.go` vanished-worker path L451-458, at L535 `SilentParent: true`, stop kill L283-315 | — | **GAP** (P) |
 | SwarmFailedUnitsBlockCollect | `SwarmFailedUnitsBlockCollect` | `swarm.go` µPi hardening L861-863 | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate` | T |
 | SwarmRetryNoDuplicate | `SwarmRetryNoDuplicate` | `swarm.go` in-place requeue L1064-1077 (same unit id, `Retries = 0`, WorkerID/Error cleared L1071-1072), dup-id rejection L710-733 | `TestSwarmErrorRetryBackoffAndSecondWave` | T |
-| SwarmAuditorBeforeSynthesis | `SwarmAuditorBeforeSynthesis` | swarm.go L896-931 auditor (`AuditorEnabled` L896, `InvokeAndWait` L915, REJECTED on `!verdictPassed` L926-929), `goal.go verdictPassed` L687-693 | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate`; `TestBuiltinAuditorRolePermissions`; `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially` | T; **H** caveat: `AuditorEnabled` flag not modeled (deviation 7, §6) |
+| SwarmAuditorBeforeSynthesis | `SwarmAuditorBeforeSynthesis` | swarm.go L896-931 auditor (`AuditorEnabled` L896, `InvokeAndWait` L915, REJECTED on `!ares.Verdict.Passed()` L926-929), verdict recorded through the verdict tool (`subagents.Verdict`, coding/subagents/verdict.go) | `TestSwarmCollectHardeningFailedUnitsAndAuditorGate`; `TestBuiltinAuditorRolePermissions`; `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially` | T; **H** caveat: `AuditorEnabled` flag not modeled (deviation 7, §6) |
 | SwarmModeExclusivity | `SwarmModeExclusivity` | `swarm.go startSwarm` calls `deactivateOtherModes("swarm")` L228 (teardown, not refusal) | — | **H** (deviation 4 hardens to a blocking guard) + **GAP** (P) |
 
 ## 3. Go functions named in Lean doc comments → Go tests (checklist item 1)
@@ -94,8 +94,8 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 | `team_task_create` (teamwork.go L553) hardcodes `pending` at L601 | State.lean | seed path exercised via `TestTeamworkSentinelAndOrchestratorBoard` |
 | `team_task_update` (teamwork.go L619; dependency guard ~L655-670) / `updateTaskStatus` L846-867 | State/Transition headers | `TestTeamworkOpenTasksVictoryGuardAndIdleNudge` §4 |
 | `team_merge_worktree` (teamwork.go L722; guard `SkipVerify` at teamwork.go L762) | Transition.lean | merge mechanics: `TestWorktreeCreateSquashMergeAndConflict`; tool-level `skip_verify` bypass: e2e `audit_tier2_test.go` executes `skip_verify:true` merges (:1298/:1318/:1774/:2111) but never asserts the bypass property — **GAP** (P) for the bypass itself (BugLedger Note-for-T6) |
-| `team_victory_audit` (teamwork_gates.go L338+) | Transition.lean | `TestTeamVictoryAuditOneShotAndReport` |
-| `parseVictoryAuditVerdict` | Transition.lean | `TestParseVictoryAuditVerdict` |
+| `team_victory_audit` (teamwork_gates.go L333+) | Transition.lean | `TestTeamVictoryAuditOneShotAndReport` |
+| `team_victory_audit` verdict: `res.Verdict.Passed()` (teamwork_gates.go L447; no text parsing) | Transition.lean | `TestTeamVictoryAuditOneShotAndReport`; `TestTeamVictoryAuditRejectsTextVerdict` |
 | `EvaluateMilestoneGate` / gate-ledger guards (teamwork_gates.go L56-111, L246-250) | State/Invariants | `TestTeamworkGateLedgerUnanimousThreeRoleGate` |
 | team_auditor role permissions | Invariants.lean | `TestBuiltinAuditorRolePermissions` |
 | `HasActiveDescendants` (manager.go L314-343) | State/Transition headers | `TestIdleParentWaitsForActiveDescendants` |
@@ -106,7 +106,7 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 | `SendMessage` terminal refusal (hub.go L110; L188-191 `IsTerminal` refusal branch) | Transition.lean Finding 3 | `TestSubagentHubMailboxAndIdleWakeup` (hub_subagents_test.go:125-127): SendMessage to a killed (terminal) subagent must error — the hub.go L188 `IsTerminal` guard's refusal path |
 | `GitRepoRoot` (worktree.go L79) / `CreateWorktreeIn` (worktree.go L95) | BugLedger (d) | `TestWorktreeCreateSquashMergeAndConflict`; silent ErrNotGitRepo fallthrough (manager.go:587-590): **GAP** (BugLedger (d)) |
 | `deactivateOtherModes` (state.go L337-356) | Swarm/Teamwork headers | no direct teardown assertion — `TestReenterPlanPreservesExternalDiskEdits` calls it incidentally (clean_room_teamwork_swarm_test.go:396, plan-mode setup, no teardown assertion); **GAP** (P) for the mode-teardown property |
-| `verdictPassed` (goal.go L687-693) | Swarm headers | `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially` |
+| `Verdict` / `Verdict.Passed` (coding/subagents/verdict.go; replaced `verdictPassed`), verdict nudge | Swarm headers | `TestVerdictToolRecordsDecisionAndEndsTurn`, `TestVerdictToolRejectsInvalidCallsAndIsJudgeOnly`, `TestVerdictToolNudgesJudgeWithoutVerdict`, `TestVerdictToolForkedJudgeGetsInstructionsInUserPrompt` (coding/subagents); `TestGoalCompleteRejectsOnVerifierFailAndPromptsAdversarially`, `TestTeamVictoryAuditRejectsTextVerdict` |
 | `countSwarmUnits` (swarm.go L160) | Swarm headers | `TestSwarmSnapshotAndUIActions` |
 | `onSwarmBeforeSettle` (swarm.go L84-128) | Swarm headers | `TestSwarmBeforeSettleContinuationGuard` |
 | `startSwarm` (swarm.go L227-258) | Swarm headers | `TestSwarmLifecycleBoardAndSynthesis` |
@@ -134,7 +134,7 @@ Six targets + `SwarmInv` (`formal/Swarm/Invariants.lean`, preservation in
 | Hardening | Where | Reality in Go |
 |---|---|---|
 | `GateUnanimity` (unanimous 3-role CLEAN gate) | Transition.lean guard; Invariants.lean:162 | Prompt-level rule; code enforces only CLEAN⇒auditor well-formedness (teamwork_gates.go L246-250) and ledger shape |
-| `RequirementsCovered` (victory ⇒ all requirements covered) | Transition.lean victoryGuard; Invariants.lean:136 | Auditor-LLM prompt instructions only; no code-level coverage check; `victoryConfirmed` follows the LLM's conclusion |
+| `RequirementsCovered` (victory ⇒ all requirements covered) | Transition.lean victoryGuard; Invariants.lean:136 | Auditor-LLM prompt instructions only; no code-level coverage check; `victoryConfirmed` follows the verdict the auditor LLM records with the verdict tool |
 | `mergeGuard` unanimity conjunct | Transition.lean:230 | `skip_verify: true` (teamwork.go L734-762) bypasses the verifier gate — BugLedger Note-for-T6 paragraph (entry (c) is the separate, anchor-free checkout-placement deviation) |
 | Swarm auditor before synthesis | Swarm/Invariants.lean | `AuditorEnabled` config flag (swarm.go L896) not modeled; when disabled Go skips the auditor entirely (deviation 7) |
 | `startSwarmGuard` blocking mode check | Swarm/Model.lean | Go *tears down* the other mode (swarm.go L228) instead of refusing (deviation 4) |
@@ -863,3 +863,52 @@ Fixtures pin the four behavioral claims through the real Lean model functions
 (sub8 woken, bg2 terminal), Bug A (UserInput wakes a parked root wait), Bug B
 (addressed hub message wakes + claimable entry), and the F5 block (root claim
 blocked while a scoped waiter is parked).
+
+---
+
+## Chat Recall (`formal/ChatRecall.lean`, ADR 0001)
+
+Links the Lean 4 specification in [`formal/ChatRecall.lean`](./ChatRecall.lean) to the planned Go extension (`coding/chatrecallext/`, wired in `coding/create_agent_session.go`) and `gpi.json` arithmetic contracts.
+
+| Lean Symbol | Target Go File & Symbol (planned) | Seam / Atomicity Assumption |
+|---|---|---|
+| `State.activeBranch` | `extension.ReadonlySessionManager.GetBranch()` | Single snapshot slice taken at the start of `chat_search` / `chat_read`; never reads `GetEntries()` or sibling branches |
+| `State.firstKeptEntryId` | Latest `CompactionEntry.FirstKeptEntryID` on the `GetBranch()` snapshot | Derived from the same `GetBranch()` snapshot as `activeBranch` |
+| `State.edits` / `EditOverlay` | `ContextEditEntry` overlays on the `GetBranch()` snapshot (`coding/chatrecallext/record.go: buildRecallRecord`) | Latest `context_edit` per target ID wins; deletions are fail-closed and never resurrected by later replacements |
+| `isRecallableKind` | `coding/chatrecallext/record.go: classifyEntry` | Excludes `thinking` blocks, `chat_search`/`chat_read` own tool calls/results (`selfRecall`), non-displayable custom entries, and metadata entries |
+| `buildRecallRecord` | `coding/chatrecallext/record.go: buildRecallRecord` | Pure derivation over the single `GetBranch()` snapshot; tags entries strictly before `firstKeptEntryID` with `IsCompacted = true` |
+| `clampSearchLimit` | `coding/chatrecallext/bounds.go: clampSearchLimitU32` (also `gpi.json`) | Pure `uint32` clamp: `0 → 8`, `> 20 → 20` |
+| `clampNeighborCount` | `coding/chatrecallext/bounds.go: clampNeighborCountU32` (also `gpi.json`) | Pure `uint32` clamp: `> 5 → 5` |
+| `clampReadMaxChars` | `coding/chatrecallext/bounds.go: clampReadMaxCharsU32` (also `gpi.json`) | Pure `uint32` clamp: `0 → 6000`, `< 500 → 500`, `> 16000 → 16000` |
+| `allocateReadBudgets` | `coding/chatrecallext/bounds.go: allocateReadBudgetsU32` (also `gpi.json`) | Target entry always gets at least `maxChars / 2` (or full length if `≤ maxChars`), neighbors share only `maxChars - targetAlloc` |
+| `searchHits` | `coding/chatrecallext/search.go: searchRecallRecord` | Case-insensitive tokenization; exact-phrase + all-terms (AND) ranked first; partial-term (OR) fallback runs ONLY when zero AND hits exist; snippets capped at `240` runes |
+| `readWindow` | `coding/chatrecallext/read.go: readRecallWindow` | Fail-closed error (`not found`) when `id` is absent from the derived `RecallRecord` (off-branch, deleted, or excluded); `before`/`after` count only recallable entries |
+
+### Atomicity Assumptions (Chat Recall)
+1. **Single-Snapshot Consistency:** Production `chat_search` and `chat_read` MUST call `sessionManager.GetBranch()` once per tool invocation and compute `firstKeptEntryID`, `context_edit` overlays, and the `RecallRecord` strictly from that single snapshot (never mixing `GetBranch()` with a separate `GetEntry(id)` call that could observe a sibling branch or a concurrent mutation).
+2. **Session Isolation:** Each tool invocation resolves `sessionManager` exclusively from the caller's execution context (`ctx`), so main sessions and subagent sessions can never cross-read each other's logs.
+3. **Read-Only Purity:** Neither `chat_search` nor `chat_read` mutates `SessionManager`; both are safe in read-only modes (`/plan`, `/review`) and under concurrent tool execution.
+4. **Excluded (`tdd-only`) surface:** Snippet centering/ellipsis formatting, exact BM25/phrase tie-breaking weights, and prompt-hint wording are verified via unit tests rather than Lean proofs.
+
+---
+
+## Vibecode Mode (`formal/Vibecode.lean`, ADR-0002)
+
+| Lean Symbol | Production File & Symbol | Seam / Atomicity Assumption |
+|---|---|---|
+| `Vibecode.Mode` | `coding/workflows/config.go: VibecodeConfig.EffectiveMode` + `coding/workflows/vibecode.go: effectiveVibecodeModeLocked` / `setVibecodeMode` (`off` / `suggest` / `auto`) | Persisted global default in `settings.json` (`vibecode.mode`), overridden in-memory per session by `/vibe` under `c.mu`. |
+| `Vibecode.isAutonomousWorkflow` | `coding/workflows/vibecode.go: isAutonomousVibecodeWorkflow` | Closed allowlist (`hydra`, `goal`, `teamwork`, `swarm`, `autoresearch`); hard-excludes `architect`, `grill-me`, `plan`. |
+| `Vibecode.Config` | `coding/workflows/config.go: VibecodeConfig` + `internal/codingagent/upi_settings_menu.go` | Read under `c.configLocked()`; edited in `/settings` Tab `8: Vibecode`. Negative cap values fall back to safe defaults (never `0`/unlimited). |
+| `Vibecode.allowAskQuestion` | `coding/workflows/vibecode.go: checkVibecodeAskQuestionToolCall` | Invoked in `OnReadOnlyTransparentToolCall`; blocks `ask_question` fail-closed whenever `vibecodeMode == auto`. |
+| `Vibecode.dispatchToolActive` | `coding/workflows/state.go: syncActiveWorkflowTools` | Enables `vibecode_dispatch` (`DefaultActive: false`) iff `vibecodeMode != off && !isSubagent`; zero prompt/tool overhead when `off`. |
+| `Vibecode.withinCap` | `coding/workflows/vibecode.go: vibecodeWithinCapU32` (`gpi.json` target) | Checked under `c.mu` before dispatch and incremented on accepted dispatch. |
+| `Vibecode.tryDispatch` / `step (.dispatch ...)` | `coding/workflows/vibecode.go: executeVibecodeDispatch` | Holds `c.mu` across mode/activeWorkflow/`vibecodeStartingWorkflow`/cap/cooldown checks; releases `c.mu` only during blocking `suggest` UI prompt and model switch, then re-checks state and commits atomically under `c.mu` before starting the workflow. |
+| `Vibecode.acquireLease` / `releaseLease` | `coding/workflows/vibecode.go: acquireVibecodeModelLease` / `releaseModelLease` | Records `(savedModel, switchedModel)` only after `sess.SetModel` succeeds; on unavailable model emits warning and leaves lease `nil`. On workflow end/stop/abort, restores `savedModel` iff `sameAIModel` (`ID` and `ProviderMeta.ProviderID`) matches `switchedModel`. On `/vibe off` (or settings-driven `off`) during an active workflow, folds `coordLease` into `workflowLease` so `endWorkflow` restores the original base model. |
+| `Vibecode.step .startUserTurn` | `coding/workflows/extension.go: OnBeforeAgentStart` (`onVibecodeUserTurnStart`) | Resets `dispatchesThisTurn = 0` and `declinedThisTurn = false` under `c.mu` only when `activeMode == ""` (idle user turn, not synthetic workflow follow-ups); syncs coordinator lease and active workflow tools on mode changes. |
+| `Vibecode.step .endWorkflow` | `coding/workflows/state.go` (`syncActiveWorkflowTools`) / `coding/workflows/vibecode.go` (`releaseVibecodeWorkflowLease`) | Releases `workflowLease` under `c.mu` whenever a Vibecode-dispatched workflow exits. |
+
+### Atomicity Assumptions & Excluded (`tdd-only`) Surface
+
+1. **Suggest-mode UI & concurrent dispatch race guard:** `tryDispatch` is atomic in Lean; in Go, the blocking `ask_question` dialog in `suggest` mode and `acquireVibecodeModelLease` run without holding `c.mu`, so `executeVibecodeDispatch` re-verifies `activeWorkflow == ""`, `!vibecodeStartingWorkflow`, `mode`, and caps under `c.mu` and sets `vibecodeStartingWorkflow = true` atomically before starting the workflow.
+2. **Model-switch fallback:** `sess.SetModel` is fallible; the `ModelLease` is stored **only** if `SetModel` succeeds. If it fails, a warning is surfaced and the current session model is kept with `workflowLease = nil`.
+3. **Excluded (`tdd-only`) surface:** `/settings` Tab `8: Vibecode` UI rendering, keyboard navigation, choice cycling, `/goal` `[VIBECODE AUTO-DECIDE]` blocker nudge heuristics, and prompt-instruction wording are verified via Go unit tests rather than Lean proofs.

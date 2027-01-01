@@ -6,6 +6,7 @@ package subagents
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +18,7 @@ import (
 
 const (
 	// DefaultMaxConcurrent caps concurrently running subagents per root session.
-	DefaultMaxConcurrent = 6
+	DefaultMaxConcurrent = 8
 	// DefaultMaxDepth caps nested subagent depth (root=0 -> sentinel/orch=1 -> worker=2 -> helper=3).
 	DefaultMaxDepth = 3
 	// DefaultHostMaxConcurrent caps concurrently running subagents on a configured host when omitted.
@@ -41,6 +42,8 @@ type RoleOverride struct {
 type Config struct {
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
 	MaxDepth      int `json:"maxDepth,omitempty"`
+	// µPi: when true, invoke_subagent queues and waits FIFO for a free concurrency/host slot instead of failing fast (default false).
+	WaitForSlot bool `json:"waitForSlot,omitempty"`
 	// µPi: controls whether forked subagents may reuse the parent's conversation prefix for provider prompt-cache hits (default true).
 	CacheReuse *bool                   `json:"cacheReuse,omitempty"`
 	Tiers      map[string]string       `json:"tiers,omitempty"`
@@ -93,6 +96,7 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 	if parsed.MaxDepth > 0 {
 		cfg.MaxDepth = parsed.MaxDepth
 	}
+	cfg.WaitForSlot = parsed.WaitForSlot
 	if parsed.CacheReuse != nil {
 		v := *parsed.CacheReuse
 		cfg.CacheReuse = &v
@@ -101,6 +105,8 @@ func LoadConfig(sm *coding.SettingsManager) Config {
 		cfg.Tiers[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 	}
 	for k, v := range parsed.Roles {
+		v.Model = strings.TrimSpace(v.Model)
+		v.ThinkingLevel = strings.TrimSpace(v.ThinkingLevel)
 		cfg.Roles[strings.ToLower(strings.TrimSpace(k))] = v
 	}
 	for _, h := range parsed.Hosts {
@@ -139,8 +145,29 @@ type RoleSpec struct {
 	EnableSubagents bool     `json:"enableSubagents"`
 	EnableMCP       bool     `json:"enableMcp"`
 	ReadOnlyBash    bool     `json:"readOnlyBash"`
-	AllowTestBash   bool     `json:"allowTestBash"`
-	Tools           []string `json:"tools,omitempty"`
+	AllowTestBash    bool     `json:"allowTestBash"`
+	Tools            []string `json:"tools,omitempty"`
+	ToolsSpecified   bool     `json:"toolsSpecified,omitempty"`
+	NoProjectContext bool     `json:"noProjectContext,omitempty"`
+	NoSkills         bool     `json:"noSkills,omitempty"`
+}
+
+// BuiltinRoleNames lists all built-in subagent role names in canonical display order.
+var BuiltinRoleNames = []string{
+	"research",
+	"architect",
+	"implementer",
+	"challenger",
+	"verifier",
+	"auditor",
+	"orchestrator",
+	"sentinel",
+	"self",
+}
+
+// BuiltinRoleList returns BuiltinRoleNames joined as a comma-separated string.
+func BuiltinRoleList() string {
+	return strings.Join(BuiltinRoleNames, ", ")
 }
 
 // BuiltinRoles returns microPi's built-in Antigravity-inspired role roster.
@@ -162,7 +189,7 @@ Responsibilities:
 		},
 		"orchestrator": {
 			Name:            "orchestrator",
-			Description:     "Teamwork orchestrator. Decomposes goals into the shared task board, delegates work to specialized workers (research, architect, implementer, challenger, verifier), coordinates dependencies, and integrates worktrees.",
+			Description:     "Teamwork orchestrator. Decomposes goals into the shared task board, delegates work to specialized workers (research, architect, implementer, challenger, verifier, auditor), coordinates dependencies, and integrates worktrees.",
 			Model:           "inherit",
 			ThinkingLevel:   "high",
 			EnableSubagents: true,
@@ -170,10 +197,10 @@ Responsibilities:
 			SystemPrompt: strings.TrimSpace(`You are the Teamwork Orchestrator.
 Responsibilities:
 - Decompose the objective into concrete, non-overlapping tasks with clear dependencies on the shared team task board.
-- Delegate exploration to research, design to architect, coding to implementer (use workspace: "worktree" for parallel code edits), adversarial review to challenger, and test verification to verifier.
-- Never write production code directly unless explicitly instructed; delegate to implementer workers.
-- Before merging any worker worktree, ensure verifier (and challenger for non-trivial changes) passes, then squash-merge cleanly.
-- Communicate concisely with workers via send_message and report status milestones back to "root" (the sentinel).`),
+- Delegate exploration to research, design to architect, coding to implementer (use workspace: "worktree" for parallel code edits), adversarial review to challenger, test verification to verifier, and forensic/diff auditing to auditor.
+- Never write production code or mutate git state directly; delegate edits to implementer workers and integrate worktrees using team_merge_worktree (in /teamwork) or your workflow's merge tool.
+- Before integrating any worker worktree, ensure verifier, challenger, and auditor checks pass as required by the active workflow.
+- Communicate concisely with workers via send_message and report status milestones back to your parent recipient.`),
 		},
 		"research": {
 			Name:          "research",
@@ -237,7 +264,7 @@ Responsibilities:
 - Do NOT edit source code; verify the current workspace state objectively.
 - Run the requested build, lint, vet, and test commands (including -race for concurrent Go code).
 - Check every acceptance criterion explicitly against real command output and git diff.
-- End your report with a clear verdict line: VERDICT: PASS or VERDICT: FAIL, followed by concrete evidence for each criterion.`),
+- Report concrete evidence for each criterion, and state every unmet criterion as a finding.`),
 		},
 		// µPi: clean-room forensic & Victory Auditor role for gated /teamwork verification waves.
 		"auditor": {
@@ -251,7 +278,7 @@ Responsibilities:
 - Do NOT edit source code or mutate git state.
 - Audit git status and git diff against the original request: flag unrelated edits, scope creep, weakened/skipped tests, lint bypasses, or untracked clutter.
 - Independently re-verify key build, vet/lint, and test claims against real execution.
-- End your report with a clear verdict line: VERDICT: CLEAN (for milestone audits) or VERDICT: VICTORY CONFIRMED (for final victory audits), or VERDICT: FAIL with concrete blocking findings.`),
+- Report what you checked, every blocking finding with its exact location, and anything you could not verify.`),
 		},
 		"self": {
 			Name:            "self",
@@ -355,6 +382,8 @@ func parseMarkdownRole(filename, content string) (RoleSpec, bool) {
 						spec.ReadOnlyBash = false
 					}
 				case "tools":
+					spec.ToolsSpecified = true
+					spec.Tools = []string{}
 					v = strings.Trim(v, "[]")
 					for part := range strings.SplitSeq(v, ",") {
 						t := strings.Trim(strings.TrimSpace(part), `"'`)
@@ -362,6 +391,10 @@ func parseMarkdownRole(filename, content string) (RoleSpec, bool) {
 							spec.Tools = append(spec.Tools, t)
 						}
 					}
+				case "inheritprojectcontext", "inherit_project_context":
+					spec.NoProjectContext = !parseBoolString(v)
+				case "inheritskills", "inherit_skills":
+					spec.NoSkills = !parseBoolString(v)
 				}
 			}
 		}
@@ -386,7 +419,16 @@ func parseBoolString(v string) bool {
 }
 
 // ResolveModel selects a *ai.Model for a subagent given explicit request, role override, tier map, and parent fallback.
+// For an explicit provider/id pin that cannot be resolved, it returns nil instead of misrouting or falling back.
 func ResolveModel(runtime *coding.ModelRuntime, cfg Config, roleName, requested string, roleDefault string, parentModel *ai.Model) *ai.Model {
+	m, _ := ResolveModelChecked(runtime, cfg, roleName, requested, roleDefault, parentModel)
+	return m
+}
+
+// ResolveModelChecked selects a *ai.Model for a subagent given explicit request, role override, tier map, and parent fallback.
+// When an explicit provider/id pin (containing "/") cannot be resolved in runtime, it returns an explicit error instead of
+// misrouting via cross-provider substring match or falling back to parentModel.
+func ResolveModelChecked(runtime *coding.ModelRuntime, cfg Config, roleName, requested string, roleDefault string, parentModel *ai.Model) (*ai.Model, error) {
 	candidate := strings.TrimSpace(requested)
 	if candidate == "" || strings.EqualFold(candidate, "inherit") {
 		if ov, ok := cfg.Roles[strings.ToLower(roleName)]; ok && ov.Model != "" && !strings.EqualFold(ov.Model, "inherit") {
@@ -396,28 +438,37 @@ func ResolveModel(runtime *coding.ModelRuntime, cfg Config, roleName, requested 
 		}
 	}
 	if candidate == "" || strings.EqualFold(candidate, "inherit") {
-		return parentModel
+		return parentModel, nil
 	}
 	lowerTier := strings.ToLower(candidate)
 	if mapped, ok := cfg.Tiers[lowerTier]; ok {
 		if mapped == "" || strings.EqualFold(mapped, "inherit") {
-			return parentModel
+			return parentModel, nil
 		}
 		candidate = mapped
 	} else if lowerTier == "fast" || lowerTier == "balanced" || lowerTier == "strong" {
-		return parentModel
+		return parentModel, nil
 	}
+	isPinned := strings.Contains(candidate, "/")
 	if runtime == nil {
-		return parentModel
+		if isPinned {
+			return nil, fmt.Errorf("cannot resolve pinned model %q: model runtime is unavailable", candidate)
+		}
+		return parentModel, nil
 	}
 	if prov, id, ok := strings.Cut(candidate, "/"); ok {
 		prov = strings.TrimSpace(prov)
 		id = strings.TrimSpace(id)
-		if runtime.HasConfiguredAuth(prov) {
-			if m := runtime.GetModel(prov, id); m != nil {
-				return m
-			}
+		if prov == "" || id == "" {
+			return nil, fmt.Errorf("invalid pinned model %q: expected provider/modelId", candidate)
 		}
+		if !runtime.HasConfiguredAuth(prov) {
+			return nil, fmt.Errorf("cannot resolve pinned model %q: provider %q has no configured auth", candidate, prov)
+		}
+		if m := runtime.GetModel(prov, id); m != nil {
+			return m, nil
+		}
+		return nil, fmt.Errorf("cannot resolve pinned model %q: model %q not found for provider %q", candidate, id, prov)
 	}
 	// Match by exact ID or case-insensitive substring among authenticated runtime models.
 	models := runtime.RuntimeModels()
@@ -428,7 +479,7 @@ func ResolveModel(runtime *coding.ModelRuntime, cfg Config, roleName, requested 
 		}
 		if strings.EqualFold(rm.ID, candidate) {
 			if m := runtime.GetModel(rm.Provider, rm.ID); m != nil {
-				return m
+				return m, nil
 			}
 		}
 	}
@@ -438,19 +489,23 @@ func ResolveModel(runtime *coding.ModelRuntime, cfg Config, roleName, requested 
 		}
 		if strings.Contains(strings.ToLower(rm.ID), lower) || strings.Contains(strings.ToLower(rm.Provider+"/"+rm.ID), lower) {
 			if m := runtime.GetModel(rm.Provider, rm.ID); m != nil {
-				return m
+				return m, nil
 			}
 		}
 	}
-	return parentModel
+	return parentModel, nil
 }
 
 // ResolveThinkingLevel selects and clamps the thinking level for a subagent.
-func ResolveThinkingLevel(cfg Config, roleName, requested, roleDefault string, parentLevel ai.ModelThinkingLevel, model *ai.Model) ai.ModelThinkingLevel {
+// Precedence: explicit requested > subagents.roles.<role>.thinkingLevel > per-model
+// modelThinkingLevels override (optional variadic arg) > roleDefault > parentLevel.
+func ResolveThinkingLevel(cfg Config, roleName, requested, roleDefault string, parentLevel ai.ModelThinkingLevel, model *ai.Model, perModelThinking ...string) ai.ModelThinkingLevel {
 	chosen := strings.ToLower(strings.TrimSpace(requested))
 	if chosen == "" || chosen == "inherit" {
 		if ov, ok := cfg.Roles[strings.ToLower(roleName)]; ok && ov.ThinkingLevel != "" && !strings.EqualFold(ov.ThinkingLevel, "inherit") {
 			chosen = strings.ToLower(strings.TrimSpace(ov.ThinkingLevel))
+		} else if len(perModelThinking) > 0 && strings.TrimSpace(perModelThinking[0]) != "" && !strings.EqualFold(strings.TrimSpace(perModelThinking[0]), "inherit") {
+			chosen = strings.ToLower(strings.TrimSpace(perModelThinking[0]))
 		} else if roleDefault != "" && !strings.EqualFold(roleDefault, "inherit") {
 			chosen = strings.ToLower(strings.TrimSpace(roleDefault))
 		}

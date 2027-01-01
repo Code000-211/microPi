@@ -22,7 +22,6 @@ func Factory() extension.ExtensionFactory {
 			}
 			ctrl := forSession(sess, pi)
 			ctrl.uiContext(ctx)
-			ctrl.ensureTeamworkChildToolsRegistered()
 			ctrl.syncActiveWorkflowTools()
 			ctrl.notify()
 			return nil
@@ -41,6 +40,7 @@ func Factory() extension.ExtensionFactory {
 				return extension.BeforeAgentStartEventResult{}, nil
 			}
 			ctrl.uiContext(ctx)
+			ctrl.syncActiveWorkflowTools()
 			var parts []string
 			ctrl.mu.Lock()
 			mode := ctrl.activeMode
@@ -58,6 +58,14 @@ func Factory() extension.ExtensionFactory {
 				if pm := ctrl.planContextMessage(); pm != "" {
 					parts = append(parts, pm)
 				}
+			case "formal-design":
+				if fm := ctrl.formalDesignContextMessage(); fm != "" {
+					parts = append(parts, fm)
+				}
+			case "verify":
+				if vm := ctrl.verifyContextMessage(); vm != "" {
+					parts = append(parts, vm)
+				}
 			case "goal":
 				if gm := ctrl.goalPinnedPrompt(); gm != "" {
 					parts = append(parts, gm)
@@ -70,9 +78,13 @@ func Factory() extension.ExtensionFactory {
 				if sm := ctrl.swarmContextMessage(); sm != "" {
 					parts = append(parts, sm)
 				}
+			case "hydra":
+				if hm := ctrl.hydraContextMessage(); hm != "" {
+					parts = append(parts, hm)
+				}
 			}
-			if dm := ctrl.deepContextMessage(); dm != "" {
-				parts = append(parts, dm)
+			if vm := ctrl.onVibecodeUserTurnStart(); vm != "" {
+				parts = append(parts, vm)
 			}
 			if len(parts) == 0 {
 				return extension.BeforeAgentStartEventResult{}, nil
@@ -98,12 +110,19 @@ func Factory() extension.ExtensionFactory {
 			if block, reason := ctrl.checkPlanToolCall(evt.ToolName, evt.Input); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
+			if block, reason := ctrl.checkFormalDesignToolCall(evt.ToolName); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
 			if block, reason := ctrl.checkTeamworkSentinelToolCall(evt.ToolName, evt.Input); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
 			// µPi G4: ask_question is blocked while /autoresearch runs — a
 			// blocking question would stall the unattended loop.
 			if block, reason := ctrl.checkAutoresearchAskQuestionToolCall(evt.ToolName); block {
+				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
+			}
+			// µPi Vibecode: ask_question is blocked fail-closed in `auto` mode (`formal/Vibecode.lean`).
+			if block, reason := ctrl.checkVibecodeAskQuestionToolCall(evt.ToolName); block {
 				return extension.ToolCallEventResult{Block: true, Reason: reason}, nil
 			}
 			return extension.ToolCallEventResult{}, nil
@@ -113,10 +132,6 @@ func Factory() extension.ExtensionFactory {
 			ctrl, err := controllerFromCtx(ctx, pi)
 			if err != nil {
 				return extension.AgentBeforeSettleEventResult{}, nil
-			}
-			// Deep critic runs before goal continuation so a deep reasoning answer is critiqued first.
-			if res, handled := ctrl.onDeepBeforeSettle(ctx, evt); handled {
-				return res, nil
 			}
 			if res, handled := ctrl.onGoalBeforeSettle(ctx, evt); handled {
 				return res, nil
@@ -130,32 +145,10 @@ func Factory() extension.ExtensionFactory {
 			if res, handled := ctrl.onAutoresearchBeforeSettle(ctx, evt); handled {
 				return res, nil
 			}
+			if res, handled := ctrl.onVerifyBeforeSettle(ctx, evt); handled {
+				return res, nil
+			}
 			return extension.AgentBeforeSettleEventResult{}, nil
-		})
-
-		pi.OnAgentStart(func(ctx context.Context, _ extension.AgentStartEvent) error {
-			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
-				ctrl.startPigWidget(ctx)
-			}
-			return nil
-		})
-
-		pi.OnMessageUpdate(func(ctx context.Context, evt extension.MessageUpdateEvent) error {
-			n := assistantDeltaBytes(evt.AssistantMessageEvent)
-			if n <= 0 {
-				return nil
-			}
-			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
-				ctrl.recordPigDelta(n)
-			}
-			return nil
-		})
-
-		pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
-			if ctrl, err := controllerFromCtx(ctx, pi); err == nil {
-				ctrl.stopPigWidget()
-			}
-			return nil
 		})
 
 		pi.OnAgentSettled(func(ctx context.Context, evt extension.AgentSettledEvent) error {
@@ -175,53 +168,47 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(askQuestionTool(pi))
 		pi.RegisterTool(updateStepsTool(pi))
 		pi.RegisterTool(planUpdateTool(pi))
+		// µPi: mode-gated formal design and roundtrip verification tools (DefaultActive: false).
+		pi.RegisterTool(specGraphTool(pi))
+		pi.RegisterTool(smtCheckTool(pi))
+		pi.RegisterTool(formalClarifyTool(pi))
+		pi.RegisterTool(formalDiscussTool(pi))
+		pi.RegisterTool(formalRoundtripTool(pi))
+		pi.RegisterTool(verifyRoundtripTool(pi))
 		pi.RegisterTool(goalUpdateTool(pi))
 		pi.RegisterTool(goalCompleteTool(pi))
 		// Also register team board & victory audit tools on root so the Sentinel can inspect the board and audit completion.
-		pi.RegisterTool(extension.ToolDefinition{
-			Name:          "team_task_list",
-			Label:         "team_task_list",
-			Description:   "List tasks on the active /teamwork task board.",
-			PromptSnippet: "Inspect tasks on the shared /teamwork task board.",
-			Parameters:    json.RawMessage(`{"type":"object","properties":{}}`),
-			ExecutionMode: "parallel",
-			DefaultActive: new(false),
-			Execute: func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-				ctrl, err := controllerFromCtx(ctx, pi)
-				if err != nil {
-					return extension.AgentToolResult{}, err
-				}
-				return ctrl.makeTeamTaskListTool().Execute(ctx, id, args, upd)
-			},
-		})
-		pi.RegisterTool(extension.ToolDefinition{
-			Name:          "team_victory_audit",
-			Label:         "team_victory_audit",
-			Description:   "Run an independent Victory Auditor subagent against ORIGINAL_REQUEST.md, GATE_STATUS.md, git status/diff, and build/test checks before declaring /teamwork complete.",
-			PromptSnippet: "Run independent Victory Audit before completing /teamwork.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"summary": { "type": "string", "description": "Orchestrator completion summary and verification claims to audit." },
-					"verify_commands": { "type": "array", "items": { "type": "string" } }
-				},
-				"required": ["summary"]
-			}`),
-			ExecutionMode: "sequential",
-			DefaultActive: new(false),
-			Execute: func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-				ctrl, err := controllerFromCtx(ctx, pi)
-				if err != nil {
-					return extension.AgentToolResult{}, err
-				}
-				return ctrl.makeTeamVictoryAuditTool().Execute(ctx, id, args, upd)
-			},
-		})
+		taskListDef := (&Controller{}).makeTeamTaskListTool()
+		taskListDef.DefaultActive = new(false)
+		taskListDef.Execute = func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			return ctrl.makeTeamTaskListTool().Execute(ctx, id, args, upd)
+		}
+		pi.RegisterTool(taskListDef)
+		victoryAuditDef := (&Controller{}).makeTeamVictoryAuditTool()
+		victoryAuditDef.DefaultActive = new(false)
+		victoryAuditDef.Execute = func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+			ctrl, err := controllerFromCtx(ctx, pi)
+			if err != nil {
+				return extension.AgentToolResult{}, err
+			}
+			return ctrl.makeTeamVictoryAuditTool().Execute(ctx, id, args, upd)
+		}
+		pi.RegisterTool(victoryAuditDef)
 		pi.RegisterTool(swarmDispatchTool(pi))
 		pi.RegisterTool(swarmStatusTool(pi))
 		pi.RegisterTool(swarmCollectTool(pi))
 		pi.RegisterTool(boardPostRootTool(pi))
 		pi.RegisterTool(boardReadRootTool(pi))
+		pi.RegisterTool(boardSearchRootTool(pi))
+		pi.RegisterTool(boardEditRootTool(pi))
+		pi.RegisterTool(boardDeleteRootTool(pi))
+		pi.RegisterTool(teamRecruitRootTool(pi))
+		pi.RegisterTool(teamWakeRootTool(pi))
+		pi.RegisterTool(teamPeersRootTool(pi))
 		pi.RegisterTool(bashChainRootTool(pi))
 		// µPi autoresearch experiment tools (B2, OMP init/run/log/update_notes
 		// mirror); activated only while the autoresearch mode is active.
@@ -230,15 +217,20 @@ func Factory() extension.ExtensionFactory {
 		pi.RegisterTool(logExperimentTool(pi))
 		pi.RegisterTool(escalateTool(pi))
 		pi.RegisterTool(updateNotesTool(pi))
+		pi.RegisterTool(tournamentSolveRootTool(pi))
+		pi.RegisterTool(vibecodeDispatchTool(pi))
 
 		// Register workflow slash commands.
 		registerGrillCommand(pi)
 		registerPlanCommand(pi)
+		registerFormalDesignCommand(pi)
+		registerVerifyCommand(pi)
 		registerGoalCommand(pi)
-		registerDeepCommand(pi)
 		registerTeamworkCommand(pi)
 		registerSwarmCommand(pi)
+		registerHydraCommand(pi)
 		registerAutoresearchCommand(pi)
+		registerVibeCommand(pi)
 		return nil
 	}
 }

@@ -10,6 +10,36 @@ lean_lib «Teamwork» where
   srcDir := "."
   globs := #[.submodules `Teamwork, .submodules `Swarm, .submodules `Hub, .submodules `Autoresearch]
 
+/-- Opt-in token-budget hard-stop lifecycle model and invariants. -/
+@[default_target]
+lean_lib «TokenBudget» where
+  srcDir := "."
+  globs := #[.one `TokenBudget]
+
+/-- Cross-harness regression invariants from formal/code audits. -/
+@[default_target]
+lean_lib «HarnessInvariants» where
+  srcDir := "."
+  globs := #[.one `HarnessInvariants]
+
+/-- Lossless compaction / on-demand chat recall model and invariants. -/
+@[default_target]
+lean_lib «ChatRecall» where
+  srcDir := "."
+  globs := #[.one `ChatRecall]
+
+/-- Per-turn shadow-git workspace snapshots and /undo safety invariants. -/
+@[default_target]
+lean_lib «Snapshots» where
+  srcDir := "."
+  globs := #[.one `Snapshots]
+
+/-- Vibecode autonomous workflow orchestration model and invariants. -/
+@[default_target]
+lean_lib «Vibecode» where
+  srcDir := "."
+  globs := #[.one `Vibecode]
+
 /-- Spec coverage registry consumed by the `spec-manifest` generator. -/
 lean_lib «Spec» where
   srcDir := "."

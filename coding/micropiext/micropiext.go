@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 
 	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/chatrecallext"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/builtin"
-	"github.com/MichaelKinsy/PiG/coding/fastxivext"
-	"github.com/MichaelKinsy/PiG/coding/memoryext"
 	"github.com/MichaelKinsy/PiG/coding/ollamacloudext"
 	"github.com/MichaelKinsy/PiG/coding/radianceext"
+	"github.com/MichaelKinsy/PiG/coding/snapshotext"
 	"github.com/MichaelKinsy/PiG/coding/subagents"
 	"github.com/MichaelKinsy/PiG/coding/websearchext"
 	"github.com/MichaelKinsy/PiG/coding/workflows"
@@ -25,11 +25,11 @@ import (
 var BuiltInNames = []string{
 	subagents.ExtensionName,
 	workflows.ExtensionName,
-	memoryext.ExtensionName,
 	radianceext.ExtensionName,
-	fastxivext.ExtensionName,
 	ollamacloudext.ExtensionName,
 	websearchext.ExtensionName,
+	chatrecallext.ExtensionName,
+	snapshotext.ExtensionName,
 }
 
 // BuiltInExtensions returns microPi's native built-in extension factories for cli.MainOptions
@@ -38,11 +38,11 @@ func BuiltInExtensions() []extension.InlineExtension {
 	return []extension.InlineExtension{
 		subagents.InlineExtension(),
 		workflows.InlineExtension(),
-		memoryext.InlineExtension(),
 		radianceext.InlineExtension(),
-		fastxivext.InlineExtension(),
 		ollamacloudext.InlineExtension(),
 		websearchext.InlineExtension(),
+		chatrecallext.InlineExtension(),
+		snapshotext.InlineExtension(),
 	}
 }
 

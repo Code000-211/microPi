@@ -58,6 +58,22 @@ func ListAllSessions(agentDir string) ([]SessionInfo, error) {
 	return out, nil
 }
 
+// ListAllSessionsLite lists lightweight metadata for all valid session JSONL files across all
+// project directories under agentDir/sessions, ordered newest activity first, without assembling
+// or retaining AllMessagesText. Empty agentDir falls back to DefaultAgentDir().
+func ListAllSessionsLite(agentDir string) ([]SessionInfo, error) {
+	if agentDir == "" {
+		agentDir = DefaultAgentDir()
+	}
+	return icodingagent.ListAllSessionsLite(agentDir)
+}
+
+// InspectSessionFileLite reads lightweight metadata for a single session JSONL file without
+// assembling or retaining AllMessagesText.
+func InspectSessionFileLite(path string) (SessionInfo, error) {
+	return icodingagent.InspectSessionFileLite(path)
+}
+
 // ListSessionsForCWD lists all valid session JSONL files for cwd under agentDir, ordered newest activity first.
 // Empty agentDir falls back to DefaultAgentDir().
 func ListSessionsForCWD(cwd, agentDir string) ([]SessionInfo, error) {
@@ -230,9 +246,11 @@ type GoalSnapshot struct {
 	MaxRounds         int                     `json:"maxRounds"`
 	MaxDurationMin    int                     `json:"maxDurationMin,omitempty"`
 	MaxCostUSD        float64                 `json:"maxCostUSD,omitempty"`
+	MaxTokens         int                     `json:"maxTokens,omitempty"`
 	ElapsedSec        int                     `json:"elapsedSec,omitempty"`
 	StartedAt         *time.Time              `json:"startedAt,omitempty"`
 	InitialCostUSD    float64                 `json:"initialCostUSD,omitempty"`
+	InitialTokens     int                     `json:"initialTokens,omitempty"`
 	VerifyCommands    []string                `json:"verifyCommands,omitempty"`
 	Criteria          []GoalCriterionSnapshot `json:"criteria,omitempty"`
 	VerifierStatus    string                  `json:"verifierStatus,omitempty"`
@@ -268,6 +286,7 @@ type TeamTaskSnapshot struct {
 type TeamworkSnapshot struct {
 	Active            bool               `json:"active"`
 	Paused            bool               `json:"paused,omitempty"`
+	VictoryConfirmed  bool               `json:"victoryConfirmed,omitempty"`
 	OriginalObjective string             `json:"originalObjective,omitempty"`
 	Objective         string             `json:"objective,omitempty"`
 	OrchestratorID    string             `json:"orchestratorId,omitempty"`
@@ -323,10 +342,12 @@ type StepSnapshot struct {
 
 // WorkflowSnapshot aggregates the live state of all built-in microPi workflows for a session.
 type WorkflowSnapshot struct {
-	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork" | "swarm"
+	ActiveMode    string            `json:"activeMode,omitempty"` // "" | "grill" | "plan" | "goal" | "teamwork" | "swarm" | "hydra" | "autoresearch"
 	DeepReasoning bool              `json:"deepReasoning"`
 	DeepPhase     string            `json:"deepPhase,omitempty"`
 	GrillTopic    string            `json:"grillTopic,omitempty"`
+	HydraTopic    string            `json:"hydraTopic,omitempty"`
+	HydraPeers    int               `json:"hydraPeers,omitempty"`
 	Steps         []StepSnapshot    `json:"steps,omitempty"`
 	Plan          *PlanSnapshot     `json:"plan,omitempty"`
 	Goal          *GoalSnapshot     `json:"goal,omitempty"`

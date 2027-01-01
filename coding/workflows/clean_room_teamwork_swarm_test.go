@@ -3,7 +3,9 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,31 +130,47 @@ func TestTeamworkGateLedgerUnanimousThreeRoleGate(t *testing.T) {
 	}
 }
 
-// µPi: guards parseVictoryAuditVerdict against false positives (Blocker 3, M3).
-func TestParseVictoryAuditVerdict(t *testing.T) {
-	cases := []struct {
-		text string
-		want bool
-	}{
-		{"All checks pass.\nVERDICT: VICTORY CONFIRMED", true},
-		{"All checks pass.\nVERDICT: **VICTORY CONFIRMED**", true},
-		{"All checks pass.\n**VERDICT:** VICTORY CONFIRMED.", true},
-		{"Hygiene clean.\n- VERDICT: CLEAN — all checks green", true},
-		{"Hygiene clean.\nVERDICT: CLEAN", true},
-		{"Found 2 blockers.\nVERDICT: FAIL", false},
-		{"VERDICT: REJECT — tree is not CLEAN", false},
-		{"VERDICT: FAIL — VICTORY CONFIRMED denied", false},
-		{"VERDICT: NOT VICTORY CONFIRMED", false},
-		{"Cannot approve claimed VERDICT: VICTORY CONFIRMED", false},
-		{"Do not treat as VERDICT: CLEAN", false},
-		{"VERDICT: CLEANUP NEEDED", false},
-		{"VERDICT: VICTORY CONFIRMED\nVERDICT: INCOMPLETE", false},
-		{"No verdict line at all.", false},
+// µPi: guards team_victory_audit against a text verdict (Blocker 3, M3): an auditor that writes
+// "VERDICT: VICTORY CONFIRMED" in prose without calling the verdict tool is asked again for the
+// call and, still not making it, records no verdict, so /teamwork stays active.
+func TestTeamVictoryAuditRejectsTextVerdict(t *testing.T) {
+	var judgeCalls int
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		judgeCalls++
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "All checks pass.\nVERDICT: VICTORY CONFIRMED"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap:  coding.TeamworkSnapshot{Active: true, Objective: "Ship clean-room workflows"},
+		gates: &TeamworkGateLedger{},
 	}
-	for _, tc := range cases {
-		if got, _ := parseVictoryAuditVerdict(tc.text); got != tc.want {
-			t.Errorf("parseVictoryAuditVerdict(%q) = %v, want %v", tc.text, got, tc.want)
-		}
+	ctrl.writeOriginalRequestLocked("Ship clean-room workflows")
+	ctrl.mu.Unlock()
+
+	res, err := ctrl.makeTeamVictoryAuditTool().Execute(ctx, "va-text", json.RawMessage(`{"summary":"All milestones green"}`), nil)
+	if err != nil {
+		t.Fatalf("team_victory_audit failed: %v", err)
+	}
+	details, _ := res.Details.(map[string]any)
+	if confirmed, _ := details["confirmed"].(bool); confirmed {
+		t.Fatalf("expected confirmed=false for a text-only verdict, got details=%+v", details)
+	}
+	// One turn plus the requests for its verdict: the judge was asked again before the audit failed.
+	if text := toolResultText(res); judgeCalls < 2 || !strings.Contains(text, fmt.Sprintf("(asked again %d time(s))", judgeCalls-1)) {
+		t.Fatalf("judge calls = %d, result %q; want the judge asked again for its verdict before the audit failed", judgeCalls, text)
+	}
+	if v, _ := details["verdict"].(*subagents.Verdict); v != nil {
+		t.Fatalf("expected no recorded verdict, got %+v", v)
+	}
+	if !ctrl.isTeamworkActive() {
+		t.Fatal("expected /teamwork to stay active when the auditor records no verdict")
+	}
+	reportPath, _ := details["reportPath"].(string)
+	if raw, err := os.ReadFile(reportPath); err != nil || !strings.Contains(string(raw), "Verdict: none recorded") {
+		t.Fatalf("unexpected VICTORY_AUDIT.md (%v): %s", err, string(raw))
 	}
 }
 
@@ -221,7 +239,7 @@ func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 	if p != 1 || r != 1 || d != 1 || f != 0 {
 		t.Fatalf("counts = (%d,%d,%d,%d), want (1,1,1,0)", p, r, d, f)
 	}
-	if ctxMsg := ctrl.swarmContextMessage(); !strings.Contains(ctxMsg, "FAN-OUT / FAN-IN") || !strings.Contains(ctxMsg, "total=3 pending=1 running=1 done=1 failed=0") {
+	if ctxMsg := ctrl.swarmContextMessage(); !strings.Contains(ctxMsg, "SELF-MANAGING AGENT TEAM") || !strings.Contains(ctxMsg, "total=3 pending=1 running=1 done=1 failed=0") {
 		t.Fatalf("unexpected swarmContextMessage:\n%s", ctxMsg)
 	}
 
@@ -254,8 +272,11 @@ func TestSwarmLifecycleBoardAndSynthesis(t *testing.T) {
 // B2 (second-wave dispatch after Wave 1 drain does not wedge scheduler), and B3 (active swarm replacement).
 func TestSwarmErrorRetryBackoffAndSecondWave(t *testing.T) {
 	speccov.SatisfiesLeanClaim(t, "SW-RETRY-NO-DUPLICATE:19d6c5e2450a")
-	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
-		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly\nVERDICT: PASS"}}
+	sess, _ := newWorkflowTestSession(t, func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		if promptContains(req, "Perform an independent scoped audit of this /swarm run") {
+			return verdictTurn("v-pass", "pass", "Both waves cover the Original Objective.")
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker completed cleanly"}}
 	}, newFakeAskUI(), nil)
 	ctx := sessionTestCtx(sess)
 	ctrl := forSession(sess, nil)
@@ -352,10 +373,11 @@ func TestSwarmErrorRetryBackoffAndSecondWave(t *testing.T) {
 	}
 }
 
-// µPi: guards team_victory_audit OneShot auditor execution and VICTORY_AUDIT.md persistence (Blocker 6).
+// µPi: guards team_victory_audit OneShot auditor execution: a pass verdict recorded through the verdict tool
+// confirms victory and is written to VICTORY_AUDIT.md (Blocker 6).
 func TestTeamVictoryAuditOneShotAndReport(t *testing.T) {
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
-		return []ai.AssistantContentBlock{ai.TextContent{Text: "Phase A-C verified.\nVERDICT: VICTORY CONFIRMED"}}
+		return verdictTurn("v-pass", "pass", "Phase A-C verified.")
 	}, newFakeAskUI(), nil)
 	ctx := sessionTestCtx(sess)
 	ctrl := forSession(sess, nil)
@@ -380,7 +402,7 @@ func TestTeamVictoryAuditOneShotAndReport(t *testing.T) {
 	if reportPath == "" {
 		t.Fatal("expected non-empty VICTORY_AUDIT.md reportPath")
 	}
-	if raw, err := os.ReadFile(reportPath); err != nil || !strings.Contains(string(raw), "VICTORY CONFIRMED") {
+	if raw, err := os.ReadFile(reportPath); err != nil || !strings.Contains(string(raw), "Verdict: pass") {
 		t.Fatalf("unexpected VICTORY_AUDIT.md (%v): %s", err, string(raw))
 	}
 }
@@ -429,7 +451,6 @@ func TestPlanAllowsReadOnlyDefineSubagent(t *testing.T) {
 	ctrl := forSession(sess, nil)
 
 	ctrl.startPlan("Design auth refactor")
-	ctrl.setDeepMode(true, false)
 
 	if blocked, reason := ctrl.checkPlanToolCall("define_subagent", map[string]any{
 		"name":          "security-reader",
@@ -614,12 +635,13 @@ func TestSharedAgentBoardTeamworkAndSwarm(t *testing.T) {
 	}
 }
 
-// µPi: guards /swarm hardening — swarm_collect rejects failed units and rejects synthesis when auditor returns FAIL.
+// µPi: guards /swarm hardening — swarm_collect rejects failed units and rejects synthesis when the auditor
+// records a fail verdict.
 func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
 	speccov.SatisfiesLeanClaim(t, "SW-FAILED-UNITS-BLOCK-COLLECT:efd521f61b5d")
 	speccov.SatisfiesLeanClaim(t, "SW-AUDITOR-BEFORE-SYNTH:ba68c6724f38")
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
-		return []ai.AssistantContentBlock{ai.TextContent{Text: "Missing test coverage for edge case.\nVERDICT: FAIL"}}
+		return verdictTurn("v-fail", "fail", "Missing test coverage for edge case.")
 	}, newFakeAskUI(), nil)
 	ctx := sessionTestCtx(sess)
 	ctrl := forSession(sess, nil)
@@ -653,6 +675,9 @@ func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
 	if passed, _ := details["passed"].(bool); passed {
 		t.Fatalf("expected passed=false on auditor FAIL, got %+v", details)
 	}
+	if v, _ := details["verdict"].(*subagents.Verdict); !v.Failed() {
+		t.Fatalf("expected the auditor's fail verdict in the result, got %+v", details)
+	}
 	if !ctrl.isSwarmActive() {
 		t.Fatal("swarm must remain active when independent auditor rejects synthesis")
 	}
@@ -662,7 +687,7 @@ func TestSwarmCollectHardeningFailedUnitsAndAuditorGate(t *testing.T) {
 func TestTeamworkOpenTasksVictoryGuardAndIdleNudge(t *testing.T) {
 	speccov.SatisfiesLeanClaim(t, "TW-DEPENDENCY-SAFE-DONE:0f5f882588bb")
 	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
-		return []ai.AssistantContentBlock{ai.TextContent{Text: "VERDICT: VICTORY CONFIRMED"}}
+		return verdictTurn("v-pass", "pass", "All requirements verified.")
 	}, newFakeAskUI(), nil)
 	ctx := sessionTestCtx(sess)
 	ctrl := forSession(sess, nil)
@@ -928,5 +953,155 @@ func TestBugLedgerWatchdogRestartCapAndMergeSkipVerifyGate(t *testing.T) {
 	}
 	if ledger.HasPassedGate("M2") {
 		t.Fatal("passed M1 gate must not satisfy M2")
+	}
+}
+
+// µPi: guards normalizeGateIteration against uint32 narrowing (1<<32 wrapping to 0 -> 1)
+// and ensures renderGateStatusMarkdown normalizes iterations consistently.
+func TestTeamworkGateNormalizeIterationNoNarrowing(t *testing.T) {
+	if got := normalizeGateIteration(0); got != 1 {
+		t.Fatalf("normalizeGateIteration(0) = %d, want 1", got)
+	}
+	if got := normalizeGateIteration(-3); got != 1 {
+		t.Fatalf("normalizeGateIteration(-3) = %d, want 1", got)
+	}
+	const huge = 1 << 32
+	if got := normalizeGateIteration(huge); got != huge {
+		t.Fatalf("normalizeGateIteration(1<<32) = %d, want %d", got, huge)
+	}
+
+	ledger := &TeamworkGateLedger{
+		Verdicts: []TeamworkGateVerdict{
+			{Milestone: "M1", Iteration: 1, Role: "reviewer", Verdict: "APPROVE"},
+			{Milestone: "M1", Iteration: huge, Role: "challenger", Verdict: "REJECT", Summary: "huge iter"},
+			{Milestone: "M1", Iteration: huge, Role: "auditor", Verdict: "CLEAN"},
+		},
+	}
+	if eval := ledger.EvaluateMilestoneGate("M1", 1); eval.VerdictCount != 1 {
+		t.Fatalf("iter 1 verdict count = %d, want 1 (huge iter must not collide with iter 1)", eval.VerdictCount)
+	}
+	md := renderGateStatusMarkdown(ledger)
+	if !strings.Contains(md, fmt.Sprintf("## M1 — Iteration %d (FAIL)", huge)) {
+		t.Fatalf("renderGateStatusMarkdown missing huge iteration section:\n%s", md)
+	}
+	if !strings.Contains(md, "## M1 — Iteration 1 (FAIL)") {
+		t.Fatalf("renderGateStatusMarkdown missing iteration 1 section:\n%s", md)
+	}
+}
+
+// µPi: guards team_merge_worktree against bypassing depsSatisfied when marking task_id done.
+func TestTeamworkMergeWorktreeEnforcesDepsSatisfied(t *testing.T) {
+	sess, _ := newWorkflowTestSession(t, func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "ok"}}
+	}, newFakeAskUI(), nil)
+	gitInit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = sess.CWD()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, out, err)
+		}
+	}
+	gitInit("init")
+	gitInit("config", "user.name", "test")
+	gitInit("config", "user.email", "test@local")
+	if err := os.WriteFile(filepath.Join(sess.CWD(), "README.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInit("add", "README.md")
+	gitInit("commit", "-m", "init")
+
+	ctrl := forSession(sess, nil)
+	ctrl.mu.Lock()
+	ctrl.activeMode = "teamwork"
+	ctrl.teamwork = &teamworkState{
+		snap: coding.TeamworkSnapshot{
+			Active: true,
+			Tasks: []coding.TeamTaskSnapshot{
+				{ID: "T1", Title: "prereq", Status: "in_progress"},
+				{ID: "T2", Title: "dependent", Status: "review", DependsOn: []string{"T1"}},
+			},
+		},
+		gates: &TeamworkGateLedger{Verdicts: []TeamworkGateVerdict{
+			{Milestone: "M1", Iteration: 1, Role: "reviewer", Verdict: "APPROVE"},
+			{Milestone: "M1", Iteration: 1, Role: "challenger", Verdict: "APPROVE"},
+			{Milestone: "M1", Iteration: 1, Role: "auditor", Verdict: "CLEAN"},
+		}},
+	}
+	ctrl.mu.Unlock()
+
+	mgr := subagents.ForSession(sess)
+	resSub, err := mgr.Invoke(context.Background(), subagents.InvokeSpec{
+		TypeName:     "implementer",
+		Role:         "WT Worker",
+		Prompt:       "noop",
+		Workspace:    "worktree",
+		KeepWorktree: true,
+		SilentParent: true,
+	})
+	if err != nil {
+		t.Fatalf("failed to invoke worktree worker: %v", err)
+	}
+	defer mgr.Kill(resSub.ID)
+	defer subagents.RemoveWorktree(context.Background(), sess.CWD(), resSub.WorktreePath, resSub.WorktreeBranch)
+
+	mergeTool := ctrl.makeTeamMergeWorktreeTool("orch-1")
+	_, mErr := mergeTool.Execute(context.Background(), "m-dep", json.RawMessage(`{"subagent_id":"`+resSub.ID+`","task_id":"T2","milestone":"M1","skip_verify":true}`), nil)
+	if mErr == nil || !strings.Contains(mErr.Error(), "dependencies are unfinished") {
+		t.Fatalf("expected unfinished dependency error from team_merge_worktree, got %v", mErr)
+	}
+	if status := ctrl.Snapshot().Teamwork.Tasks[1].Status; status != "review" {
+		t.Fatalf("T2 status = %q after blocked merge, want review", status)
+	}
+
+	// Atomic markTaskDoneIfDepsSatisfied also refuses if deps are unfinished and leaves task in review.
+	if err := ctrl.markTaskDoneIfDepsSatisfied("T2", "merged"); err == nil {
+		t.Fatal("expected markTaskDoneIfDepsSatisfied to fail while T1 is in_progress")
+	}
+	if status := ctrl.Snapshot().Teamwork.Tasks[1].Status; status != "review" {
+		t.Fatalf("T2 status = %q, want review", status)
+	}
+	ctrl.updateTaskStatus("T1", "done", "finished")
+	if err := ctrl.markTaskDoneIfDepsSatisfied("T2", "merged"); err != nil {
+		t.Fatalf("expected markTaskDoneIfDepsSatisfied to succeed once T1 is done: %v", err)
+	}
+	if status := ctrl.Snapshot().Teamwork.Tasks[1].Status; status != "done" {
+		t.Fatalf("T2 status = %q, want done", status)
+	}
+}
+
+// µPi: guards that when all SilentParent /swarm workers finish, swarmTick wakes the root
+// coordinator automatically via a TriggerTurn steer message (since BackgroundJobs().SendMessage("swarm", root, ...)
+// has no registered "swarm" job and does not trigger JobReporter).
+func TestSwarmWaveDrainWakesCoordinator(t *testing.T) {
+	rootWoke := make(chan struct{}, 1)
+	sess, _ := newWorkflowTestSession(t, func(req ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		if promptContains(req, "[Automatic µPi message: swarm wave complete]") {
+			select {
+			case rootWoke <- struct{}{}:
+			default:
+			}
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "wave complete acknowledged"}}
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "worker unit finished"}}
+	}, newFakeAskUI(), nil)
+	ctx := sessionTestCtx(sess)
+	ctrl := forSession(sess, nil)
+	ctrl.startSwarm("Verify wave drain wakes root coordinator")
+
+	dispatchTool := swarmDispatchTool(nil)
+	if _, err := dispatchTool.Execute(ctx, "d1", json.RawMessage(`{"units":[{"id":"U1","title":"single unit","prompt":"do unit work"}]}`), nil); err != nil {
+		t.Fatalf("swarm_dispatch failed: %v", err)
+	}
+
+	select {
+	case <-rootWoke:
+		// Stop swarm promptly so onSwarmBeforeSettle does not loop nudges on the mock provider.
+		ctrl.stopSwarm("")
+	case <-time.After(5 * time.Second):
+		ctrl.mu.Lock()
+		units := ctrl.swarm.board.Units
+		ctrl.mu.Unlock()
+		t.Fatalf("timed out waiting for root coordinator wakeup after swarm wave drained; units=%+v", units)
 	}
 }

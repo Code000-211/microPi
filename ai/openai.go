@@ -1689,7 +1689,9 @@ func (p *openAIProvider) Stream(ctx context.Context, transcript TranscriptContex
 			if reasoningOn {
 				// Z.ai clears prior-turn reasoning_content by default; Pi opts out.
 				req.Thinking = oaiThinkingToggle{Type: "enabled", ClearThinking: new(false)}
-			} else {
+			} else if _, emit := offEffort(); emit {
+				// Suppress thinking:{disabled} when thinkingLevelMap.off is explicitly
+				// null (e.g. zai-coding glm-5.3/glm-5.4 reject it with code 1210).
 				req.Thinking = oaiThinkingToggle{Type: "disabled"}
 			}
 			if reasoningOn && supportsRE {
@@ -1928,7 +1930,8 @@ func (p *openAIProvider) streamResponse(ctx context.Context, request *http.Reque
 		if resp.StatusCode != http.StatusOK {
 			body, _ := readWebText(resp.Body)
 			noteFailureResponse(ctx, resp)
-			return openAIHTTPError(resp.StatusCode, body)
+			// µPi: a Z.AI key without a Coding Plan behind it gets the reason appended (ai/zai_coding.go).
+			return explainZaiPlanRefusal(openAIHTTPError(resp.StatusCode, body), request.URL.Host, body)
 		}
 		if err := observeProviderResponse(ctx, opts, resp, &Model{ID: p.cfg.Model, ProviderMeta: ProviderMetadata{ProviderID: p.cfg.ProviderID, API: APIOpenAICompletions}}); err != nil {
 			return err

@@ -111,9 +111,10 @@ func (t *LsTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolMode
 
 // µPi: lsPrepareAliases normalizes common LLM directory/path aliases before validation.
 var lsPrepareAliases = map[string]string{
-	"file_path": "path",
-	"dir":       "path",
-	"directory": "path",
+	"file_path":     "path",
+	"absolute_path": "path",
+	"dir":           "path",
+	"directory":     "path",
 }
 
 // PrepareArguments implements agent.ArgumentPreparer, normalizing common ls aliases before validation.
@@ -150,7 +151,7 @@ func (t *LsTool) FileLockAccess(ctx context.Context, rawParams json.RawMessage) 
 // Execute mirrors upstream ls.ts execute.
 func (t *LsTool) Execute(ctx context.Context, _ string, rawParams json.RawMessage, _ agent.ToolUpdateCallback) (agent.AgentToolResult, error) {
 	var p lsParams
-	if err := json.Unmarshal(rawParams, &p); err != nil {
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, lsPrepareAliases), &p); err != nil {
 		return agent.AgentToolResult{}, fmt.Errorf("ls: invalid params: %w", err)
 	}
 	if ctx.Err() != nil {

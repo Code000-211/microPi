@@ -100,15 +100,17 @@ func (t *GrepTool) ExecutionMode() agent.ToolExecutionMode { return agent.ToolMo
 // µPi: grepPrepareAliases normalizes Claude/Qwen grep flags plus common LLM path/pattern
 // aliases before schema validation so stringified numbers/booleans are coerced automatically.
 var grepPrepareAliases = map[string]string{
-	"-i":         "ignoreCase",
-	"-C":         "context",
-	"head_limit": "limit",
-	"include":    "glob",
-	"file_path":  "path",
-	"dir":        "path",
-	"directory":  "path",
-	"regex":      "pattern",
-	"query":      "pattern",
+	"-i":            "ignoreCase",
+	"ignore_case":   "ignoreCase",
+	"-C":            "context",
+	"head_limit":    "limit",
+	"include":       "glob",
+	"file_path":     "path",
+	"absolute_path": "path",
+	"dir":           "path",
+	"directory":     "path",
+	"regex":         "pattern",
+	"query":         "pattern",
 }
 
 // PrepareArguments implements agent.ArgumentPreparer, normalizing common grep aliases before validation.
@@ -169,7 +171,7 @@ func (t *GrepTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 		return t.executeRipgrep(ctx, rawParams)
 	}
 	var p grepParams
-	if err := json.Unmarshal(NormalizeToolArguments(rawParams, GrepAliases), &p); err != nil {
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, grepPrepareAliases), &p); err != nil {
 		return agent.AgentToolResult{}, fmt.Errorf("grep: invalid params: %w", err)
 	}
 	if ctx.Err() != nil {
@@ -285,7 +287,7 @@ func (t *GrepTool) Execute(ctx context.Context, _ string, rawParams json.RawMess
 // surface rg's stderr on failure, then apply byte truncation and upstream's notices.
 func (t *GrepTool) executeRipgrep(ctx context.Context, rawParams json.RawMessage) (agent.AgentToolResult, error) {
 	var p grepParams
-	if err := json.Unmarshal(rawParams, &p); err != nil {
+	if err := json.Unmarshal(NormalizeToolArguments(rawParams, grepPrepareAliases), &p); err != nil {
 		return agent.AgentToolResult{}, fmt.Errorf("grep: invalid params: %w", err)
 	}
 	if ctx.Err() != nil {

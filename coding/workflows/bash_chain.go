@@ -132,21 +132,67 @@ func evalBashChainGuard(guard *bashChainGuard, prev bashChainReceipt) (ok bool, 
 }
 
 // checkBashChainReadOnly validates that every command (and on_fail command) in a bash_chain call is safe read-only.
+// Matches steps, command, and on_fail with strings.EqualFold to align with Go json.Unmarshal Unicode case folding.
+// Fails closed on missing/malformed/duplicate keys, empty command, or non-string command/on_fail.
 func checkBashChainReadOnly(input map[string]any) (block bool, reason string) {
-	rawSteps, ok := input["steps"].([]any)
-	if !ok {
-		return false, ""
+	var (
+		stepsCount  int
+		rawStepsVal any
+	)
+	for k, v := range input {
+		if strings.EqualFold(strings.TrimSpace(k), "steps") {
+			stepsCount++
+			rawStepsVal = v
+		}
+	}
+	if stepsCount == 0 {
+		return true, "bash_chain steps could not be validated in read-only mode."
+	}
+	if stepsCount > 1 {
+		return true, "bash_chain has duplicate steps keys in read-only mode."
+	}
+	rawSteps, ok := rawStepsVal.([]any)
+	if !ok || len(rawSteps) == 0 {
+		return true, "bash_chain steps could not be validated in read-only mode."
 	}
 	for _, raw := range rawSteps {
 		m, ok := raw.(map[string]any)
 		if !ok {
-			continue
+			return true, "bash_chain step could not be validated in read-only mode."
 		}
-		if cmd, _ := m["command"].(string); strings.TrimSpace(cmd) != "" && !subagents.IsSafeReadOnlyBash(cmd) {
-			return true, fmt.Sprintf("Mutating bash_chain command %q is blocked in read-only mode.", cmd)
+		var (
+			cmdCount    int
+			cmdVal      any
+			onFailCount int
+		)
+		for k, v := range m {
+			trimmed := strings.TrimSpace(k)
+			switch {
+			case strings.EqualFold(trimmed, "command"):
+				cmdCount++
+				cmdVal = v
+				cmd, ok := v.(string)
+				if !ok || strings.TrimSpace(cmd) == "" || !subagents.IsSafeReadOnlyBash(cmd) {
+					return true, fmt.Sprintf("Mutating or invalid bash_chain command %q is blocked in read-only mode.", fmt.Sprint(v))
+				}
+			case strings.EqualFold(trimmed, "on_fail"):
+				onFailCount++
+				if v != nil {
+					onFail, ok := v.(string)
+					if !ok || (strings.TrimSpace(onFail) != "" && !subagents.IsSafeReadOnlyBash(onFail)) {
+						return true, fmt.Sprintf("Mutating or invalid bash_chain on_fail command %q is blocked in read-only mode.", fmt.Sprint(v))
+					}
+				}
+			}
 		}
-		if onFail, _ := m["on_fail"].(string); strings.TrimSpace(onFail) != "" && !subagents.IsSafeReadOnlyBash(onFail) {
-			return true, fmt.Sprintf("Mutating bash_chain on_fail command %q is blocked in read-only mode.", onFail)
+		if cmdCount == 0 || cmdVal == nil {
+			return true, "bash_chain step command is missing in read-only mode."
+		}
+		if cmdCount > 1 {
+			return true, "bash_chain step has duplicate command keys in read-only mode."
+		}
+		if onFailCount > 1 {
+			return true, "bash_chain step has duplicate on_fail keys in read-only mode."
 		}
 	}
 	return false, ""
@@ -392,20 +438,14 @@ func (c *Controller) makeBashChainTool() extension.ToolDefinition {
 }
 
 func bashChainRootTool(pi extension.API) extension.ToolDefinition {
-	return extension.ToolDefinition{
-		Name:          "bash_chain",
-		Label:         "bash_chain",
-		Description:   "Run a guarded chain of sequential shell commands (e.g. build -> test -> lint) through the native bash executor without extra LLM turns between passing steps.",
-		PromptSnippet: "Run a guarded multi-step bash chain (e.g. build -> test -> lint) in one turn.",
-		Parameters:    (&Controller{}).makeBashChainTool().Parameters,
-		ExecutionMode: "sequential",
-		DefaultActive: new(false),
-		Execute: func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-			ctrl, err := controllerFromCtx(ctx, pi)
-			if err != nil {
-				return extension.AgentToolResult{}, err
-			}
-			return ctrl.makeBashChainTool().Execute(ctx, id, args, upd)
-		},
+	def := (&Controller{}).makeBashChainTool()
+	def.DefaultActive = new(false)
+	def.Execute = func(ctx context.Context, id string, args json.RawMessage, upd extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		ctrl, err := controllerFromCtx(ctx, pi)
+		if err != nil {
+			return extension.AgentToolResult{}, err
+		}
+		return ctrl.makeBashChainTool().Execute(ctx, id, args, upd)
 	}
+	return def
 }

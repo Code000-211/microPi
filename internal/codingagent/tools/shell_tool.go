@@ -91,35 +91,48 @@ type PowerShellSpawnContext = BashSpawnContext
 // PowerShellSpawnHook is upstream's PowerShellSpawnHook, an alias of BashSpawnHook (powershell.ts:25).
 type PowerShellSpawnHook = BashSpawnHook
 
-// bashBackgroundGuideline is microPi's second bash prompt guideline (bashToolSystemPromptContribution): from
-// deepseek-harness and oh-my-pi. In Pi's sessions, 97 `sleep` calls waited 3.2 h for other commands.
-const bashBackgroundGuideline = "Commands still running after two minutes continue in the background and report when they end: do other work meanwhile, never sleep or poll."
+// bashBackgroundGuideline formats the dynamic backgrounding guideline when auto-backgrounding is active.
+func formatBashBackgroundGuideline(seconds float64) string {
+	return "Commands still running after " + jsNumber(seconds) + " s continue in the background and report when they end: do other work meanwhile, never sleep or poll."
+}
 
 // shellToolSchema mirrors createShellToolDefinition's name, description, parameters, guidelines, and constrained
 // sampling request. µPi: the description names the kept head (microPi's BASH_HEAD_LINES) and, where commands go on in
 // the background (autoBackgroundSeconds > 0 with background jobs), after how long.
 func shellToolSchema(name, shellName string, guidelines []string, autoBackgroundSeconds float64, borrow bool) ai.ToolSchema {
-	return shellToolSchemaWithTTY(name, shellName, guidelines, autoBackgroundSeconds, false, borrow)
+	return shellToolSchemaWithOptions(name, shellName, guidelines, autoBackgroundSeconds, true, false, "", borrow)
 }
 
-func shellToolSchemaWithTTY(name, shellName string, guidelines []string, autoBackgroundSeconds float64, allowTTY, borrow bool) ai.ToolSchema {
+func shellToolSchemaWithOptions(name, shellName string, guidelines []string, autoBackgroundSeconds float64, supportsBackground, allowTTY bool, descriptionExtra string, borrow bool) ai.ToolSchema {
 	description := "Execute a " + shellName + " command in the current working directory. Returns stdout and stderr; long output keeps its first " +
-		strconv.Itoa(shellHeadLines) + " lines and its end, the full output is saved to a file. Optional timeout in seconds."
+		strconv.Itoa(shellHeadLines) + " lines and its end, the full output is saved to a file. Optional timeout in seconds." + descriptionExtra
 	if autoBackgroundSeconds > 0 {
 		description += " Commands running over " + jsNumber(autoBackgroundSeconds) + " s continue in the background and report their end."
 	}
-	paramsJSON := `{"type":"object","required":["command"],"properties":{
+	var paramsJSON string
+	timeoutCap := ""
+	if autoBackgroundSeconds > 0 {
+		timeoutCap = " (capped at " + jsNumber(autoBackgroundSeconds) + "s)"
+	}
+	switch {
+	case !supportsBackground:
+		paramsJSON = `{"type":"object","required":["command"],"properties":{
 		"command":{"type":"string","description":"Shell command to execute"},
-		"timeout":{"type":"number","description":"Seconds to wait for the command (optional, no default). Where background jobs are, a command still running then goes on in the background and reports its end; otherwise it is ended"},
-		"background":{"type":"boolean","description":"Start in the background at once; a message reports its end"}
+		"timeout":{"type":"number","description":"Seconds to wait before terminating the command (optional, no default)"}
 	}}`
-	if allowTTY {
+	case allowTTY:
 		// µPi: expose optional tty parameter only when PTYManager is wired on this tool.
 		paramsJSON = `{"type":"object","required":["command"],"properties":{
 		"command":{"type":"string","description":"Shell command to execute"},
-		"timeout":{"type":"number","description":"Seconds to wait for the command (optional, no default). Where background jobs are, a command still running then goes on in the background and reports its end; otherwise it is ended"},
-		"background":{"type":"boolean","description":"Start in the background at once; a message reports its end"},
-		"tty":{"type":"boolean","description":"Run in an interactive pseudo-terminal (PTY) for REPLs, prompts, or interactive CLIs; interact via write_stdin"}
+		"timeout":{"type":"number","description":"Seconds to wait (optional, no default). When background jobs are enabled and background=false, reaching timeout` + timeoutCap + ` moves the command to the background with no kill timeout; with background=true, timeout kills it; with tty=true, timeout sets the initial yield wait (capped at 30s)"},
+		"background":{"type":"boolean","description":"Start in the background at once (ignored when tty=true); a message reports its end"},
+		"tty":{"type":"boolean","description":"Run in an interactive pseudo-terminal (PTY) for REPLs, prompts, or interactive CLIs; ignores background and uses timeout as the initial yield wait (capped at 30s). Interact via write_stdin"}
+	}}`
+	default:
+		paramsJSON = `{"type":"object","required":["command"],"properties":{
+		"command":{"type":"string","description":"Shell command to execute"},
+		"timeout":{"type":"number","description":"Seconds to wait (optional, no default). When background jobs are enabled and background=false, reaching timeout` + timeoutCap + ` moves the command to the background with no kill timeout; with background=true, timeout kills it"},
+		"background":{"type":"boolean","description":"Start in the background at once; a message reports its end"}
 	}}`
 	}
 	return toolSchemaWithParameters(ai.ToolSchema{
@@ -376,11 +389,82 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		// µPi: the deleted-cwd fallback note prefixes every result of this call, including errors.
 		defer func() { toolResult = prefixShellNote(toolResult, cwdNote) }()
 	}
+	tty := p.TTY != nil && *p.TTY
 	background := p.Background != nil && *p.Background
 	command := p.Command
-	writes, refusal := refuseOrWatch(command, cfg, background)
+	writes, refusal := refuseOrWatch(command, cfg, background && !tty)
 	if refusal != "" {
 		return shellToolError(refusal), nil
+	}
+	// µPi: interactive PTY mode (bash tty: true) must run before leadingSleep interception so
+	// commands like `bash(command: "sleep 5 && ...", tty: true)` execute inside the PTY.
+	if tty {
+		if cfg.pty == nil || !PTYEnabled() {
+			return shellToolError("Interactive tty mode is not enabled in this session."), nil
+		}
+		if !cfg.local {
+			return shellToolError("Interactive tty mode is not supported for remote commands."), nil
+		}
+		fullCommand := command
+		if cfg.commandPrefix != "" {
+			fullCommand = cfg.commandPrefix + "\n" + command
+		}
+		spawn := BashSpawnContext{Command: fullCommand, CWD: effectiveCWD, Env: sessionEnvironment(ctx, cfg.exposeSessionEnvironment, cfg.binDir)}
+		if agent.StartedEarly(ctx) && !hasEnvKey(spawn.Env, "GIT_OPTIONAL_LOCKS") {
+			spawn.Env = append(spawn.Env, "GIT_OPTIONAL_LOCKS=0")
+		}
+		if cfg.spawnHook != nil {
+			spawn = cfg.spawnHook(spawn)
+		}
+		fullCommand, effectiveCWD = spawn.Command, spawn.CWD
+		var shell ShellConfig
+		if cfg.resolveShell != nil {
+			shell, err = cfg.resolveShell()
+		} else {
+			shell, err = defaultShellConfig()
+		}
+		if err != nil {
+			return shellToolError(err.Error()), nil
+		}
+		initialYield := defaultPTYInitialYield
+		if p.Timeout != nil {
+			d, has, tErr := resolveTimeoutMs(p.Timeout)
+			if tErr != nil {
+				return shellToolError(tErr.Error()), nil
+			}
+			if has {
+				var dNs uint64
+				if d > 0 {
+					dNs = uint64(d)
+				}
+				initialYield = time.Duration(clampPositiveDuration(dNs, uint64(defaultPTYInitialYield), uint64(maxPTYYield)))
+			}
+		}
+		ptyRes, ptyErr := cfg.pty.Start(ctx, shell, fullCommand, effectiveCWD, spawn.Env, initialYield)
+		if ptyErr != nil {
+			return shellToolError(ptyErr.Error()), nil
+		}
+		if ptyRes.Exited {
+			if cfg.local && effectiveCWD != "" && !IsReadOnlyCommand(fullCommand) {
+				InvalidateSearchCache(effectiveCWD)
+			}
+			text := capPTYOutput(ptyRes.Output)
+			if text == "" {
+				text = "(no output)"
+			}
+			if ptyRes.ExitCode != 0 {
+				return agent.AgentToolResult{
+					Content: []ai.ToolResultMessageContent{ai.TextContent{Text: appendShellStatus(text, fmt.Sprintf("Command exited with code %d", ptyRes.ExitCode))}},
+					Details: map[string]any{"exit_code": ptyRes.ExitCode},
+					IsError: true,
+				}, nil
+			}
+			return agent.AgentToolResult{
+				Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}},
+				Details: map[string]any{"exit_code": 0},
+			}, nil
+		}
+		return formatPTYStepResult(ptyRes), nil
 	}
 	// A command that sleeps a while before looking at a job's progress: the tool sleeps for it, and stops when a job
 	// ends. Only after the refusals above: a command refused after its sleep lost the sleep.
@@ -413,57 +497,6 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		spawn = cfg.spawnHook(spawn)
 	}
 	fullCommand, effectiveCWD = spawn.Command, spawn.CWD
-
-	// µPi: interactive PTY mode (bash tty: true) allocates a real pseudo-terminal and registers the session for write_stdin.
-	if p.TTY != nil && *p.TTY {
-		if cfg.pty == nil || !PTYEnabled() {
-			return shellToolError("Interactive tty mode is not enabled in this session."), nil
-		}
-		if !cfg.local {
-			return shellToolError("Interactive tty mode is not supported for remote commands."), nil
-		}
-		var shell ShellConfig
-		if cfg.resolveShell != nil {
-			shell, err = cfg.resolveShell()
-		} else {
-			shell, err = defaultShellConfig()
-		}
-		if err != nil {
-			return shellToolError(err.Error()), nil
-		}
-		initialYield := defaultPTYInitialYield
-		if p.Timeout != nil {
-			d, has, tErr := resolveTimeoutMs(p.Timeout)
-			if tErr != nil {
-				return shellToolError(tErr.Error()), nil
-			}
-			if has {
-				initialYield = min(d, maxPTYYield)
-			}
-		}
-		ptyRes, ptyErr := cfg.pty.Start(ctx, shell, fullCommand, effectiveCWD, spawn.Env, initialYield)
-		if ptyErr != nil {
-			return shellToolError(ptyErr.Error()), nil
-		}
-		if ptyRes.Exited {
-			text := ptyRes.Output
-			if text == "" {
-				text = "(no output)"
-			}
-			if ptyRes.ExitCode != 0 {
-				return agent.AgentToolResult{
-					Content: []ai.ToolResultMessageContent{ai.TextContent{Text: appendShellStatus(text, fmt.Sprintf("Command exited with code %d", ptyRes.ExitCode))}},
-					Details: map[string]any{"exit_code": ptyRes.ExitCode},
-					IsError: true,
-				}, nil
-			}
-			return agent.AgentToolResult{
-				Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}},
-				Details: map[string]any{"exit_code": 0},
-			}, nil
-		}
-		return formatPTYStepResult(ptyRes), nil
-	}
 	output := newShellOutputAccumulator(cfg.tempFilePrefix)
 	updates := startShellUpdates(ctx, output, onUpdate)
 	var acceptingOutput atomic.Bool
@@ -557,7 +590,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 			if newCWD != cfg.shellState.InitialCWD() || cwdChanged {
 				if len(res.Content) > 0 {
 					if tc, ok := res.Content[0].(ai.TextContent); ok {
-						tc.Text += "\n[Current working directory: " + newCWD + "]"
+						tc.Text += "\n[Current working directory: " + newCWD + " (foreground bash only; read/edit/write/search use the session root)]"
 						res.Content[0] = tc
 					}
 				}
@@ -567,6 +600,9 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	}
 
 	startedAt := time.Now()
+	if _, _, tErr := resolveTimeoutMs(p.Timeout); tErr != nil {
+		return shellToolError(tErr.Error()), nil
+	}
 	after, backgroundable := backgroundAfter(cfg.backgroundJobs, background, p.Timeout, cfg.autoBackgroundSeconds)
 	if !backgroundable {
 		execCtx := ctx
@@ -577,22 +613,30 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		return finish(result, stateDump, err, startedAt)
 	}
 
-	// The command's own abort: the tool call's, until the command goes to the background.
-	commandCtx, abortCommand := context.WithCancel(context.Background())
-	if cfg.backgroundJobs != nil && p.Timeout == nil && cfg.local {
-		// µPi: cap post-exit stdio wait at 1s (MICROPI_POST_EXIT_GRACE_MS) when no explicit timeout is set.
-		commandCtx, graceState = withPostExitGrace(commandCtx, postExitMaxGrace())
-	}
 	// A command the call starts in the background keeps its timeout; another one goes there at it.
 	execTimeout := p.Timeout
 	if !background {
 		execTimeout = nil
 	}
+	// The command's own abort: the tool call's, until the command goes to the background.
+	commandCtx, abortCommand := context.WithCancel(context.Background())
+	if cfg.backgroundJobs != nil && execTimeout == nil && cfg.local {
+		// µPi: cap post-exit stdio wait at 1s (MICROPI_POST_EXIT_GRACE_MS) when no explicit timeout is set.
+		commandCtx, graceState = withPostExitGrace(commandCtx, postExitMaxGrace())
+	}
 	doneCh := make(chan shellExecDone, 1)
-	// The command goes to the background only once its process exists: it has to be known to end it.
+	// Give local/fast operations a chance to report their PID via OnSpawn before backgrounding,
+	// while never leaving custom/subprocess operations without a timer if OnSpawn is omitted.
 	spawned := make(chan struct{})
 	var spawnOnce sync.Once
 	var pid atomic.Int64
+	var spawnedJobID atomic.Value // stores string
+	setSpawnedJobID := func(id string) {
+		spawnedJobID.Store(id)
+		if latePID := int(pid.Load()); latePID > 0 && cfg.backgroundJobs != nil {
+			cfg.backgroundJobs.SetPID(id, latePID)
+		}
+	}
 	go func() {
 		result, stateDump, err := execCmd(commandCtx, BashOperationsExecOptions{
 			OnData:  onData,
@@ -600,6 +644,9 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 			Env:     spawn.Env,
 			OnSpawn: func(processID int) {
 				pid.Store(int64(processID))
+				if id, ok := spawnedJobID.Load().(string); ok && id != "" && cfg.backgroundJobs != nil {
+					cfg.backgroundJobs.SetPID(id, processID)
+				}
 				spawnOnce.Do(func() { close(spawned) })
 			},
 		})
@@ -611,7 +658,14 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 	bgCh, unregisterBg := cfg.backgroundJobs.RegisterForeground(cfg.ownerAgentID)
 	defer unregisterBg()
 
-	var timer <-chan time.Time
+	const onSpawnGrace = 250 * time.Millisecond
+	waitDur := time.Duration(after * float64(time.Second))
+	if background && waitDur <= 0 {
+		waitDur = onSpawnGrace
+	}
+	t := time.NewTimer(waitDur)
+	defer t.Stop()
+	timer := t.C
 	spawnedCh := (<-chan struct{})(spawned)
 	isSpawned := false
 	bgRequested := false
@@ -627,17 +681,15 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 		case <-spawnedCh:
 			spawnedCh = nil
 			isSpawned = true
-			if bgRequested {
+			if background || bgRequested {
 				backgrounded.Store(true)
 				return moveToBackground(moveToBackgroundParams{
 					cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
 					updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
-					background: background, timeout: p.Timeout, after: after, steered: true,
+					background: background, timeout: p.Timeout, after: after, steered: !background && bgRequested,
+					onJobCreated: setSpawnedJobID,
 				}), nil
 			}
-			t := time.NewTimer(time.Duration(after * float64(time.Second)))
-			defer t.Stop()
-			timer = t.C
 		case <-bgCh:
 			bgCh = nil
 			bgRequested = true
@@ -647,6 +699,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 					cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
 					updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
 					background: background, timeout: p.Timeout, after: after, steered: true,
+					onJobCreated: setSpawnedJobID,
 				}), nil
 			}
 		case <-timer:
@@ -655,6 +708,7 @@ func executeShellTool(ctx context.Context, cwd string, cfg shellToolConfig, rawP
 				cfg: cfg, command: command, cwd: effectiveCWD, pid: int(pid.Load()), done: doneCh, output: output,
 				updates: updates, acceptingOutput: &acceptingOutput, startedAt: startedAt, kill: abortCommand,
 				background: background, timeout: p.Timeout, after: after,
+				onJobCreated: setSpawnedJobID,
 			}), nil
 		}
 	}
@@ -682,6 +736,7 @@ type moveToBackgroundParams struct {
 	timeout         *float64
 	after           float64
 	steered         bool
+	onJobCreated    func(id string)
 }
 
 // moveToBackground is microPi's moveToBackground: a command still running at its time to go to the background is kept
@@ -702,13 +757,20 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 		// µPi: a job spawned by a subagent belongs to that agent ('Hardened wait' D1); root sessions keep "".
 		ParentID: p.cfg.ownerAgentID,
 	}, time.Now())
+	if p.onJobCreated != nil {
+		p.onJobCreated(handle.Job.ID)
+	}
 	go func() {
 		done := <-p.done
 		status := jobs.StatusFailed
 		var code *int
+		var endDetails jobs.EndDetails
 		if done.err != nil {
 			if strings.HasPrefix(done.err.Error(), "timeout:") {
 				status = jobs.StatusTimedOut
+				endDetails.KillOrigin = jobs.KillOriginHarnessTimeout
+			} else {
+				endDetails.Error = done.err.Error()
 			}
 		} else if done.result.ExitCode != nil {
 			c := *done.result.ExitCode
@@ -725,7 +787,7 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 		output.Finish()
 		snapshot := output.Snapshot(true)
 		_ = output.CloseTempFile()
-		handle.End(status, code, lastChars(snapshot.Content, backgroundDoneTailChars))
+		handle.EndWithDetails(status, code, lastChars(snapshot.Content, backgroundDoneTailChars), endDetails)
 	}()
 	id := handle.Job.ID
 	stop := ""
@@ -759,8 +821,11 @@ func moveToBackground(p moveToBackgroundParams) agent.AgentToolResult {
 		into = "memory"
 	}
 	// µPi: clear next-step guidance when a command moves to the background.
-	text = appendShellStatus(text, status+" Its output goes "+goesOn+"into "+into+stillEnds+". "+
-		"An automatic message will report when it ends (exit code and output tail). Do not poll with sleep or tail: continue with other work if you do not need its result yet, or call wait only if you are blocked on its result and have nothing else to do.")
+	nextStep := "An automatic message will report when it ends (exit code and output tail). Do not poll with sleep or tail: continue with other work if you do not need its result yet, or call wait only if you are blocked on its result and have nothing else to do."
+	if p.cfg.ownerAgentID != "" {
+		nextStep = "This job belongs to your subagent session. Call wait(on: [" + id + "]) before finishing your turn if you need its result."
+	}
+	text = appendShellStatus(text, status+" Its output goes "+goesOn+"into "+into+stillEnds+". "+nextStep)
 	result := agent.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}}}
 	if details != nil {
 		result.Details = details
@@ -891,6 +956,9 @@ func formatShellOutput(snapshot OutputSnapshot, lastLineBytes int, emptyText str
 	if snapshot.clean && snapshot.FullOutputSHA256 != "" && os.Getenv("MICROPI_TRUNCATE_SHA256") != "0" {
 		shaPrefix = "(full sha256: " + snapshot.FullOutputSHA256[:min(16, len(snapshot.FullOutputSHA256))] + ")\n"
 	}
+	if snapshot.clean {
+		shaPrefix += "Tip: narrow noisy commands (rg/head/tail) or read the saved file selectively.\n"
+	}
 	// µPi: the kept head is named before the tail (microPi bash.ts CallOutput.format).
 	startLine := tr.TotalLines - (tr.OutputLines - snapshot.HeadLines) + 1
 	endLine := tr.TotalLines
@@ -899,16 +967,22 @@ func formatShellOutput(snapshot OutputSnapshot, lastLineBytes int, emptyText str
 		head = fmt.Sprintf("lines 1-%d and ", snapshot.HeadLines)
 		lines = head
 	}
+	fullNote := "Full output: " + snapshot.FullOutputPath
+	if snapshot.FullOutputPath == "" {
+		fullNote = "Full output unavailable"
+	} else if snapshot.TempFileCapped {
+		fullNote += fmt.Sprintf(" (capped at %s)", FormatSize(maxTempFileBytes))
+	}
 	switch {
 	case tr.LastLinePartial:
-		text += fmt.Sprintf("\n\n%s[Showing %sthe last %s of line %d (line is %s). Full output: %s]",
-			shaPrefix, head, FormatSize(tr.OutputBytes), endLine, FormatSize(lastLineBytes), snapshot.FullOutputPath)
+		text += fmt.Sprintf("\n\n%s[Showing %sthe last %s of line %d (line is %s). %s]",
+			shaPrefix, head, FormatSize(tr.OutputBytes), endLine, FormatSize(lastLineBytes), fullNote)
 	case tr.TruncatedBy == "lines":
-		text += fmt.Sprintf("\n\n%s[Showing %s%d-%d of %d. Full output: %s]",
-			shaPrefix, lines, startLine, endLine, tr.TotalLines, snapshot.FullOutputPath)
+		text += fmt.Sprintf("\n\n%s[Showing %s%d-%d of %d. %s]",
+			shaPrefix, lines, startLine, endLine, tr.TotalLines, fullNote)
 	default:
-		text += fmt.Sprintf("\n\n%s[Showing %s%d-%d of %d (%s limit). Full output: %s]",
-			shaPrefix, lines, startLine, endLine, tr.TotalLines, FormatSize(tr.MaxBytes), snapshot.FullOutputPath)
+		text += fmt.Sprintf("\n\n%s[Showing %s%d-%d of %d (%s limit). %s]",
+			shaPrefix, lines, startLine, endLine, tr.TotalLines, FormatSize(tr.MaxBytes), fullNote)
 	}
 	shareTruncatedContent(details.Truncation, text)
 	return text, details

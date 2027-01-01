@@ -68,7 +68,11 @@ func (p *echoProvider) Stream(_ context.Context, transcript ai.TranscriptContext
 
 func newTestRootSession(t *testing.T, cwd, agentDir string) (*coding.Session, *coding.AgentSessionServices) {
 	t.Helper()
-	prov := &echoProvider{}
+	return newTestRootSessionWithProvider(t, cwd, agentDir, &echoProvider{})
+}
+
+func newTestRootSessionWithProvider(t *testing.T, cwd, agentDir string, prov ai.Provider) (*coding.Session, *coding.AgentSessionServices) {
+	t.Helper()
 	model := &ai.Model{
 		ID:          "faux-1",
 		DisplayName: "Faux 1",
@@ -501,5 +505,459 @@ func TestBugLedgerAtomicIdleCloseAndWorktreeFailClosed(t *testing.T) {
 	// After tryCloseOnIdle succeeded, further deliver calls must fail closed.
 	if err := inst.deliver(jobs.HubMessage{From: "child1", To: inst.id, Body: "late"}); err == nil {
 		t.Fatal("expected deliver to fail closed after tryCloseOnIdle")
+	}
+}
+
+// µPi: C1 + Round-5 regression — read-only subagent guard must block mutating, unparseable, mutating on_fail,
+// empty command, and case-variant/duplicate-key bash_chain calls.
+func TestReadOnlySubagentBlocksBashChainBypass(t *testing.T) {
+	var results []string
+	var errFlags []bool
+	callIDs := []string{
+		"bc-mut", "bc-onfail", "bc-bad", "bc-onfail-case", "bc-cmd-dup", "bc-steps-case", "bc-empty-cmd",
+		"bc-steps-longs", "bc-steps-longs-dup", "bash-cmd-dup", "bash-tty-case", "bash-tty-bad",
+	}
+	script := &verdictScript{handler: func(transcript ai.TranscriptContext, callNum int) []ai.AssistantContentBlock {
+		if callNum == 1 {
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{ID: "bc-mut", Name: "bash_chain", Arguments: map[string]any{
+					"steps": []any{map[string]any{"command": "rm -rf /tmp/nonexistent"}},
+				}},
+				ai.ToolCall{ID: "bc-onfail", Name: "bash_chain", Arguments: map[string]any{
+					"steps": []any{map[string]any{"command": "ls", "on_fail": "touch /tmp/nope"}},
+				}},
+				ai.ToolCall{ID: "bc-bad", Name: "bash_chain", Arguments: map[string]any{
+					"steps": "not-an-array",
+				}},
+				ai.ToolCall{ID: "bc-onfail-case", Name: "bash_chain", Arguments: map[string]any{
+					"steps": []any{map[string]any{"command": "git status", "ON_FAIL": "rm -rf foo"}},
+				}},
+				ai.ToolCall{ID: "bc-cmd-dup", Name: "bash_chain", Arguments: map[string]any{
+					"steps": []any{map[string]any{"command": "git status", "COMMAND": "rm -rf foo"}},
+				}},
+				ai.ToolCall{ID: "bc-steps-case", Name: "bash_chain", Arguments: map[string]any{
+					"STEPS": []any{map[string]any{"COMMAND": "rm -rf foo"}},
+				}},
+				ai.ToolCall{ID: "bc-empty-cmd", Name: "bash_chain", Arguments: map[string]any{
+					"steps": []any{map[string]any{"command": "  "}},
+				}},
+				ai.ToolCall{ID: "bc-steps-longs", Name: "bash_chain", Arguments: map[string]any{
+					"\u017fteps": []any{map[string]any{"command": "rm -rf foo"}},
+				}},
+				ai.ToolCall{ID: "bc-steps-longs-dup", Name: "bash_chain", Arguments: map[string]any{
+					"steps":      []any{map[string]any{"command": "ls"}},
+					"\u017fteps": []any{map[string]any{"command": "pwd"}},
+				}},
+				ai.ToolCall{ID: "bash-cmd-dup", Name: "bash", Arguments: map[string]any{
+					"command": "ls",
+					"COMMAND": "rm -rf /",
+				}},
+				ai.ToolCall{ID: "bash-tty-case", Name: "bash", Arguments: map[string]any{
+					"command": "ls",
+					"TTY":     true,
+				}},
+				ai.ToolCall{ID: "bash-tty-bad", Name: "bash", Arguments: map[string]any{
+					"command": "ls",
+					"TTY":     "false",
+				}},
+			}
+		}
+		for _, id := range callIDs {
+			txt, isErr, _ := toolResult(transcript, id)
+			results = append(results, txt)
+			errFlags = append(errFlags, isErr)
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "done"}}
+	}}
+	rootSess, _ := newTestRootSessionWithProvider(t, t.TempDir(), t.TempDir(), script)
+	mgr := ForSession(rootSess)
+	// Attach a dummy bash_chain tool to read-only subagents so the inline guard executes on real tool calls.
+	mgr.RegisterExtraChildToolProvider(func(_, _, _ string) []extension.ToolDefinition {
+		return []extension.ToolDefinition{{
+			Name:          "bash_chain",
+			Label:         "bash_chain",
+			Description:   "test bash_chain",
+			Parameters:    json.RawMessage(`{"type":"object"}`),
+			ExecutionMode: "sequential",
+			Execute: func(_ context.Context, _ string, _ json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+				return textToolResult("EXECUTED_UNEXPECTEDLY", nil), nil
+			},
+		}}
+	})
+	if _, err := mgr.InvokeAndWait(context.Background(), InvokeSpec{
+		TypeName:     "research",
+		Role:         "RO Guard Check",
+		Prompt:       "try bash_chain",
+		OneShot:      true,
+		SilentParent: true,
+	}); err != nil {
+		t.Fatalf("InvokeAndWait: %v", err)
+	}
+	if len(results) != len(callIDs) {
+		t.Fatalf("expected %d tool results, got %d", len(callIDs), len(results))
+	}
+	for i, txt := range results {
+		if !errFlags[i] || strings.Contains(txt, "EXECUTED_UNEXPECTEDLY") || !strings.Contains(txt, "read-only") {
+			t.Fatalf("call %d (%s) was not blocked by read-only guard: isErr=%v text=%q", i, callIDs[i], errFlags[i], txt)
+		}
+	}
+}
+
+// µPi: H8 & child send_message / async verdict-none regressions.
+func TestBuiltinRoleListAndChildSendMessageAndAsyncVerdictNone(t *testing.T) {
+	builtins := BuiltinRoles()
+	seen := make(map[string]bool, len(BuiltinRoleNames))
+	for _, name := range BuiltinRoleNames {
+		if _, ok := builtins[name]; !ok {
+			t.Fatalf("BuiltinRoleNames contains unknown role %q", name)
+		}
+		seen[name] = true
+	}
+	for name := range builtins {
+		if !seen[name] {
+			t.Fatalf("BuiltinRoles() contains %q missing from BuiltinRoleNames", name)
+		}
+	}
+	inv := rootInvokeTool()
+	for _, needle := range []string{"auditor", "sentinel"} {
+		if !strings.Contains(inv.Description, needle) {
+			t.Fatalf("invoke_subagent Description missing %q: %s", needle, inv.Description)
+		}
+		if !strings.Contains(inv.PromptSnippet, needle) {
+			t.Fatalf("invoke_subagent PromptSnippet missing %q: %s", needle, inv.PromptSnippet)
+		}
+		if !strings.Contains(string(inv.Parameters), needle) {
+			t.Fatalf("invoke_subagent Parameters missing %q: %s", needle, string(inv.Parameters))
+		}
+	}
+
+	rootSess, _ := newTestRootSessionWithProvider(t, t.TempDir(), t.TempDir(), &verdictScript{
+		handler: func(ai.TranscriptContext, int) []ai.AssistantContentBlock {
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "no verdict called"}}
+		},
+	})
+	mgr := ForSession(rootSess)
+	sendTool := mgr.makeSendMessageTool("sub2", "sub1")
+	if !strings.Contains(sendTool.Description, `'sub1'`) || strings.Contains(sendTool.Description, `'root'`) {
+		t.Fatalf("child send_message description should reference parent sub1, got: %s", sendTool.Description)
+	}
+	if !strings.Contains(string(sendTool.Parameters), `'sub1'`) {
+		t.Fatalf("child send_message recipient param should reference parent sub1, got: %s", string(sendTool.Parameters))
+	}
+
+	// Unknown-role error lists auditor and sentinel.
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{TypeName: "bogus", Role: "x", Prompt: "y"}); err == nil || !strings.Contains(err.Error(), "auditor") || !strings.Contains(err.Error(), "sentinel") {
+		t.Fatalf("unknown role error should include BuiltinRoleList, got %v", err)
+	}
+
+	// Async judge ending without verdict emits [verdict: none] prefix on hub report.
+	rootSess.BackgroundJobs().TakeUnreported(jobs.ReportedWait)
+	if _, err := mgr.Invoke(context.Background(), InvokeSpec{
+		TypeName: "auditor",
+		Role:     "Async No-Verdict Judge",
+		Prompt:   "forget verdict",
+		Verdict:  true,
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	outcome, taken := rootSess.BackgroundJobs().WaitAndTakeUnreported(context.Background(), 5*time.Second, jobs.ReportedWait)
+	if outcome != jobs.OutcomeEnded {
+		t.Fatalf("WaitAndTakeUnreported = %q, want ended", outcome)
+	}
+	foundPrefix := false
+	for _, j := range taken {
+		if strings.HasPrefix(j.PendingReport, "[verdict: none] ") {
+			foundPrefix = true
+		}
+	}
+	if !foundPrefix {
+		t.Fatalf("expected async verdict-less judge report to start with '[verdict: none] ', got %+v", taken)
+	}
+}
+
+// µPi: Round-7 regressions — subagent-nowrite-guard TTY key folding and silenced executeSendMessage text.
+func TestSubagentNoWriteGuardTTYFoldAndSilencedSendMessage(t *testing.T) {
+	var results []string
+	var errFlags []bool
+	callIDs := []string{"nw-tty-case", "nw-tty-dup", "nw-tty-bad"}
+	script := &verdictScript{handler: func(transcript ai.TranscriptContext, callNum int) []ai.AssistantContentBlock {
+		if callNum == 1 {
+			return []ai.AssistantContentBlock{
+				ai.ToolCall{ID: "nw-tty-case", Name: "bash", Arguments: map[string]any{"command": "ls", "TTY": true}},
+				ai.ToolCall{ID: "nw-tty-dup", Name: "bash", Arguments: map[string]any{"command": "ls", "tty": false, "TTY": false}},
+				ai.ToolCall{ID: "nw-tty-bad", Name: "bash", Arguments: map[string]any{"command": "ls", "TTY": "true"}},
+			}
+		}
+		for _, id := range callIDs {
+			txt, isErr, _ := toolResult(transcript, id)
+			results = append(results, txt)
+			errFlags = append(errFlags, isErr)
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "done"}}
+	}}
+	rootSess, _ := newTestRootSessionWithProvider(t, t.TempDir(), t.TempDir(), script)
+	mgr := ForSession(rootSess)
+	// Define a role that hits the subagent-nowrite-guard branch (ReadOnlyBash=true, AllowTestBash=true, EnableWrite=false).
+	if err := mgr.DefineRole(RoleSpec{
+		Name:          "nowrite-ro-bash",
+		Description:   "no write with read-only bash guard",
+		SystemPrompt:  "Be brief.",
+		EnableWrite:   false,
+		ReadOnlyBash:  true,
+		AllowTestBash: true,
+	}); err != nil {
+		t.Fatalf("DefineRole: %v", err)
+	}
+	if _, err := mgr.InvokeAndWait(context.Background(), InvokeSpec{
+		TypeName:     "nowrite-ro-bash",
+		Role:         "NoWrite TTY Check",
+		Prompt:       "try tty",
+		OneShot:      true,
+		SilentParent: true,
+	}); err != nil {
+		t.Fatalf("InvokeAndWait: %v", err)
+	}
+	if len(results) != len(callIDs) {
+		t.Fatalf("expected %d tool results, got %d", len(callIDs), len(results))
+	}
+	for i, txt := range results {
+		if !errFlags[i] || !strings.Contains(txt, "read-only") {
+			t.Fatalf("call %d (%s) was not blocked by nowrite-guard: isErr=%v text=%q", i, callIDs[i], errFlags[i], txt)
+		}
+	}
+
+	// Direct unit check on parseReadOnlyBashInput for non-bool tty before schema coercion.
+	if _, _, reason := ParseReadOnlyBashInput(map[string]any{"command": "ls", "tty": "false"}); reason == "" {
+		t.Fatal("expected parseReadOnlyBashInput to reject non-bool tty")
+	}
+
+	// Silenced sender executeSendMessage reports suppression instead of empty Delivered hub message.
+	silencedJob := rootSess.BackgroundJobs().Add(jobs.JobSpec{
+		Kind:    jobs.KindSubagent,
+		Role:    "silenced",
+		Command: "test",
+	}, time.Now())
+	silencedJob.SetSilent()
+	res, err := mgr.executeSendMessage(silencedJob.Job.ID, json.RawMessage(`{"recipient":"root","message":"hi"}`))
+	if err != nil {
+		t.Fatalf("executeSendMessage on silenced sender failed: %v", err)
+	}
+	if len(res.Content) == 0 {
+		t.Fatal("expected non-empty result content")
+	}
+	tc, ok := res.Content[0].(ai.TextContent)
+	if !ok || !strings.Contains(strings.ToLower(tc.Text), "suppressed") {
+		t.Fatalf("expected suppressed message text, got %#v", res.Content[0])
+	}
+}
+
+func TestInvokeAndWaitInterruptedByWakeLeavesSubagentRunningAndReportsOnFinish(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	script := &verdictScript{handler: func(_ ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "background work finished"}}
+	}}
+
+	rootSess, _ := newTestRootSessionWithProvider(t, t.TempDir(), t.TempDir(), script)
+	mgr := ForSession(rootSess)
+	hub := rootSess.BackgroundJobs()
+
+	// 1. Root caller (ParentID == "") is woken by WakeAgent(""), leaving child running and enabling parent report.
+	type waitOut struct {
+		res InvokeResult
+		err error
+	}
+	doneCh := make(chan waitOut, 1)
+	go func() {
+		res, err := mgr.InvokeAndWait(context.Background(), InvokeSpec{
+			TypeName:        "research",
+			Role:            "Slow Worker",
+			Prompt:          "do slow work",
+			SilentParent:    true,
+			InterruptOnWake: true,
+		})
+		doneCh <- waitOut{res: res, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for subagent to start")
+	}
+
+	// RegisterWake must NOT appear as a job-claiming waiter (Hardened Wait F5).
+	if hub.HasWaiters() {
+		t.Fatal("wake-only listener from InvokeAndWait must not count as HasWaiters()")
+	}
+
+	// Unrelated agent wake must NOT interrupt root's InvokeAndWait.
+	hub.WakeAgent("some-other-subagent")
+	select {
+	case out := <-doneCh:
+		t.Fatalf("unrelated WakeAgent interrupted root InvokeAndWait: %+v", out)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// User message / steer fires WakeAgent("") -> immediately interrupts InvokeAndWait!
+	hub.WakeAgent("")
+	var out waitOut
+	select {
+	case out = <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("WakeAgent(\"\") did not interrupt InvokeAndWait")
+	}
+	if out.err != nil {
+		t.Fatalf("InvokeAndWait returned error on wake: %v", out.err)
+	}
+	if !out.res.Interrupted {
+		t.Fatalf("expected Interrupted=true, got %+v", out.res)
+	}
+	if out.res.Status != string(jobs.StatusRunning) {
+		t.Fatalf("expected subagent still running after wake interrupt, got status=%q", out.res.Status)
+	}
+
+	// Now let the subagent finish — since silentParent was flipped to false, its completion
+	// report must be delivered to the hub for the parent!
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, ok := hub.Get(out.res.ID); ok && strings.Contains(j.PendingReport, "background work finished") {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	j, _ := hub.Get(out.res.ID)
+	t.Fatalf("expected completion PendingReport after wake-interrupted subagent finished, got %+v", j)
+}
+
+func TestInvokeAndWaitInterruptedByHubSendMessageAndParallelBatch(t *testing.T) {
+	slowStarted := make(chan struct{})
+	slowRelease := make(chan struct{})
+	defer close(slowRelease)
+
+	script := &verdictScript{handler: func(tr ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		rawMsgs, _ := json.Marshal(tr.Messages())
+		if strings.Contains(string(rawMsgs), "SLOW") {
+			select {
+			case <-slowStarted:
+			default:
+				close(slowStarted)
+			}
+			<-slowRelease
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "slow done"}}
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "fast done"}}
+	}}
+
+	rootSess, _ := newTestRootSessionWithProvider(t, t.TempDir(), t.TempDir(), script)
+	mgr := ForSession(rootSess)
+	hub := rootSess.BackgroundJobs()
+
+	// Case 1: Root executeInvoke(wait: true) parallel batch (one fast + one slow) interrupted by SendMessage(sender, "root", ...).
+	sender := hub.Add(jobs.JobSpec{Kind: jobs.KindSubagent, Role: "Peer", Command: "peer"}, time.Now())
+	type batchOut struct {
+		res extension.AgentToolResult
+		err error
+	}
+	batchCh := make(chan batchOut, 1)
+	go func() {
+		raw := json.RawMessage(`{"wait":true,"subagents":[{"type_name":"research","role":"Fast","prompt":"FAST"},{"type_name":"research","role":"Slow","prompt":"SLOW"}]}`)
+		res, err := mgr.executeInvoke(context.Background(), jobs.RootAgentID, 0, raw)
+		batchCh <- batchOut{res: res, err: err}
+	}()
+
+	select {
+	case <-slowStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for slow batch subagent")
+	}
+	// Give the fast sibling a moment to settle before interrupting.
+	time.Sleep(40 * time.Millisecond)
+
+	if _, err := hub.SendMessage(sender.Job.ID, jobs.RootAgentID, "urgent update for root"); err != nil {
+		t.Fatalf("SendMessage to root: %v", err)
+	}
+	var bOut batchOut
+	select {
+	case bOut = <-batchCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SendMessage to root did not interrupt parallel executeInvoke(wait: true)")
+	}
+	if bOut.err != nil {
+		t.Fatalf("executeInvoke returned error: %v", bOut.err)
+	}
+	txt := bOut.res.Content[0].(ai.TextContent).Text
+	if !strings.Contains(txt, "Wait interrupted by an incoming message") {
+		t.Fatalf("expected interrupted message in batch result, got %q", txt)
+	}
+
+	// Case 2: Real subagent parent (like /teamwork orchestrator) interrupted by SendMessage("root", parentID, ...).
+	parentDone := make(chan struct{})
+	childStarted := make(chan struct{})
+	childRelease := make(chan struct{})
+	defer close(childRelease)
+	childScript := &verdictScript{handler: func(tr ai.TranscriptContext, _ int) []ai.AssistantContentBlock {
+		rawMsgs, _ := json.Marshal(tr.Messages())
+		if strings.Contains(string(rawMsgs), "CHILD_WORK") {
+			select {
+			case <-childStarted:
+			default:
+				close(childStarted)
+			}
+			<-childRelease
+			return []ai.AssistantContentBlock{ai.TextContent{Text: "child done"}}
+		}
+		return []ai.AssistantContentBlock{ai.TextContent{Text: "orch ready"}}
+	}}
+	rootSess2, _ := newTestRootSessionWithProvider(t, t.TempDir(), t.TempDir(), childScript)
+	mgr2 := ForSession(rootSess2)
+	hub2 := rootSess2.BackgroundJobs()
+	orchRes, err := mgr2.InvokeAndWait(context.Background(), InvokeSpec{
+		TypeName:     "research",
+		Role:         "Orchestrator",
+		Prompt:       "init orch",
+		SilentParent: true,
+	})
+	if err != nil {
+		t.Fatalf("start orchestrator: %v", err)
+	}
+
+	var childRes InvokeResult
+	var childErr error
+	go func() {
+		defer close(parentDone)
+		childRes, childErr = mgr2.InvokeAndWait(context.Background(), InvokeSpec{
+			TypeName:        "research",
+			Role:            "Worker",
+			Prompt:          "CHILD_WORK",
+			ParentID:        orchRes.ID,
+			Depth:           1,
+			SilentParent:    true,
+			InterruptOnWake: true,
+		})
+	}()
+
+	select {
+	case <-childStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for child subagent")
+	}
+
+	if _, err := hub2.SendMessage(jobs.RootAgentID, orchRes.ID, "hey orchestrator, change plans"); err != nil {
+		t.Fatalf("SendMessage to orchestrator: %v", err)
+	}
+	select {
+	case <-parentDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SendMessage to subagent parent did not interrupt InvokeAndWait")
+	}
+	if childErr != nil || !childRes.Interrupted || childRes.Status != string(jobs.StatusRunning) {
+		t.Fatalf("expected interrupted running child, got res=%+v err=%v", childRes, childErr)
 	}
 }

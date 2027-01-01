@@ -118,18 +118,17 @@ func (t *EditTool) BorrowedSchema() ai.ToolSchema { return t.schema(true) }
 func (t *EditTool) schema(borrow bool) ai.ToolSchema {
 	return toolSchemaWithParameters(ai.ToolSchema{
 		Name:                "edit",
-		Description:         "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. A command that tests the edit can follow it in the same response: the calls run in order.",
+		Description:         "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file (merge nearby changes; avoid large unchanged blocks).",
 		ConstrainedSampling: strictToolSampling(),
 		PromptGuidelines: []string{
-			"Use edit for targeted changes. Batch changes to one file in a single call.",
-			"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+			"Use edit for targeted changes; batch same-file edits in one call.",
 		},
 	}, `{"type":"object","required":["path","edits"],"properties":{
 		"path":{"type":"string","description":"Path to the file to edit (relative or absolute)"},
-		"edits":{"type":"array","items":{"type":"object","required":["oldText","newText"],"properties":{
-			"oldText":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},
-			"newText":{"type":"string","description":"Replacement text for this targeted edit."}
-		}},"description":"One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."}
+		"edits":{"type":"array","minItems":1,"items":{"type":"object","required":["oldText","newText"],"properties":{
+			"oldText":{"type":"string","description":"Exact original text to replace."},
+			"newText":{"type":"string","description":"Replacement text."}
+		}},"description":"Targeted replacements matched against the original file."}
 	}}`, borrow)
 }
 
@@ -236,14 +235,64 @@ type editArgumentsShape struct {
 	NewText memberShape `json:"newText"`
 }
 
+// jsonKeyHasUnicodeEscape reports whether any JSON object key in raw contains a \u escape sequence.
+// It ignores \u escapes inside JSON string values (such as encoding/json HTML-escaping <, >, & as \u003c).
+func jsonKeyHasUnicodeEscape(raw []byte) bool {
+	if !bytes.Contains(raw, []byte(`\u`)) {
+		return false
+	}
+	for i := 0; i < len(raw); {
+		if raw[i] != '"' {
+			i++
+			continue
+		}
+		i++ // skip opening quote
+		hasEscapeU := false
+		for i < len(raw) {
+			switch raw[i] {
+			case '\\':
+				if i+1 >= len(raw) {
+					return false
+				}
+				if raw[i+1] == 'u' {
+					hasEscapeU = true
+				}
+				i += 2
+			case '"':
+				i++
+				goto afterString
+			default:
+				i++
+			}
+		}
+		return false
+	afterString:
+		if !hasEscapeU {
+			continue
+		}
+		j := i
+		for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\r' || raw[j] == '\n') {
+			j++
+		}
+		if j < len(raw) && raw[j] == ':' {
+			return true
+		}
+	}
+	return false
+}
+
 // prepareEditArgumentsRaw mirrors upstream prepareEditArguments on the raw
 // JSON arguments.
 func prepareEditArgumentsRaw(raw json.RawMessage) json.RawMessage {
-	// Valid arguments with one edits array and no top-level oldText or newText (in any letter case)
-	// and no Claude/Qwen aliases are left as they are without orderedjson copying.
+	// Valid arguments with one edits array and no top-level oldText or newText (in any letter case),
+	// no Claude/Qwen/open-weights aliases, and no \u-escaped keys are left as they are without orderedjson copying.
 	if !bytes.Contains(raw, []byte("file_path")) &&
+		!bytes.Contains(raw, []byte("absolute_path")) &&
 		!bytes.Contains(raw, []byte("old_string")) &&
-		!bytes.Contains(raw, []byte("new_string")) {
+		!bytes.Contains(raw, []byte("new_string")) &&
+		!bytes.Contains(raw, []byte("old_text")) &&
+		!bytes.Contains(raw, []byte("new_text")) &&
+		!jsonKeyHasUnicodeEscape(raw) {
 		var shape editArgumentsShape
 		if json.Unmarshal(raw, &shape) == nil && shape.Edits.seen == 1 && shape.Edits.first == '[' && shape.OldText.seen == 0 && shape.NewText.seen == 0 {
 			return raw
@@ -412,18 +461,30 @@ func editError(message string) agent.AgentToolResult {
 }
 
 func editsMatchExactlyOnce(normalizedContent string, edits []editEntry) bool {
+	if len(edits) == 0 {
+		return false
+	}
+	type span struct{ start, end int }
+	spans := make([]span, 0, len(edits))
 	for _, e := range edits {
 		old := normalizeToLF(e.OldText)
 		if old == "" {
 			return false
 		}
-		first := strings.Index(normalizedContent, old)
-		if first == -1 {
+		idx := strings.Index(normalizedContent, old)
+		if idx < 0 {
 			return false
 		}
-		if strings.Contains(normalizedContent[first+len(old):], old) {
+		if strings.Contains(normalizedContent[idx+1:], old) {
 			return false
 		}
+		cur := span{start: idx, end: idx + len(old)}
+		for _, prev := range spans {
+			if cur.start < prev.end && prev.start < cur.end {
+				return false
+			}
+		}
+		spans = append(spans, cur)
 	}
 	return true
 }
@@ -501,8 +562,21 @@ func (t *EditTool) editLocked(ctx context.Context, cwd, opPath, trackPath string
 			}
 		}
 		if err := t.Tracker.AssertCanModifyExistingFile(trackPath, beforeMtimePtr, &rawContent); err != nil {
-			if errors.Is(err, filetracking.ErrStaleFile) && editsMatchExactlyOnce(normalized, p.Edits) {
-				changedOnDisk = true
+			if errors.Is(err, filetracking.ErrStaleFile) {
+				if editsMatchExactlyOnce(normalized, p.Edits) {
+					changedOnDisk = true
+				} else {
+					msg := err.Error()
+					if _, matchErr := applyEditsToNormalizedContent(normalized, p.Edits, p.Path); matchErr != nil {
+						var notFound *EditNotFoundError
+						if errors.As(matchErr, &notFound) && notFound.EditIndex >= 0 && notFound.EditIndex < len(p.Edits) {
+							if closest := DescribeClosestText(normalized, p.Edits[notFound.EditIndex].OldText); closest != "" {
+								msg += "\n\n" + closest
+							}
+						}
+					}
+					return editError(msg)
+				}
 			} else {
 				return editError(err.Error())
 			}

@@ -3,22 +3,85 @@
 package compaction
 
 import (
+	"os"
+	"strconv"
+	"strings"
+
 	"github.com/MichaelKinsy/PiG/agent"
 	"github.com/MichaelKinsy/PiG/ai"
 )
 
 // µPi: Item 9a — quarter-block hysteresis image eviction (inspired by fx request_image_budget.zig).
-// When total images or serialized request bytes exceed provider limits, drops oldest images in
-// anchored quarter-block steps so the prompt prefix stays KV-cache warm for ~25% of budget
-// between evictions instead of busting the cache on every turn.
+// When total images or serialized request bytes exceed provider limits (or the working-set image
+// budget), drops oldest images in anchored quarter-block steps so the prompt prefix stays KV-cache
+// warm for ~25% of budget between evictions instead of busting the cache on every turn.
 
 const (
-	defaultMaxRequestImages = 100
+	// DefaultMaxWorkingSetImages bounds how many images are re-sent per request in a live session
+	// even when the provider API ceiling is far higher (600–3,600 images), preventing quadratic
+	// vision-token blow-up. Override with MICROPI_MAX_REQUEST_IMAGES.
+	DefaultMaxWorkingSetImages = 8
+
+	defaultMaxRequestImages = DefaultMaxWorkingSetImages
 	defaultMaxRequestBytes  = 30 * 1024 * 1024 // 30 MiB
 	imageNoticeReserveBytes = 320
 
-	evictedImageNotice = "[Image omitted to stay within provider image/size budget; re-read if needed.]"
+	evictedImageNotice = "[Image omitted to stay within image/size budget; re-read or re-attach if needed.]"
 )
+
+// workingSetMaxImages returns the active per-request working-set image cap, honoring a positive
+// MICROPI_MAX_REQUEST_IMAGES env override and otherwise DefaultMaxWorkingSetImages.
+func workingSetMaxImages() int {
+	if raw := strings.TrimSpace(os.Getenv("MICROPI_MAX_REQUEST_IMAGES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return DefaultMaxWorkingSetImages
+}
+
+// quarterBlockSizeU64 returns the quarter-block hysteresis step size (floor(limit/4), floored at 1)
+// without narrowing 64-bit limits to uint32.
+func quarterBlockSizeU64(limit uint64) uint64 {
+	q := limit / 4
+	if q == 0 {
+		return 1
+	}
+	return q
+}
+
+// capWorkingSetImages caps an API image ceiling (0 = unset) to the working-set budget,
+// preserving lower explicit API limits unchanged.
+func capWorkingSetImages(apiMax, workingSetCap uint64) uint64 {
+	if apiMax == 0 || apiMax > workingSetCap {
+		return workingSetCap
+	}
+	return apiMax
+}
+
+// EffectiveImageLimits returns a copy of limits with Images.MaxPerRequest capped to the practical
+// working-set budget (default 8, or MICROPI_MAX_REQUEST_IMAGES) when the API limit is absent or
+// higher. Explicit lower API limits are preserved unchanged. Never mutates limits.
+func EffectiveImageLimits(limits *ai.ModelInputLimits) *ai.ModelInputLimits {
+	capImages := workingSetMaxImages()
+	if limits == nil {
+		return &ai.ModelInputLimits{
+			MaxRequestBytes: defaultMaxRequestBytes,
+			Images:          &ai.ModelImageInputLimits{MaxPerRequest: capImages},
+		}
+	}
+	out := limits.Clone()
+	if out.Images == nil {
+		out.Images = &ai.ModelImageInputLimits{MaxPerRequest: capImages}
+	} else {
+		apiMax := uint64(0)
+		if out.Images.MaxPerRequest > 0 {
+			apiMax = uint64(out.Images.MaxPerRequest)
+		}
+		out.Images.MaxPerRequest = int(capWorkingSetImages(apiMax, uint64(capImages)))
+	}
+	return out
+}
 
 type resolvedImageLimits struct {
 	maxImages       int
@@ -72,8 +135,8 @@ func imageBlockCut(imageSizes []int, baseRequestBytes int, lim resolvedImageLimi
 		return n
 	}
 
-	blockImages := max(1, lim.maxImages/4)
-	blockBytes := max(1, lim.maxRequestBytes/4)
+	blockImages := int(quarterBlockSizeU64(uint64(max(0, lim.maxImages))))
+	blockBytes := int(quarterBlockSizeU64(uint64(max(0, lim.maxRequestBytes))))
 
 	// Walk anchored quarter-blocks from index 0 and stop at the end of the block containing minimal-1.
 	// Never advance past the start of the newest block unless minimal already reached it.
@@ -183,15 +246,30 @@ func estimateLLMMessageNonImageBytes(msg ai.Message) int {
 	return 64
 }
 
-// EvictImagesBlockCutLLM evicts oldest images in quarter-block steps from provider-level LLM messages
-// when image count or estimated request bytes exceed limits. Never mutates input slices or messages.
-// Returns messages unchanged when disabled or within budget.
-func EvictImagesBlockCutLLM(messages []ai.Message, limits *ai.ModelInputLimits) []ai.Message {
-	if !ImageEvictionEnabled() || len(messages) == 0 {
-		return messages
-	}
-	lim := resolveImageLimits(limits)
+// LLMMediaUsage summarizes image count, image payload bytes, and non-image bytes
+// in a provider-level LLM message slice using the same accounting as eviction.
+type LLMMediaUsage struct {
+	ImageCount int
+	ImageBytes int
+	BaseBytes  int
+}
 
+// MeasureLLMMedia counts images, image payload bytes, and non-image request bytes
+// across provider-level LLM messages without mutating them.
+func MeasureLLMMedia(messages []ai.Message) LLMMediaUsage {
+	imageSizes, baseBytes := collectLLMMediaSizes(messages)
+	totalImageBytes := 0
+	for _, sz := range imageSizes {
+		totalImageBytes += sz
+	}
+	return LLMMediaUsage{
+		ImageCount: len(imageSizes),
+		ImageBytes: totalImageBytes,
+		BaseBytes:  baseBytes,
+	}
+}
+
+func collectLLMMediaSizes(messages []ai.Message) ([]int, int) {
 	var imageSizes []int
 	baseBytes := 0
 	for _, msg := range messages {
@@ -251,6 +329,18 @@ func EvictImagesBlockCutLLM(messages []ai.Message, limits *ai.ModelInputLimits) 
 			}
 		}
 	}
+	return imageSizes, baseBytes
+}
+
+// EvictImagesBlockCutLLM evicts oldest images in quarter-block steps from provider-level LLM messages
+// when image count or estimated request bytes exceed limits. Never mutates input slices or messages.
+// Returns messages unchanged when disabled or within budget.
+func EvictImagesBlockCutLLM(messages []ai.Message, limits *ai.ModelInputLimits) []ai.Message {
+	if !ImageEvictionEnabled() || len(messages) == 0 {
+		return messages
+	}
+	lim := resolveImageLimits(limits)
+	imageSizes, baseBytes := collectLLMMediaSizes(messages)
 
 	cut := imageBlockCut(imageSizes, baseBytes, lim)
 	if cut <= 0 {

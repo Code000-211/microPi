@@ -179,6 +179,7 @@ type cliBuild struct {
 	SystemPromptSections ai.OrderedSections
 	SystemPromptOptions  extension.BuildSystemPromptOptions
 	BeforeToolCall       []agent.BeforeToolCallHook
+	MaxTokens            int
 }
 
 func (b *cliBuild) skills() []*codingagent.SkillDef { return b.SkillDefs }
@@ -494,11 +495,6 @@ func (b *cliRuntimeBuilder) buildResources(ctx context.Context, in cliBuildInput
 		}
 	}
 	registrationDiagnostics := flushExtensionHostRegistrations(build.Host, registry)
-	// Pi createAgentSessionServices awaits a local refresh after it flushes extension provider registrations, before model resolution and --list-models (agent-session-services.ts:158-182). The registrations only queued their refresh, and this call yields to it (model-runtime.ts:744-750). Later host registrations start their own refresh.
-	if in.Startup {
-		startupRegistrationRefreshReady.Store(true)
-	}
-	services.ModelRuntime().Refresh(ctx, ai.ModelsRefreshOptions{AllowNetwork: new(false)})
 	if b.mode == appModeInteractive {
 		// Upstream /reload rediscovers extensions even when none loaded at
 		// startup, so interactive mode keeps a reload-capable host.
@@ -551,9 +547,13 @@ func (b *cliRuntimeBuilder) buildResources(ctx context.Context, in cliBuildInput
 	builtinExtensions, builtinErrs, replacementWarnings := loadBuiltins(preTrustInline)
 	builtinErrs = append(inlineErrs, builtinErrs...)
 	// µPi: flush provider registrations queued by built-in/program extensions (e.g. builtin:ollama-cloud)
-	// even when no subprocess host was started, and refresh local availability before --list-models / model selection.
+	// even when no subprocess host was started, and run a single local refresh covering both subprocess
+	// and built-in registrations before --list-models / model selection.
 	if builtinRegDiags := flushExtensionRuntimeRegistrations(build.Runtime, registry); len(builtinRegDiags) > 0 {
 		registrationDiagnostics = append(registrationDiagnostics, builtinRegDiags...)
+	}
+	if in.Startup {
+		startupRegistrationRefreshReady.Store(true)
 	}
 	services.ModelRuntime().Refresh(ctx, ai.ModelsRefreshOptions{AllowNetwork: new(false)})
 	owner := pigletToolOwner(func() []extension.Extension { return build.Extensions })
@@ -656,7 +656,56 @@ func (b *cliRuntimeBuilder) buildSession(ctx context.Context, build *cliBuild, i
 	build.SkipBuiltinTools = skipBuiltinTools
 	build.DefaultToolModifiers = selection.modifiers
 	build.NoTools = selection.noTools
+	maxTokens, maxTokensDiag := resolveMaxTokens(flags)
+	if maxTokens == 0 && !flags.maxTokensSet && os.Getenv("MICROPI_MAX_TOKENS") == "" && services != nil && services.SettingsManager() != nil {
+		maxTokens = services.SettingsManager().GetDefaultMaxTokens()
+	}
+	build.MaxTokens = maxTokens
+	if maxTokensDiag != nil {
+		build.StartupDiagnostics = append(build.StartupDiagnostics, *maxTokensDiag)
+	}
+	if maxCtx, hasMaxCtx, maxCtxDiag := resolveMaxContextTokens(flags); maxCtxDiag != nil {
+		build.StartupDiagnostics = append(build.StartupDiagnostics, *maxCtxDiag)
+	} else if hasMaxCtx && services != nil && services.SettingsManager() != nil {
+		services.SettingsManager().SetRuntimeMaxContextTokens(maxCtx)
+	}
 	return b.loadPromptResources(build, agentToolNames, maps.Clone(build.SourceInfo))
+}
+
+func resolveMaxContextTokens(flags Args) (int, bool, *codingagent.AgentSessionRuntimeDiagnostic) {
+	if flags.maxContextTokensSet {
+		return flags.MaxContextTokens, true, nil
+	}
+	raw := os.Getenv("MICROPI_MAX_CONTEXT_TOKENS")
+	if raw == "" {
+		return 0, false, nil
+	}
+	limit, err := coding.ParseTokenBudget(raw)
+	if err != nil {
+		return 0, false, &codingagent.AgentSessionRuntimeDiagnostic{
+			Type:    "error",
+			Message: fmt.Sprintf("Invalid MICROPI_MAX_CONTEXT_TOKENS value %q: %v. Expected non-negative integer or k/m suffix (e.g. 64k, 128000, 200k; 0 disables cap).", raw, err),
+		}
+	}
+	return limit, true, nil
+}
+
+func resolveMaxTokens(flags Args) (int, *codingagent.AgentSessionRuntimeDiagnostic) {
+	if flags.maxTokensSet {
+		return flags.MaxTokens, nil
+	}
+	raw := os.Getenv("MICROPI_MAX_TOKENS")
+	if raw == "" {
+		return 0, nil
+	}
+	limit, err := coding.ParseTokenBudget(raw)
+	if err != nil {
+		return 0, &codingagent.AgentSessionRuntimeDiagnostic{
+			Type:    "error",
+			Message: fmt.Sprintf("Invalid MICROPI_MAX_TOKENS value %q: %v. Expected non-negative integer or k/m suffix (e.g. 4M, 500k, 4_000_000; 0 disables).", raw, err),
+		}
+	}
+	return limit, nil
 }
 
 // loadPromptResources discovers the build's skills and context files and derives the system prompt from them, as the resource loader and AgentSession._rebuildSystemPrompt do. sourceInfo is the provenance of the resolved resource entries. build.SkillInputs, build.Flags and build.ProjectTrusted select what is read; agentToolNames are the tools the prompt lists.

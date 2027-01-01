@@ -287,6 +287,10 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Stop the selected job in the job hub"
     },
+    "app.jobs.message": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Send a message to the selected subagent in the hub"
+    },
     "app.session.fork": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Fork current session"

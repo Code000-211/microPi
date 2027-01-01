@@ -108,6 +108,113 @@ func GetOsc8LinkAtColumn(line string, column int) (url string, ok bool) {
 	return "", false
 }
 
+var plainURLPattern = lazyregexp.New(`https?://[^\s<>"'` + "`" + `]+`)
+
+// trimPlainURL strips trailing sentence punctuation and unmatched closing brackets from a matched URL.
+func trimPlainURL(raw string) string {
+	for len(raw) > 0 {
+		last := raw[len(raw)-1]
+		switch last {
+		case '.', ',', ';', ':', '!', '?':
+			raw = raw[:len(raw)-1]
+		case ')':
+			if strings.Count(raw, "(") < strings.Count(raw, ")") {
+				raw = raw[:len(raw)-1]
+			} else {
+				return raw
+			}
+		case ']':
+			if strings.Count(raw, "[") < strings.Count(raw, "]") {
+				raw = raw[:len(raw)-1]
+			} else {
+				return raw
+			}
+		case '}':
+			if strings.Count(raw, "{") < strings.Count(raw, "}") {
+				raw = raw[:len(raw)-1]
+			} else {
+				return raw
+			}
+		default:
+			return raw
+		}
+	}
+	return raw
+}
+
+// GetLinkAtColumn returns the OSC 8 hyperlink covering visible column `column`, or—when
+// matchPlainURL is true—a plain http(s):// URL covering that column in the visible text.
+// µPi: restores Ctrl+Click URL opening for plain URLs in tool/bash output under mouse capture.
+func GetLinkAtColumn(line string, column int, matchPlainURL bool) (url string, ok bool) {
+	if u, found := GetOsc8LinkAtColumn(line, column); found {
+		return u, true
+	}
+	if !matchPlainURL || column < 0 {
+		return "", false
+	}
+	var plain strings.Builder
+	type span struct {
+		byteStart int
+		byteEnd   int
+		colStart  int
+		colEnd    int
+	}
+	var spans []span
+	currentCol := 0
+	for i := 0; i < len(line); {
+		if _, n := ExtractAnsiCode(line, i); n > 0 {
+			i += n
+			continue
+		}
+		textEnd := i
+		for textEnd < len(line) {
+			if _, n := ExtractAnsiCode(line, textEnd); n > 0 {
+				break
+			}
+			textEnd++
+		}
+		g := newGraphemeIter(line[i:textEnd])
+		for g.Next() {
+			seg := g.Str()
+			w := normalizeGraphemeWidth(seg, g.Width())
+			if seg == "\t" {
+				w = 3
+			}
+			bs := plain.Len()
+			plain.WriteString(seg)
+			spans = append(spans, span{byteStart: bs, byteEnd: plain.Len(), colStart: currentCol, colEnd: currentCol + w})
+			currentCol += w
+		}
+		i = textEnd
+	}
+	text := plain.String()
+	for _, loc := range plainURLPattern.FindAllStringIndex(text, -1) {
+		trimmed := trimPlainURL(text[loc[0]:loc[1]])
+		if trimmed == "" {
+			continue
+		}
+		matchStart := loc[0]
+		matchEnd := loc[0] + len(trimmed)
+		colStart, colEnd := -1, -1
+		for _, sp := range spans {
+			if sp.byteEnd <= matchStart {
+				continue
+			}
+			if sp.byteStart >= matchEnd {
+				break
+			}
+			if colStart == -1 {
+				colStart = sp.colStart
+			}
+			colEnd = sp.colEnd
+		}
+		if colStart != -1 && column >= colStart && column < colEnd {
+			return trimmed, true
+		}
+	}
+	return "", false
+}
+
 // This file ports the two upstream utils.ts helpers the layout engine needs
 // (extractAnsiCode returning the matched code, and getGraphemeCellRange) plus the
 // shared grapheme-width normalization they and VisibleWidth all require.

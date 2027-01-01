@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -49,9 +50,10 @@ type Options struct {
 // InlineExtension returns the built-in inline extension entry for micropiext.
 func InlineExtension() extension.InlineExtension {
 	return extension.NamedInlineExtension{
-		Name:    ExtensionName,
-		Factory: Register,
-		Builtin: true,
+		Name:        ExtensionName,
+		Factory:     Register,
+		Replaceable: true,
+		Builtin:     true,
 	}
 }
 
@@ -137,14 +139,20 @@ func buildChatModel(id, baseURL string, contextWindow int, reasoning, vision boo
 		input = append(input, "image")
 	}
 	var maxThinking ai.ThinkingLevel
+	var thinkingMap ai.ThinkingLevelMap
 	if reasoning {
 		maxThinking = ai.ThinkingLevelHigh
+		if isDeepSeekV41ID(id) {
+			maxThinking = ai.ThinkingLevelMax
+			thinkingMap = deepSeekV41ThinkingMap()
+		}
 	}
 	return &ai.Model{
-		Type:        ai.ModelTypeChat,
-		ID:          id,
-		DisplayName: id,
-		Input:       input,
+		Type:             ai.ModelTypeChat,
+		ID:               id,
+		DisplayName:      id,
+		ThinkingLevelMap: thinkingMap,
+		Input:            input,
 		Capabilities: ai.ModelCapabilities{
 			MaxThinking:     maxThinking,
 			SupportsImages:  vision,
@@ -156,9 +164,37 @@ func buildChatModel(id, baseURL string, contextWindow int, reasoning, vision boo
 			ProviderID: ProviderID,
 			API:        ai.APIOpenAICompletions,
 			BaseURL:    baseURL,
-			Compat:     ollamaCloudCompat(reasoning),
+			Compat:     ollamaCloudCompat(id, reasoning),
 			Reasoning:  reasoning,
 		},
+	}
+}
+
+func isDeepSeekV4ID(id string) bool {
+	lower := strings.ToLower(id)
+	return strings.Contains(lower, "deepseek-v4") || strings.Contains(lower, "deepseek-v4p")
+}
+
+func isDeepSeekV41ID(id string) bool {
+	lower := strings.ToLower(id)
+	return strings.Contains(lower, "deepseek-v4.1") || strings.Contains(lower, "deepseek-v4p1")
+}
+
+func deepSeekV41ThinkingMap() ai.ThinkingLevelMap {
+	off := "none"
+	low := "low"
+	med := "medium"
+	high := "high"
+	xhigh := "xhigh"
+	maxLvl := "max"
+	return ai.ThinkingLevelMap{
+		ai.ThinkingOff:     &off,
+		ai.ThinkingMinimal: nil,
+		ai.ThinkingLow:     &low,
+		ai.ThinkingMedium:  &med,
+		ai.ThinkingHigh:    &high,
+		ai.ThinkingXHigh:   &xhigh,
+		ai.ThinkingMax:     &maxLvl,
 	}
 }
 
@@ -166,8 +202,8 @@ func buildChatModel(id, baseURL string, contextWindow int, reasoning, vision boo
 // matching Ollama Cloud's /v1/chat/completions surface (no store, no developer
 // role, no strict structured-output schema, max_tokens, reasoning_effort for
 // thinking models).
-func ollamaCloudCompat(reasoning bool) *ai.ModelCompat {
-	return &ai.ModelCompat{
+func ollamaCloudCompat(id string, reasoning bool) *ai.ModelCompat {
+	compat := &ai.ModelCompat{
 		SupportsStore:            new(false),
 		SupportsDeveloperRole:    new(false),
 		SupportsReasoningEffort:  new(reasoning),
@@ -176,6 +212,10 @@ func ollamaCloudCompat(reasoning bool) *ai.ModelCompat {
 		SupportsStrictMode:       new(false),
 		MaxTokensField:           "max_tokens",
 	}
+	if reasoning && isDeepSeekV4ID(id) {
+		compat.RequiresReasoningContentOnAssistantMessages = new(true)
+	}
+	return compat
 }
 
 func apiRootFromBaseURL(baseURL string) string {
@@ -223,6 +263,24 @@ func fetchModels(refresh ai.RefreshModelsContext, defaultBaseURL string, client 
 		return nil, nil
 	}
 
+	fallbacks := make(map[string]*ai.Model, len(defaultBaselineModels))
+	for _, spec := range defaultBaselineModels {
+		fallbacks[spec.id] = buildChatModel(spec.id, baseURL, spec.contextWindow, spec.reasoning, spec.vision)
+	}
+	if refresh.Stored != nil {
+		for _, anyModel := range refresh.Stored.Models {
+			if m, ok := anyModel.(*ai.Model); ok && m != nil && m.ID != "" {
+				if _, exists := fallbacks[m.ID]; exists {
+					continue
+				}
+				cp := *m
+				cp.Input = slices.Clone(m.Input)
+				cp.ProviderMeta.BaseURL = baseURL
+				fallbacks[m.ID] = &cp
+			}
+		}
+	}
+
 	type showResult struct {
 		model *ai.Model
 		keep  bool
@@ -242,8 +300,14 @@ func fetchModels(refresh ai.RefreshModelsContext, defaultBaseURL string, client 
 			}
 			info, err := fetchShowInfo(ctx, client, apiRoot, apiKey, modelName)
 			if err != nil {
-				// Fall back to safe defaults on transient per-model /api/show errors
-				// so a single hiccup does not drop the model from discovery.
+				// Preserve cached/baseline capability metadata on transient per-model
+				// /api/show errors so a single hiccup does not degrade capabilities.
+				if fb, ok := fallbacks[modelName]; ok {
+					cp := *fb
+					cp.Input = slices.Clone(fb.Input)
+					results[idx] = showResult{model: &cp, keep: true}
+					return
+				}
 				results[idx] = showResult{
 					model: buildChatModel(modelName, baseURL, defaultContextWindow, false, false),
 					keep:  true,
@@ -354,19 +418,35 @@ func fetchShowInfo(ctx context.Context, client *http.Client, apiRoot, apiKey, mo
 }
 
 func extractContextLength(modelInfo map[string]any) int {
-	for k, v := range modelInfo {
-		if !strings.HasSuffix(k, ".context_length") && k != "context_length" {
-			continue
-		}
+	parsePositive := func(v any) (int, bool) {
 		switch n := v.(type) {
 		case float64:
-			if n > 0 {
-				return int(n)
+			if n >= 1 && !math.IsInf(n, 0) && !math.IsNaN(n) && n <= float64(math.MaxInt32) {
+				return int(n), true
 			}
 		case int:
 			if n > 0 {
-				return n
+				return n, true
 			}
+		}
+		return 0, false
+	}
+	if v, ok := modelInfo["context_length"]; ok {
+		if n, valid := parsePositive(v); valid {
+			return n
+		}
+	}
+	keys := make([]string, 0, len(modelInfo))
+	for k := range modelInfo {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if !strings.HasSuffix(k, ".context_length") {
+			continue
+		}
+		if n, valid := parsePositive(modelInfo[k]); valid {
+			return n
 		}
 	}
 	return defaultContextWindow

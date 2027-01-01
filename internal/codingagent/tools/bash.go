@@ -20,7 +20,7 @@ import (
 // Ports packages/coding-agent/src/core/tools/bash.ts.
 //
 // Contract (mirrors upstream tools/bash.ts):
-//   - One-shot spawn per call. cwd does NOT persist between calls.
+//   - One-shot spawn per call. cwd does NOT persist between calls unless ShellState is set.
 //   - Resolved command = CommandPrefix + "\n" + command (when prefix set).
 //   - Spawn via getShellConfig: settings shellPath, else /bin/bash, bash on
 //     PATH, then sh (always with -c).
@@ -86,10 +86,17 @@ func (t *BashTool) BorrowedSchema() ai.ToolSchema { return t.schema(true) }
 func (t *BashTool) schema(borrow bool) ai.ToolSchema {
 	var guidelines []string
 	if !t.HideSessionEnvironment {
-		// µPi: microPi's bashToolSystemPromptContribution.guidelines.
-		guidelines = []string{sessionGuideline, bashBackgroundGuideline}
+		guidelines = append(guidelines, sessionGuideline)
 	}
-	return shellToolSchemaWithTTY("bash", "bash", guidelines, t.autoBackgroundSeconds(), t.PTY != nil, borrow)
+	autoBG := t.autoBackgroundSeconds()
+	if autoBG > 0 {
+		guidelines = append(guidelines, formatBashBackgroundGuideline(autoBG))
+	}
+	descriptionExtra := ""
+	if t.ShellState != nil {
+		descriptionExtra = " Working directory and shell state persist across foreground calls. Applies only to foreground bash calls, not read/edit/write/search tools."
+	}
+	return shellToolSchemaWithOptions("bash", "bash", guidelines, autoBG, true, t.PTY != nil, descriptionExtra, borrow)
 }
 
 // autoBackgroundSeconds is after how long a command goes on in the background: 0 without background jobs.
@@ -98,6 +105,17 @@ func (t *BashTool) autoBackgroundSeconds() float64 {
 		return 0
 	}
 	return autoBackgroundSeconds()
+}
+
+// clampPositiveDuration returns fallback when val is 0, else val capped at maxCap when maxCap > 0.
+func clampPositiveDuration(val, fallback, maxCap uint64) uint64 {
+	if val == 0 {
+		return fallback
+	}
+	if maxCap > 0 && val > maxCap {
+		return maxCap
+	}
+	return val
 }
 
 // PrepareArguments implements agent.ArgumentPreparer: Claude Code's run_in_background and Qwen Code's is_background

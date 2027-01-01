@@ -688,6 +688,8 @@ func reportExtensionSDKStageFailure(stderr io.Writer, err error) {
 type MainOptions struct {
 	// ExtensionFactories are the compiled-in extensions an embedding program adds after the built-in ones (main.ts:575). Only the program's own main passes them (docs/specs/extension-factory-trust.md).
 	ExtensionFactories []extension.InlineExtension
+	// MicroPiUI enables µPi's Obsidian & Gold TUIOS Deck interface, default upi-dark theme, and µPi branding.
+	MicroPiUI bool
 }
 
 // processCwd is process.cwd(). It is a variable so that a test can make the working directory fail the way Pi's deleted-cwd.test.ts
@@ -703,6 +705,9 @@ func Main(args []string, options *MainOptions) {
 	procpolicy.Apply()
 	// Upstream's theme.bold, italic, underline, inverse and strikethrough are chalk calls: they draw only when chalk's stdout color level is above zero.
 	tui.SetChalkModifiers(chalkStdoutColor())
+	if options != nil && options.MicroPiUI {
+		tui.SetAppTitle("µPi")
+	}
 	// The pig command serves the test-only test-faux provider under PIG_TEST_FAUX=1; an embedder that leaves the call out does not link it.
 	coding.EnableTestFauxProvider()
 	// Every command of pig may load an extension, whose views the host then builds: a session's host, a renderer of a host without a UI bridge, preview-login, validation.
@@ -1012,14 +1017,20 @@ func Main(args []string, options *MainOptions) {
 	}
 	defer signal.Stop(sigCh)
 	go func() {
-		noteTerminationSignal(<-sigCh)
-		// Give extensions their cleanup event before cancelling: the root
-		// context owns the extension subprocesses, so cancelling it kills the
-		// very processes that would receive session_shutdown. Upstream's
-		// signal-triggered shutdown likewise disposes the runtime first.
-		tools.KillTrackedDetachedChildren()
-		runTerminationShutdownHook()
-		cancel()
+		select {
+		case sig := <-sigCh:
+			noteTerminationSignal(sig)
+			// Give extensions their cleanup event before cancelling: the root
+			// context owns the extension subprocesses, so cancelling it kills the
+			// very processes that would receive session_shutdown. Upstream's
+			// signal-triggered shutdown likewise disposes the runtime first.
+			runTerminationShutdownHook()
+			// Cancel before killing tracked detached children so aborted shell
+			// tools report abort instead of bare exit 137.
+			cancel()
+			tools.KillTrackedDetachedChildren()
+		case <-ctx.Done():
+		}
 	}()
 
 	// A required Piglet environment must own the whole coding-agent process,
@@ -1280,7 +1291,6 @@ func Main(args []string, options *MainOptions) {
 		reportCLIStartupFailure(err)
 		exitProcess(1)
 	}
-	extensionDiagnostics := build.ExtensionDiagnostics
 	// pig additive (D109): extensions written for an older SDK are upgraded here, before piped input is read. When every one of them builds, this process loads the resources again: the Session selection, its fork and name, and the project trust answer stay as they were made.
 	if len(build.SDKDrift) > 0 && !flags.Help && flags.ListModels == "" && !flags.ListModelsAll {
 		interactive := processAppMode(flags) == appModeInteractive && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
@@ -1292,7 +1302,6 @@ func Main(args []string, options *MainOptions) {
 				reportCLIStartupFailure(err)
 				exitProcess(1)
 			}
-			extensionDiagnostics = build.ExtensionDiagnostics
 		}
 	}
 
@@ -1380,7 +1389,7 @@ func Main(args []string, options *MainOptions) {
 		}
 	}
 	// Only an error diagnostic stops startup; warnings are reported and startup goes on (main.ts:908-916).
-	hasRuntimeErrors := modelErr != nil || slices.ContainsFunc(extensionDiagnostics, func(diagnostic codingagent.AgentSessionRuntimeDiagnostic) bool { return diagnostic.Type == "error" })
+	hasRuntimeErrors := modelErr != nil || slices.ContainsFunc(startupDiagnostics, func(diagnostic codingagent.AgentSessionRuntimeDiagnostic) bool { return diagnostic.Type == "error" })
 	if hasRuntimeErrors {
 		reportExtensionLoadFailures(startupDiagnostics)
 		if len(build.SDKDrift) > 0 {
@@ -1579,6 +1588,8 @@ func Main(args []string, options *MainOptions) {
 		printCLIError("construct request auth runtime: %v", err)
 		exitProcess(1)
 	}
+	registerBuiltinNativeRequestAuthProviders(requestAuthRuntime)
+	requestAuthRuntime.Refresh(ctx)
 	interactiveRegistryAllowed, _ := toolRegistryFilters(flags)
 	iopts := codingagent.InteractiveModeOptions{
 		ContextUsage: func() (*int, int) {
@@ -1619,6 +1630,7 @@ func Main(args []string, options *MainOptions) {
 		InitialImages:          initialImages,
 		InitialMessages:        extraMessages,
 		AppVersion:             UpstreamPackageVersion,
+		MicroPiUI:              options != nil && options.MicroPiUI,
 		// A frame comes due between the stream's wake-ups; the runtime's timer would draw it up to a millisecond late (codingagent kernelFrameTimer).
 		KernelFrameDeadline: true,
 		// pig additive (D91): a Piglet Binary's fused frontend member.
@@ -1669,6 +1681,9 @@ func Main(args []string, options *MainOptions) {
 			auth, err := codingagent.NewRequestAuthRuntime(ctx, codingagent.RequestAuthRuntimeOptions{Credentials: next.Services.Auth(), AgentDir: agentDir})
 			if err != nil {
 				auth = requestAuthRuntime
+			} else {
+				registerBuiltinNativeRequestAuthProviders(auth)
+				auth.Refresh(ctx)
 			}
 			return builder.interactiveReplacement(next, current, auth)
 		},

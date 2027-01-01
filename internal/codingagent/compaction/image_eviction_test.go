@@ -4,6 +4,7 @@ package compaction
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -170,6 +171,62 @@ func countLLMImages(msgs []ai.Message) int {
 		}
 	}
 	return n
+}
+
+func TestEffectiveImageLimits_CapsHighAPILimits(t *testing.T) {
+	if DefaultMaxWorkingSetImages != 8 {
+		t.Fatalf("DefaultMaxWorkingSetImages = %d, want 8", DefaultMaxWorkingSetImages)
+	}
+	if !strings.Contains(evictedImageNotice, "re-read or re-attach") {
+		t.Fatalf("evictedImageNotice should be neutral: %q", evictedImageNotice)
+	}
+	api := &ai.ModelInputLimits{
+		MaxRequestBytes: 512 * 1024 * 1024,
+		Images:          &ai.ModelImageInputLimits{MaxPerRequest: 600},
+	}
+	eff := EffectiveImageLimits(api)
+	if eff.Images.MaxPerRequest != DefaultMaxWorkingSetImages {
+		t.Fatalf("capped MaxPerRequest = %d, want %d", eff.Images.MaxPerRequest, DefaultMaxWorkingSetImages)
+	}
+	if api.Images.MaxPerRequest != 600 {
+		t.Fatalf("EffectiveImageLimits mutated caller limits: %d", api.Images.MaxPerRequest)
+	}
+	// Lower explicit API limit is preserved.
+	small := &ai.ModelInputLimits{Images: &ai.ModelImageInputLimits{MaxPerRequest: 4}}
+	if got := EffectiveImageLimits(small).Images.MaxPerRequest; got != 4 {
+		t.Fatalf("small API limit = %d, want 4", got)
+	}
+	// Nil limits receive working-set default.
+	if got := EffectiveImageLimits(nil).Images.MaxPerRequest; got != DefaultMaxWorkingSetImages {
+		t.Fatalf("nil limits MaxPerRequest = %d, want %d", got, DefaultMaxWorkingSetImages)
+	}
+	// Env override wins.
+	t.Setenv("MICROPI_MAX_REQUEST_IMAGES", "10")
+	if got := EffectiveImageLimits(api).Images.MaxPerRequest; got != 10 {
+		t.Fatalf("env override MaxPerRequest = %d, want 10", got)
+	}
+}
+
+func TestImageEvictionQuarterBlockSizeU64NoNarrowing(t *testing.T) {
+	if got := quarterBlockSizeU64(0); got != 1 {
+		t.Fatalf("quarterBlockSizeU64(0) = %d, want 1", got)
+	}
+	if got := quarterBlockSizeU64(3); got != 1 {
+		t.Fatalf("quarterBlockSizeU64(3) = %d, want 1", got)
+	}
+	big := uint64(math.MaxUint32) + 5 // would wrap to 4 in uint32
+	if got, want := quarterBlockSizeU64(big), big/4; got != want {
+		t.Fatalf("quarterBlockSizeU64(%d) = %d, want %d", big, got, want)
+	}
+	// imageBlockCut with maxRequestBytes > math.MaxUint32 must not wrap blockBytes down to 1.
+	lim := resolvedImageLimits{
+		maxImages:       2,
+		maxRequestBytes: math.MaxUint32 + 1, // wraps to 0 -> 1 in uint32
+	}
+	sizes := []int{10, 10, 10, 10}
+	if cut := imageBlockCut(sizes, 0, lim); cut != 2 {
+		t.Fatalf("imageBlockCut with maxRequestBytes > MaxUint32 = %d, want 2", cut)
+	}
 }
 
 func BenchmarkEvictImagesBlockCut(b *testing.B) {

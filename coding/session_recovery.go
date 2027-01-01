@@ -655,6 +655,9 @@ func visionRoleStreamFn(next agent.StreamFn, session func() *Session) agent.Stre
 				if sm := s.SettingsManager(); sm != nil {
 					visionRoleThinking = sm.GetModelRoleThinkingLevel("vision")
 				}
+				if vm == nil && visionRoleThinking != "" {
+					vm = model
+				}
 				if vm != nil && (!ai.ModelsAreEqual(model, vm) || visionRoleThinking != "") {
 					// Avoid leaking the primary provider's API key, cost rates, or thinking flags to the vision model.
 					if !strings.EqualFold(providerID(model), providerID(vm)) {
@@ -674,6 +677,13 @@ func visionRoleStreamFn(next agent.StreamFn, session func() *Session) agent.Stre
 					clamped := ai.ClampThinkingLevel(vm, lvl)
 					options.Thinking = clamped.ReasoningOption()
 					options.IsReasoning = vm.ProviderMeta.Reasoning || vm.Capabilities.MaxThinking != ""
+					if clamped == ai.ThinkingOff {
+						if vm.ProviderMeta.API == ai.APIGoogleGenerativeAI || vm.ProviderMeta.API == ai.APIGoogleVertex {
+							options.GoogleThinking = &ai.GoogleThinkingOptions{Enabled: false}
+						} else {
+							options.ThinkingEnabled = new(false)
+						}
+					}
 					model = vm
 				}
 			}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension/extensiontest"
 )
 
@@ -52,8 +53,16 @@ func TestUpdateStepsToolAndStatusPill(t *testing.T) {
 		t.Fatalf("unexpected read output: %q", readText)
 	}
 
-	// Todo-style aliases (todos, content, completed, cancelled, active) normalize cleanly and echo back.
-	aliasRes, err := tool.Execute(ctx, "c5", json.RawMessage(`{"todos":[{"content":"Audit","status":"completed"},{"task":"Patch","status":"active"},{"title":"Old","status":"cancelled"}]}`), nil)
+	// Todo-style aliases (todos, content, completed, cancelled, active) pass PrepareArguments + JSON schema validation and echo back.
+	rawAlias := json.RawMessage(`{"todos":[{"content":"Audit","status":"completed"},{"task":"Patch","status":"active"},{"title":"Old","status":"cancelled"}]}`)
+	prepared, err := tool.PrepareArguments(rawAlias)
+	if err != nil {
+		t.Fatalf("PrepareArguments failed: %v", err)
+	}
+	if _, err := ai.ValidateToolArgumentsJSON(tool.Name, tool.Parameters, prepared); err != nil {
+		t.Fatalf("prepared alias args failed schema validation: %v (prepared=%s)", err, string(prepared))
+	}
+	aliasRes, err := tool.Execute(ctx, "c5", prepared, nil)
 	if err != nil {
 		t.Fatalf("update_steps todo aliases failed: %v", err)
 	}

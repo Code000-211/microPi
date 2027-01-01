@@ -1086,6 +1086,50 @@ func buildUpiModelRoleItems(m *InteractiveMode, sm *SettingsManager, menu *UpiMo
 	}
 
 	fallbackSlotItem := func(slot int) upiModelRoleItem {
+		// updateFallbackSlot updates slot (or deletes it when val == "") while keeping
+		// modelRoleThinkingLevels["fallback:<idx>"] aligned with SetModelFallbacks compaction.
+		updateFallbackSlot := func(newVal string) error {
+			oldList := sm.GetModelFallbacks()
+			// Snapshot per-slot thinking levels aligned to oldList.
+			maxSlots := max(len(oldList), slot+1)
+			entries := make([]struct {
+				model    string
+				thinking ai.ThinkingLevel
+			}, maxSlots)
+			for i := range maxSlots {
+				if i < len(oldList) {
+					entries[i].model = strings.TrimSpace(oldList[i])
+				}
+				entries[i].thinking = sm.GetModelRoleThinkingLevel(fmt.Sprintf("fallback:%d", i))
+			}
+			if newVal == "" || newVal == "(none)" {
+				entries[slot].model = ""
+				entries[slot].thinking = ""
+			} else {
+				entries[slot].model = strings.TrimSpace(newVal)
+			}
+			var compactedModels []string
+			var compactedThinking []ai.ThinkingLevel
+			for _, e := range entries {
+				if e.model != "" {
+					compactedModels = append(compactedModels, e.model)
+					compactedThinking = append(compactedThinking, e.thinking)
+				}
+			}
+			if err := sm.SetModelFallbacks(compactedModels); err != nil {
+				return err
+			}
+			for i := range max(maxSlots, 4) {
+				var lv ai.ThinkingLevel
+				if i < len(compactedThinking) {
+					lv = compactedThinking[i]
+				}
+				if err := sm.SetModelRoleThinkingLevel(fmt.Sprintf("fallback:%d", i), lv); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		return upiModelRoleItem{
 			ID:           fmt.Sprintf("fallback-%d", slot+1),
 			Tab:          1,
@@ -1101,28 +1145,10 @@ func buildUpiModelRoleItems(m *InteractiveMode, sm *SettingsManager, menu *UpiMo
 				return "(none)"
 			},
 			Set: func(v string) error {
-				list := sm.GetModelFallbacks()
-				if len(list) <= slot {
-					grown := make([]string, slot+1)
-					copy(grown, list)
-					list = grown
-				}
-				if v == "(none)" {
-					list[slot] = ""
-				} else {
-					list[slot] = strings.TrimSpace(v)
-				}
-				return sm.SetModelFallbacks(list)
+				return updateFallbackSlot(v)
 			},
 			Reset: func() error {
-				list := sm.GetModelFallbacks()
-				if slot < len(list) {
-					list[slot] = ""
-					if err := sm.SetModelFallbacks(list); err != nil {
-						return err
-					}
-				}
-				return sm.SetModelRoleThinkingLevel(fmt.Sprintf("fallback:%d", slot), "")
+				return updateFallbackSlot("")
 			},
 			GetThinking: func() ai.ThinkingLevel {
 				return sm.GetModelRoleThinkingLevel(fmt.Sprintf("fallback:%d", slot))
@@ -1214,9 +1240,9 @@ func buildUpiModelRoleItems(m *InteractiveMode, sm *SettingsManager, menu *UpiMo
 			if m != nil && m.opts.Model != nil {
 				target := string(lv)
 				if target == "" {
-					target = string(ai.ThinkingOff)
+					target = DefaultThinkingLevel
 				}
-				m.applyThinkingLevel(target, false, nil)
+				m.applyThinkingLevel(target, false, func(error) {})
 			}
 			return nil
 		},
@@ -1335,9 +1361,16 @@ func (m *InteractiveMode) applyBtwRoleModel(runner *BtwRunner) {
 	fromFastTier := false
 	if btwSpec == "" || strings.EqualFold(btwSpec, "(inherit)") || strings.EqualFold(btwSpec, "(none)") {
 		btwSpec = strings.TrimSpace(sm.GetExtraString("", "subagents", "tiers", "fast"))
-		fromFastTier = true
+		fromFastTier = btwSpec != "" && !strings.EqualFold(btwSpec, "(inherit)") && !strings.EqualFold(btwSpec, "(none)")
+	}
+	btwThinking := sm.GetModelRoleThinkingLevel("btw")
+	if btwThinking == "" && fromFastTier {
+		btwThinking = sm.GetModelRoleThinkingLevel("tier:fast")
 	}
 	if btwSpec == "" || strings.EqualFold(btwSpec, "(inherit)") || strings.EqualFold(btwSpec, "(none)") {
+		if btwThinking != "" && m.opts.Model != nil {
+			runner.SetModel(m.opts.Model, btwThinking)
+		}
 		return
 	}
 	btwModel, err := m.opts.ModelBuilder(btwSpec)
@@ -1351,10 +1384,6 @@ func (m *InteractiveMode) applyBtwRoleModel(runner *BtwRunner) {
 			prov = btwModel.Provider.ID()
 		}
 		id = btwModel.ID
-	}
-	btwThinking := sm.GetModelRoleThinkingLevel("btw")
-	if btwThinking == "" && fromFastTier {
-		btwThinking = sm.GetModelRoleThinkingLevel("tier:fast")
 	}
 	if btwThinking == "" && prov != "" && id != "" {
 		btwThinking = sm.GetModelThinkingLevel(prov, id)

@@ -628,7 +628,7 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 		}
 		if strings.TrimSpace(spec.ThinkingLevel) != "" {
 			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model, perModelThinkingFor(model))
-		} else if strings.TrimSpace(spec.Model) != "" {
+		} else if trimmedSpecModel := strings.TrimSpace(spec.Model); trimmedSpecModel != "" && !strings.EqualFold(trimmedSpecModel, "inherit") {
 			if pm := perModelThinkingFor(model); pm != "" {
 				thinking = ai.ClampThinkingLevel(model, ai.ModelThinkingLevel(pm))
 			} else {

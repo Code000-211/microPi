@@ -357,4 +357,27 @@ func TestUpiModelsMenuThinkingIsIndependentPerRole(t *testing.T) {
 	if got := sm.GetModelThinkingLevel("radiance", "deepseek-v4"); got != "" {
 		t.Fatalf("modelThinkingLevels[%q] = %q, want empty (role thinking must not couple to model)", sharedSpec, got)
 	}
+
+	// Fallback compaction must shift per-slot thinking overrides alongside the models.
+	if err := sm.SetModelFallbacks([]string{"radiance/m1", "radiance/m2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetModelRoleThinkingLevel("fallback:0", "low"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetModelRoleThinkingLevel("fallback:1", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if err := find("fallback-1").Reset(); err != nil {
+		t.Fatalf("reset fallback-1: %v", err)
+	}
+	if got := find("fallback-1").Get(); got != "radiance/m2" {
+		t.Fatalf("fallback-1 after reset = %q, want radiance/m2", got)
+	}
+	if got := find("fallback-1").GetThinking(); got != "high" {
+		t.Fatalf("fallback-1 thinking after compaction = %q, want high", got)
+	}
+	if got := sm.GetModelRoleThinkingLevel("fallback:1"); got != "" {
+		t.Fatalf("stale fallback:1 thinking = %q, want empty", got)
+	}
 }

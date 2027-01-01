@@ -343,12 +343,21 @@ func parseMarkdownRole(filename, content string) (RoleSpec, bool) {
 		if idx := strings.Index(rest, "\n---"); idx >= 0 {
 			fm := rest[:idx]
 			body = strings.TrimSpace(rest[idx+4:])
+			inToolsList := false
 			for line := range strings.SplitSeq(fm, "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" || strings.HasPrefix(line, "#") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 					continue
 				}
-				k, v, found := strings.Cut(line, ":")
+				if inToolsList && strings.HasPrefix(trimmed, "-") {
+					item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")), `"'`)
+					if item != "" {
+						spec.Tools = append(spec.Tools, item)
+					}
+					continue
+				}
+				inToolsList = false
+				k, v, found := strings.Cut(trimmed, ":")
 				if !found {
 					continue
 				}
@@ -384,8 +393,13 @@ func parseMarkdownRole(filename, content string) (RoleSpec, bool) {
 				case "tools":
 					spec.ToolsSpecified = true
 					spec.Tools = []string{}
-					v = strings.Trim(v, "[]")
-					for part := range strings.SplitSeq(v, ",") {
+					rawVal := strings.TrimSpace(v)
+					if rawVal == "" {
+						inToolsList = true
+						break
+					}
+					rawVal = strings.Trim(rawVal, "[]")
+					for part := range strings.SplitSeq(rawVal, ",") {
 						t := strings.Trim(strings.TrimSpace(part), `"'`)
 						if t != "" {
 							spec.Tools = append(spec.Tools, t)

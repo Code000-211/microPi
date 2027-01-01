@@ -66,17 +66,23 @@ func TestIsReadOnlySnapshotTool(t *testing.T) {
 func TestWaitPendingRespectsCancelAndCompletion(t *testing.T) {
 	st := &extState{pending: map[string]*pendingBeforeTurn{}}
 	// Nil session is a no-op.
-	st.waitPending(context.Background(), nil)
+	if err := st.waitPending(context.Background(), nil); err != nil {
+		t.Fatalf("waitPending(nil) = %v, want nil", err)
+	}
 
-	// Verify canceled context does not block indefinitely on a pending checkpoint.
+	// Canceled context returns ctx.Err() without blocking.
+	key := sessionStoreKey(resolveAgentDir(), "/tmp/test-cwd", "sess-1")
 	done := make(chan struct{})
-	st.pending[sessionStoreKey(resolveAgentDir(), "", "")] = &pendingBeforeTurn{done: done}
+	st.pending[key] = &pendingBeforeTurn{done: done}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	select {
-	case <-done:
-		t.Fatal("unexpected close")
-	case <-ctx.Done():
+	if err := st.waitPendingKey(ctx, key); err == nil {
+		t.Fatal("expected waitPendingKey to return context error on timeout")
 	}
+
+	// Closing done unblocks waitPendingKey with nil error.
 	close(done)
+	if err := st.waitPendingKey(context.Background(), key); err != nil {
+		t.Fatalf("waitPendingKey after close = %v, want nil", err)
+	}
 }

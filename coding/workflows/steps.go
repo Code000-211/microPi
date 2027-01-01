@@ -73,6 +73,57 @@ func formatStepsChecklist(steps []coding.StepSnapshot) string {
 	return b.String()
 }
 
+func prepareUpdateStepsArgs(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw, nil
+	}
+	changed := false
+	if _, hasSteps := obj["steps"]; !hasSteps {
+		if todos, hasTodos := obj["todos"]; hasTodos {
+			obj["steps"] = todos
+			delete(obj, "todos")
+			changed = true
+		}
+	}
+	if list, ok := obj["steps"].([]any); ok {
+		for _, elem := range list {
+			item, ok := elem.(map[string]any)
+			if !ok {
+				continue
+			}
+			if t, _ := item["title"].(string); strings.TrimSpace(t) == "" {
+				if c, _ := item["content"].(string); strings.TrimSpace(c) != "" {
+					item["title"] = c
+					delete(item, "content")
+					changed = true
+				} else if tk, _ := item["task"].(string); strings.TrimSpace(tk) != "" {
+					item["title"] = tk
+					delete(item, "task")
+					changed = true
+				}
+			}
+			if st, ok := item["status"].(string); ok {
+				if norm, valid := normalizeStepStatus(st); valid && norm != st {
+					item["status"] = norm
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return raw, nil
+	}
+	return encoded, nil
+}
+
 func updateStepsTool(pi extension.API) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:  "update_steps",
@@ -104,8 +155,9 @@ func updateStepsTool(pi extension.API) extension.ToolDefinition {
     }
   }
 }`),
-		ExecutionMode: "sequential",
-		DefaultActive: new(true),
+		ExecutionMode:    "sequential",
+		DefaultActive:    new(true),
+		PrepareArguments: prepareUpdateStepsArgs,
 		Execute: func(ctx context.Context, _ string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var p updateStepsParams
 			if err := json.Unmarshal(params, &p); err != nil {

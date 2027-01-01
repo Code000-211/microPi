@@ -52,7 +52,7 @@ const beforeTurnAsyncTimeout = 30 * time.Second
 func isReadOnlySnapshotTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "read", "grep", "find", "ls", "project_search", "web_search", "web_fetch",
-		"ask_question", "update_steps", "list_resources", "read_resource":
+		"ask_question", "update_steps":
 		return true
 	default:
 		return false
@@ -91,33 +91,38 @@ func (st *extState) startBeforeTurnAsync(sess *coding.Session, prompt string) {
 		}
 		bgCtx, cancel := context.WithTimeout(context.Background(), beforeTurnAsyncTimeout)
 		defer cancel()
-		store, storeKey, err := st.storeFor(sess)
+		store, err := st.storeForKey(agentDir, cwd, sessID, key)
 		if err != nil {
 			return
 		}
 		_, err = store.BeforeTurn(bgCtx, prompt)
-		st.setLastErr(storeKey, err)
+		st.setLastErr(key, err)
 	}()
 }
 
-func (st *extState) waitPending(ctx context.Context, sess *coding.Session) {
+func (st *extState) waitPending(ctx context.Context, sess *coding.Session) error {
 	if sess == nil {
-		return
+		return nil
 	}
-	key := sessionStoreKey(resolveAgentDir(), sess.CWD(), sess.ID())
+	return st.waitPendingKey(ctx, sessionStoreKey(resolveAgentDir(), sess.CWD(), sess.ID()))
+}
+
+func (st *extState) waitPendingKey(ctx context.Context, key string) error {
 	st.mu.Lock()
 	p := st.pending[key]
 	st.mu.Unlock()
 	if p == nil {
-		return
+		return nil
 	}
 	if ctx == nil {
 		<-p.done
-		return
+		return nil
 	}
 	select {
 	case <-p.done:
+		return nil
 	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -140,21 +145,25 @@ func (st *extState) storeFor(sess *coding.Session) (*snapshots.Store, string, er
 	agentDir := resolveAgentDir()
 	sessID := sess.ID()
 	key := sessionStoreKey(agentDir, cwd, sessID)
+	s, err := st.storeForKey(agentDir, cwd, sessID, key)
+	return s, key, err
+}
 
+func (st *extState) storeForKey(agentDir, cwd, sessID, key string) (*snapshots.Store, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.stores == nil {
 		st.stores = map[string]*snapshots.Store{}
 	}
 	if s, ok := st.stores[key]; ok {
-		return s, key, nil
+		return s, nil
 	}
 	s, err := snapshots.NewStore(agentDir, cwd, sessID)
 	if err != nil {
-		return nil, key, err
+		return nil, err
 	}
 	st.stores[key] = s
-	return s, key, nil
+	return s, nil
 }
 
 func (st *extState) setLastErr(key string, err error) {
@@ -223,7 +232,9 @@ func Register(pi extension.API) error {
 		}
 		sess := coding.SessionFromContext(ctx)
 		if sess != nil && snapshotsEnabled(sess) {
-			st.waitPending(ctx, sess)
+			if err := st.waitPending(ctx, sess); err != nil {
+				return extension.ToolCallEventResult{}, err
+			}
 		}
 		return extension.ToolCallEventResult{}, nil
 	})
@@ -258,7 +269,9 @@ func Register(pi extension.API) error {
 			if sess == nil {
 				return fmt.Errorf("undo: no active session")
 			}
-			st.waitPending(ctx, sess)
+			if err := st.waitPending(ctx, sess); err != nil {
+				return err
+			}
 			notify := func(msg, level string) {
 				if cc := extension.CommandContextFromContext(ctx); cc != nil {
 					if has, err := cc.HasUI(); err == nil && has {

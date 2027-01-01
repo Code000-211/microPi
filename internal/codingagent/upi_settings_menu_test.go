@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/MichaelKinsy/PiG/tui"
 )
 
 func TestUpiSettingsExtraPathRoundTripAndDelete(t *testing.T) {
@@ -246,5 +248,40 @@ func TestUpiModelsMenuTabsAndPicker(t *testing.T) {
 	menu.HandleInput("\x1b") // Close menu
 	if !closed {
 		t.Fatalf("expected Esc to close /model menu")
+	}
+}
+
+func TestUpiSettingsAndModelsMenusFollowActiveTheme(t *testing.T) {
+	prev := tui.ActiveTheme()
+	t.Cleanup(func() { tui.SetThemeInstance(prev) })
+
+	sm := NewSettingsManager(t.TempDir(), t.TempDir())
+	settingsMenu := NewUpiSettingsMenu(nil, sm, func() int { return 24 }, func() {})
+	modelsMenu := NewUpiModelsMenu(nil, sm, func() int { return 24 }, func() {})
+
+	renderMenus := func(name string) (settingsOut, modelsOut string) {
+		th, err := tui.LoadBuiltinThemeWithMode(name, tui.TerminalColorModeTrueColor)
+		if err != nil {
+			t.Fatalf("LoadBuiltinThemeWithMode(%q): %v", name, err)
+		}
+		tui.SetThemeInstance(th)
+		return strings.Join(settingsMenu.Render(100), "\n"), strings.Join(modelsMenu.Render(100), "\n")
+	}
+
+	upiSet, upiMod := renderMenus("upi-dark")
+	darkSet, darkMod := renderMenus("dark")
+	lightSet, lightMod := renderMenus("light")
+
+	if !strings.Contains(upiSet, "212;169;83") {
+		t.Fatalf("expected upi-dark /settings to render gold accent 212;169;83")
+	}
+	if strings.Contains(darkSet, "212;169;83") || strings.Contains(lightSet, "212;169;83") {
+		t.Fatalf("expected dark/light /settings not to render hardcoded upi-dark gold")
+	}
+	if upiSet == darkSet || darkSet == lightSet {
+		t.Fatal("expected UpiSettingsMenu ANSI output to change live across upi-dark, dark, and light themes")
+	}
+	if upiMod == darkMod || darkMod == lightMod {
+		t.Fatal("expected UpiModelsMenu ANSI output to change across upi-dark, dark, and light themes")
 	}
 }

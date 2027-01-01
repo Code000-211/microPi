@@ -490,15 +490,16 @@ func (u *UpiSettingsMenu) Render(width int) []string {
 		rows = 10
 	}
 
-	accent := "\x1b[38;2;212;169;83m" // brushed µPi gold
-	accentBold := "\x1b[1;38;2;212;169;83m"
-	pillActive := "\x1b[1;38;2;18;18;20;48;2;212;169;83m"
-	dim := "\x1b[38;2;130;132;140m"
-	text := "\x1b[38;2;228;228;232m"
-	valueFg := "\x1b[38;2;126;214;168m"
-	errFg := "\x1b[38;2;235;111;146m"
-	border := "\x1b[38;2;72;74;82m"
-	selBg := "\x1b[48;2;36;36;40m"
+	pal := upiChromePaletteFor(tui.ActiveTheme())
+	accent := pal.accent
+	accentBold := pal.accentBold
+	pillActive := pal.pillActive
+	dim := pal.muted
+	text := pal.text
+	valueFg := pal.success
+	errFg := pal.err
+	border := pal.border
+	selBg := pal.selBg
 	rst := "\x1b[0m"
 
 	innerW := width - 2

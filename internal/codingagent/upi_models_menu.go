@@ -665,20 +665,21 @@ func (u *UpiModelsMenu) Render(width int) []string {
 		}
 	}
 
+	pal := upiChromePaletteFor(tui.ActiveTheme())
 	const (
-		rst    = "\x1b[0m"
-		bold   = "\x1b[1m"
-		dim    = "\x1b[2m"
-		accent = "\x1b[38;2;92;176;255m"
-		selBg  = "\x1b[48;2;32;48;72m"
-		selFg  = "\x1b[38;2;240;246;255m"
-		tabBg  = "\x1b[48;2;45;68;104m"
-		tabFg  = "\x1b[1;38;2;255;255;255m"
-		valFg  = "\x1b[38;2;130;224;170m"
-		modFg  = "\x1b[38;2;255;209;102m"
-		errFg  = "\x1b[38;2;255;107;107m"
-		border = "\x1b[38;2;75;95;125m"
+		rst  = "\x1b[0m"
+		bold = "\x1b[1m"
 	)
+	dim := pal.muted
+	accent := pal.accent
+	selBg := pal.selBg
+	selFg := pal.text
+	tabBg := pal.accentBg
+	tabFg := bold + pal.pillFg
+	valFg := pal.success
+	modFg := pal.warning
+	errFg := pal.err
+	border := pal.border
 
 	frameLine := func(content string) string {
 		vis := widthx.VisibleWidth(content)

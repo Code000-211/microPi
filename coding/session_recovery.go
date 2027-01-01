@@ -650,7 +650,12 @@ func visionRoleStreamFn(next agent.StreamFn, session func() *Session) agent.Stre
 	return func(ctx context.Context, model *ai.Model, transcript ai.TranscriptContext, options ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
 		if skip, _ := ctx.Value(skipVisionRoutingKey{}).(bool); !skip {
 			if s := session(); s != nil && transcriptNeedsVisionModel(transcript, model) {
-				if vm := s.resolveRoleModel(ctx, "vision"); vm != nil && !ai.ModelsAreEqual(model, vm) {
+				vm := s.resolveRoleModel(ctx, "vision")
+				var visionRoleThinking ai.ThinkingLevel
+				if sm := s.SettingsManager(); sm != nil {
+					visionRoleThinking = sm.GetModelRoleThinkingLevel("vision")
+				}
+				if vm != nil && (!ai.ModelsAreEqual(model, vm) || visionRoleThinking != "") {
 					// Avoid leaking the primary provider's API key, cost rates, or thinking flags to the vision model.
 					if !strings.EqualFold(providerID(model), providerID(vm)) {
 						options.APIKey = ""
@@ -659,7 +664,9 @@ func visionRoleStreamFn(next agent.StreamFn, session func() *Session) agent.Stre
 					options.GoogleThinking = nil
 					options.ThinkingEnabled = nil
 					lvl := s.ThinkingLevel()
-					if sm := s.SettingsManager(); sm != nil {
+					if visionRoleThinking != "" {
+						lvl = ai.ModelThinkingLevel(visionRoleThinking)
+					} else if sm := s.SettingsManager(); sm != nil {
 						if perModel := sm.GetModelThinkingLevel(providerID(vm), vm.ID); perModel != "" {
 							lvl = ai.ModelThinkingLevel(perModel)
 						}
@@ -759,7 +766,7 @@ func (s *Session) tryModelFallback(ctx context.Context, message *agent.Assistant
 	// extension events or acquire other locks), mirroring prepareRetry.
 	s.mu.Unlock()
 	var chosen *ai.Model
-	for _, raw := range fallbacks {
+	for slotIdx, raw := range fallbacks {
 		if s.agentRunAborted(ctx) {
 			break
 		}
@@ -804,8 +811,15 @@ func (s *Session) tryModelFallback(ctx context.Context, message *agent.Assistant
 		s.fallbackMu.Unlock()
 
 		// Switch model for this session WITHOUT persisting over the user's global default,
-		// honoring ctx cancellation during model_select hooks.
-		complete, err := s.beginModelChangeWithThinking(ctx, candidate, extension.ModelSelectSourceCycle, nil)
+		// honoring ctx cancellation during model_select hooks and any per-slot thinking override.
+		var fbThinking *ai.ModelThinkingLevel
+		if sm := s.SettingsManager(); sm != nil {
+			if lv := sm.GetModelRoleThinkingLevel(fmt.Sprintf("fallback:%d", slotIdx)); lv != "" {
+				ml := ai.ClampThinkingLevel(candidate, ai.ModelThinkingLevel(lv))
+				fbThinking = &ml
+			}
+		}
+		complete, err := s.beginModelChangeWithThinking(ctx, candidate, extension.ModelSelectSourceCycle, fbThinking)
 		if err != nil {
 			continue
 		}

@@ -150,11 +150,11 @@ func TestUpiModelsMenuTabsAndPicker(t *testing.T) {
 	if err := sm.SetModelRole("btw", "anthropic/claude-haiku-4-5"); err != nil {
 		t.Fatalf("SetModelRole btw: %v", err)
 	}
-	if err := sm.SetModelThinkingLevel("anthropic", "claude-opus-4-6", "high"); err != nil {
-		t.Fatalf("SetModelThinkingLevel opus: %v", err)
+	if err := sm.SetDefaultThinkingLevel("high"); err != nil {
+		t.Fatalf("SetDefaultThinkingLevel: %v", err)
 	}
-	if err := sm.SetModelThinkingLevel("local", "qwen3.8-flash-next", "off"); err != nil {
-		t.Fatalf("SetModelThinkingLevel qwen: %v", err)
+	if err := sm.SetModelRoleThinkingLevel("compaction", "off"); err != nil {
+		t.Fatalf("SetModelRoleThinkingLevel compaction: %v", err)
 	}
 	if err := sm.SetModelFallbacks([]string{"anthropic/claude-sonnet-4-6", "openai/gpt-5.4"}); err != nil {
 		t.Fatalf("SetModelFallbacks: %v", err)
@@ -189,10 +189,10 @@ func TestUpiModelsMenuTabsAndPicker(t *testing.T) {
 	}
 	t.Logf("=== /model TAB 1: CORE ROLES ===\n%s", tab1)
 
-	// Press 't' on default (anthropic/claude-opus-4-6) to cycle thinking level high -> xhigh
+	// Press 't' on default to cycle defaultThinkingLevel high -> xhigh (independent of modelThinkingLevels)
 	menu.HandleInput("t")
-	if got := sm.GetModelThinkingLevel("anthropic", "claude-opus-4-6"); got != "xhigh" {
-		t.Fatalf("after pressing 't', thinking level = %q, want xhigh", got)
+	if got := sm.GetDefaultThinkingLevel(); got != "xhigh" {
+		t.Fatalf("after pressing 't', default thinking level = %q, want xhigh", got)
 	}
 
 	// Tab 2: Fallbacks
@@ -283,5 +283,78 @@ func TestUpiSettingsAndModelsMenusFollowActiveTheme(t *testing.T) {
 	}
 	if upiMod == darkMod || darkMod == lightMod {
 		t.Fatal("expected UpiModelsMenu ANSI output to change across upi-dark, dark, and light themes")
+	}
+}
+
+func TestUpiModelsMenuThinkingIsIndependentPerRole(t *testing.T) {
+	sm := NewSettingsManager(t.TempDir(), t.TempDir())
+	// Assign the exact same model to default, vision, compaction, fast tier, fallback #1, and research role.
+	const sharedSpec = "radiance/deepseek-v4"
+	if err := sm.SetDefaultModelAndProvider("radiance", "deepseek-v4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetModelRole("vision", sharedSpec); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetModelRole("compaction", sharedSpec); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetExtraPath(sharedSpec, "subagents", "tiers", "fast"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetModelFallbacks([]string{sharedSpec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SetExtraPath(sharedSpec, "subagents", "roles", "research", "model"); err != nil {
+		t.Fatal(err)
+	}
+
+	menu := NewUpiModelsMenu(nil, sm, func() int { return 24 }, func() {})
+	find := func(id string) *upiModelRoleItem {
+		t.Helper()
+		it := menu.findByID(id)
+		if it == nil {
+			t.Fatalf("missing item %q", id)
+		}
+		return it
+	}
+
+	// Cycle compaction to "off" (1 press), vision to "low" (3 presses),
+	// research to "high" (5 presses), fallback-1 to "medium" (4 presses), default to "max" (7 presses).
+	menu.cycleThinkingForItem(find("role-compaction"))
+	for range 3 {
+		menu.cycleThinkingForItem(find("role-vision"))
+	}
+	for range 5 {
+		menu.cycleThinkingForItem(find("wf-role-research"))
+	}
+	for range 4 {
+		menu.cycleThinkingForItem(find("fallback-1"))
+	}
+	for range 7 {
+		menu.cycleThinkingForItem(find("role-default"))
+	}
+
+	if got := find("role-compaction").GetThinking(); got != "off" {
+		t.Fatalf("compaction thinking = %q, want off", got)
+	}
+	if got := find("role-vision").GetThinking(); got != "low" {
+		t.Fatalf("vision thinking = %q, want low", got)
+	}
+	if got := find("wf-role-research").GetThinking(); got != "high" {
+		t.Fatalf("research thinking = %q, want high", got)
+	}
+	if got := find("fallback-1").GetThinking(); got != "medium" {
+		t.Fatalf("fallback-1 thinking = %q, want medium", got)
+	}
+	if got := find("role-default").GetThinking(); got != "max" {
+		t.Fatalf("default thinking = %q, want max", got)
+	}
+	if got := find("tier-fast").GetThinking(); got != "" {
+		t.Fatalf("tier-fast thinking = %q, want empty (unchanged)", got)
+	}
+	// None of these should have mutated modelThinkingLevels[sharedSpec].
+	if got := sm.GetModelThinkingLevel("radiance", "deepseek-v4"); got != "" {
+		t.Fatalf("modelThinkingLevels[%q] = %q, want empty (role thinking must not couple to model)", sharedSpec, got)
 	}
 }

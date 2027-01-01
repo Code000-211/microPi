@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
@@ -35,10 +36,89 @@ func InlineExtension() extension.InlineExtension {
 	}
 }
 
+type pendingBeforeTurn struct {
+	done chan struct{}
+}
+
 type extState struct {
 	mu      sync.Mutex
 	stores  map[string]*snapshots.Store
 	lastErr map[string]string
+	pending map[string]*pendingBeforeTurn
+}
+
+const beforeTurnAsyncTimeout = 30 * time.Second
+
+func isReadOnlySnapshotTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "read", "grep", "find", "ls", "project_search", "web_search", "web_fetch",
+		"ask_question", "update_steps", "list_resources", "read_resource":
+		return true
+	default:
+		return false
+	}
+}
+
+func (st *extState) startBeforeTurnAsync(sess *coding.Session, prompt string) {
+	if sess == nil {
+		return
+	}
+	cwd := sess.CWD()
+	agentDir := resolveAgentDir()
+	sessID := sess.ID()
+	key := sessionStoreKey(agentDir, cwd, sessID)
+
+	cur := &pendingBeforeTurn{done: make(chan struct{})}
+	st.mu.Lock()
+	if st.pending == nil {
+		st.pending = map[string]*pendingBeforeTurn{}
+	}
+	prev := st.pending[key]
+	st.pending[key] = cur
+	st.mu.Unlock()
+
+	go func() {
+		defer func() {
+			close(cur.done)
+			st.mu.Lock()
+			if st.pending[key] == cur {
+				delete(st.pending, key)
+			}
+			st.mu.Unlock()
+		}()
+		if prev != nil {
+			<-prev.done
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), beforeTurnAsyncTimeout)
+		defer cancel()
+		store, storeKey, err := st.storeFor(sess)
+		if err != nil {
+			return
+		}
+		_, err = store.BeforeTurn(bgCtx, prompt)
+		st.setLastErr(storeKey, err)
+	}()
+}
+
+func (st *extState) waitPending(ctx context.Context, sess *coding.Session) {
+	if sess == nil {
+		return
+	}
+	key := sessionStoreKey(resolveAgentDir(), sess.CWD(), sess.ID())
+	st.mu.Lock()
+	p := st.pending[key]
+	st.mu.Unlock()
+	if p == nil {
+		return
+	}
+	if ctx == nil {
+		<-p.done
+		return
+	}
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+	}
 }
 
 func resolveAgentDir() string {
@@ -100,10 +180,12 @@ func (st *extState) evictSession(sess *coding.Session) {
 	if sess == nil {
 		return
 	}
+	st.waitPending(context.Background(), sess)
 	key := sessionStoreKey(resolveAgentDir(), sess.CWD(), sess.ID())
 	st.mu.Lock()
 	delete(st.stores, key)
 	delete(st.lastErr, key)
+	delete(st.pending, key)
 	st.mu.Unlock()
 }
 
@@ -128,14 +210,22 @@ func Register(pi extension.API) error {
 		if sess == nil || !snapshotsEnabled(sess) {
 			return extension.BeforeAgentStartEventResult{}, nil
 		}
-		store, key, err := st.storeFor(sess)
-		if err != nil {
-			// Gracefully skip unsupported directories (e.g. / or $HOME) or missing git.
-			return extension.BeforeAgentStartEventResult{}, nil
-		}
-		_, err = store.BeforeTurn(ctx, ev.Prompt)
-		st.setLastErr(key, err)
+		// Run shadow-git checkpointing asynchronously so pressing Enter never stalls
+		// rendering the user prompt or dispatching the LLM request. Any mutating tool
+		// call, AgentEnd, or /undo waits on this barrier before touching files.
+		st.startBeforeTurnAsync(sess, ev.Prompt)
 		return extension.BeforeAgentStartEventResult{}, nil
+	})
+
+	extension.OnReadOnlyTransparentToolCall(pi, func(ctx context.Context, ev extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+		if custom, ok := ev.(extension.CustomToolCallEvent); ok && isReadOnlySnapshotTool(custom.ToolName) {
+			return extension.ToolCallEventResult{}, nil
+		}
+		sess := coding.SessionFromContext(ctx)
+		if sess != nil && snapshotsEnabled(sess) {
+			st.waitPending(ctx, sess)
+		}
+		return extension.ToolCallEventResult{}, nil
 	})
 
 	pi.OnAgentEnd(func(ctx context.Context, _ extension.AgentEndEvent) error {
@@ -143,6 +233,7 @@ func Register(pi extension.API) error {
 		if sess == nil || !snapshotsEnabled(sess) {
 			return nil
 		}
+		st.waitPending(ctx, sess)
 		store, key, err := st.storeFor(sess)
 		if err != nil {
 			return nil
@@ -167,6 +258,7 @@ func Register(pi extension.API) error {
 			if sess == nil {
 				return fmt.Errorf("undo: no active session")
 			}
+			st.waitPending(ctx, sess)
 			notify := func(msg, level string) {
 				if cc := extension.CommandContextFromContext(ctx); cc != nil {
 					if has, err := cc.HasUI(); err == nil && has {

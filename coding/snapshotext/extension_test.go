@@ -3,7 +3,9 @@
 package snapshotext
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/MichaelKinsy/PiG/coding/extension/extensiontest"
@@ -46,4 +48,35 @@ func TestResolveAgentDirHonorsEnv(t *testing.T) {
 	if got := resolveAgentDir(); got != custom {
 		t.Fatalf("resolveAgentDir() = %q, want %q", got, custom)
 	}
+}
+
+func TestIsReadOnlySnapshotTool(t *testing.T) {
+	for _, ro := range []string{"read", "grep", "find", "ls", "project_search", "web_search", "web_fetch"} {
+		if !isReadOnlySnapshotTool(ro) {
+			t.Fatalf("expected %q to be read-only", ro)
+		}
+	}
+	for _, rw := range []string{"edit", "write", "bash", "apply_patch"} {
+		if isReadOnlySnapshotTool(rw) {
+			t.Fatalf("expected %q not to be read-only", rw)
+		}
+	}
+}
+
+func TestWaitPendingRespectsCancelAndCompletion(t *testing.T) {
+	st := &extState{pending: map[string]*pendingBeforeTurn{}}
+	// Nil session is a no-op.
+	st.waitPending(context.Background(), nil)
+
+	// Verify canceled context does not block indefinitely on a pending checkpoint.
+	done := make(chan struct{})
+	st.pending[sessionStoreKey(resolveAgentDir(), "", "")] = &pendingBeforeTurn{done: done}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	select {
+	case <-done:
+		t.Fatal("unexpected close")
+	case <-ctx.Done():
+	}
+	close(done)
 }

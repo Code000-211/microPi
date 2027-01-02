@@ -161,6 +161,8 @@ func CompactOnCachedPrefix(ctx context.Context, prep CompactionPreparation, requ
 	}
 	reasoning := options.Thinking != ""
 	switch {
+	case response.StopReason == ai.StopReasonError && (strings.HasPrefix(strings.ToLower(response.ErrorMessage), "provider request blocked") || strings.Contains(strings.ToLower(response.ErrorMessage), "provider request blocked (")):
+		return nil, errors.New("Summarization failed: " + response.ErrorMessage)
 	case response.StopReason == ai.StopReasonError && !ai.IsContextOverflow(response, 0) && !isCachedPrefixFallbackError(response.ErrorMessage):
 		detail := response.ErrorMessage
 		if detail == "" {

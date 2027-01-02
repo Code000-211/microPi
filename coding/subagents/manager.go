@@ -592,10 +592,28 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 	var model *ai.Model
 	var thinking ai.ModelThinkingLevel
 	perModelThinkingFor := func(target *ai.Model) string {
-		if target == nil || rootSvcs == nil || rootSvcs.SettingsManager() == nil {
+		if rootSvcs == nil || rootSvcs.SettingsManager() == nil {
 			return ""
 		}
-		return string(rootSvcs.SettingsManager().GetModelThinkingLevel(target.ProviderID(), target.ID))
+		sm := rootSvcs.SettingsManager()
+		// Check per-tier thinking level override when the requested/role model spec names a tier.
+		tierCand := strings.ToLower(strings.TrimSpace(spec.Model))
+		if tierCand == "" || tierCand == "inherit" {
+			if ov, ok := cfg.Roles[strings.ToLower(roleSpec.Name)]; ok && ov.Model != "" && !strings.EqualFold(ov.Model, "inherit") {
+				tierCand = strings.ToLower(strings.TrimSpace(ov.Model))
+			} else {
+				tierCand = strings.ToLower(strings.TrimSpace(roleSpec.Model))
+			}
+		}
+		if tierCand == "fast" || tierCand == "balanced" || tierCand == "strong" {
+			if tierLv := sm.GetModelRoleThinkingLevel("tier:" + tierCand); tierLv != "" {
+				return string(tierLv)
+			}
+		}
+		if target == nil {
+			return ""
+		}
+		return string(sm.GetModelThinkingLevel(target.ProviderID(), target.ID))
 	}
 	if spec.Fork {
 		// µPi: Item 10 — fork inherits parent model & thinking level unless explicitly overridden in spec.
@@ -610,7 +628,7 @@ func (m *Manager) invoke(ctx context.Context, spec InvokeSpec) (InvokeResult, *s
 		}
 		if strings.TrimSpace(spec.ThinkingLevel) != "" {
 			thinking = ResolveThinkingLevel(cfg, roleSpec.Name, spec.ThinkingLevel, "", parentThinking, model, perModelThinkingFor(model))
-		} else if strings.TrimSpace(spec.Model) != "" {
+		} else if trimmedSpecModel := strings.TrimSpace(spec.Model); trimmedSpecModel != "" && !strings.EqualFold(trimmedSpecModel, "inherit") {
 			if pm := perModelThinkingFor(model); pm != "" {
 				thinking = ai.ClampThinkingLevel(model, ai.ModelThinkingLevel(pm))
 			} else {

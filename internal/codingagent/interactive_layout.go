@@ -73,9 +73,9 @@ func (m *InteractiveMode) scrollExtensionDialogChat(delta int) bool {
 	return true
 }
 
-// handleExtensionDialogChatScroll maps configurable viewport scroll keybindings
-// (PgUp/PgDn, half-page, line-up/down, top/bottom) to scrolling the capped chat
-// transcript above an open extension dialog.
+// handleExtensionDialogChatScroll maps wheel and configurable viewport scroll
+// keybindings (PgUp/PgDn, half-page, line-up/down, top/bottom) to scrolling the
+// capped chat transcript above an open extension dialog.
 // µPi: lets users read the full response above ask_question before answering.
 func (m *InteractiveMode) handleExtensionDialogChatScroll(data string) bool {
 	if m.chatContainer == nil {
@@ -84,6 +84,9 @@ func (m *InteractiveMode) handleExtensionDialogChatScroll(data string) bool {
 	page := m.chatContainer.MaxLines()
 	if page <= 0 {
 		return false
+	}
+	if dir := tui.WheelDirection(data); dir != 0 {
+		return m.scrollExtensionDialogChat(dir)
 	}
 	half := max(page/2, 1)
 	kb := tui.GetTUIKeybindings()

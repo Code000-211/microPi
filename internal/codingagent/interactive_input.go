@@ -784,6 +784,11 @@ func (m *InteractiveMode) dispatchInputChunk(ctx context.Context, data string, t
 		}
 		return nil
 	}
+	// µPi: an open extension dialog caps the chat. Scroll that capped transcript
+	// before the renderer consumes viewport input for its own history.
+	if m.shownExtensionDialog() != nil && m.handleExtensionDialogChatScroll(data) {
+		return nil
+	}
 	// In fullscreen mode, viewport input (mouse wheel/click, focus events) is
 	// handled by the alt-screen renderer and must not reach the editor. Mirrors
 	// upstream's addInputListener(handleViewportInput) on the alt-screen, which
@@ -807,11 +812,6 @@ func (m *InteractiveMode) dispatchInputChunk(ctx context.Context, data string, t
 			return nil
 		}
 		if !tui.ShouldDeliverKey(dialog.component, data) {
-			return nil
-		}
-		// µPi: allow scrolling the capped transcript above an open extension
-		// dialog (e.g. ask_question) using the configurable viewport scroll keys.
-		if m.handleExtensionDialogChatScroll(data) {
 			return nil
 		}
 		dialog.handle(data)
